@@ -13,6 +13,7 @@
 //   curl -s localhost:3400/frame            → {"frame":"<png path>"}
 //   curl -s localhost:3400/checker/state
 //   curl -s localhost:3400/checker/act -d '{"replay":{"trace":"<file.ndjson>","from":0,"to":10}}'   (a recorded trace; not for the actor)
+//   curl -s localhost:3400/checker/set -d '{"thumbSource":"meta"}'   (a setting on the page, by the id of its control)
 //   curl -s -X POST localhost:3400/quit
 //
 // It listens on 127.0.0.1 only and refuses requests that come from a web page. It reads a trace file named in a
@@ -402,6 +403,10 @@ const server = http.createServer(async (req, res) => {
     if (req.url === '/act' && req.method === 'POST') {
       let body = ''; for await (const c of req) body += c;
       return send(200, await act(JSON.parse(body || '{}')));
+    }
+    if (req.url === '/checker/set' && req.method === 'POST') {   // a setting on the page, by the id of its control: {"thumbSource":"meta","locoHand":"left"}
+      let body = ''; for await (const c of req) body += c;
+      return send(200, await page.evaluate((set) => Object.fromEntries(Object.entries(set).map(([id, v]) => { const el = document.getElementById(id); if (!el) return [id, null]; if (el.type === 'checkbox') el.checked = !!v; else el.value = String(v); el.dispatchEvent(new Event('change', { bubbles: true })); return [id, el.type === 'checkbox' ? el.checked : el.value]; })), JSON.parse(body || '{}')));
     }
     if (req.url === '/checker/act' && req.method === 'POST') {   // the same body, plus the replay of a recorded trace
       let body = ''; for await (const c of req) body += c;
