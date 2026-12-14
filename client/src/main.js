@@ -212,8 +212,14 @@ const xrPanel = (() => {
     ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(0, 0, canvas.width, canvas.height, 28); else ctx.rect(0, 0, canvas.width, canvas.height); ctx.fill();
     let y = 72;
     if (question) { ctx.fillStyle = '#fff'; ctx.font = '600 46px system-ui, sans-serif'; for (const l of wrap(question, canvas.width - 80).slice(0, 3)) { ctx.fillText(l, 40, y); y += 56; } y += 8; }
-    if (statusText) { ctx.fillStyle = recording ? '#ff6b6b' : '#9f9'; ctx.font = '40px system-ui, sans-serif'; for (const l of wrap(statusText, canvas.width - 80).slice(0, 2)) { ctx.fillText(l, 40, y); y += 50; } }
-    if (hint) { ctx.fillStyle = '#9ab'; ctx.font = '30px system-ui, sans-serif'; ctx.fillText(hint, 40, canvas.height - 34); }
+    // Both texts wrap; neither is cut at the panel's edge (14 Dec 2026: the hint ended at "lower it to sa", a status at
+    // "check"). When the status needs the room, the hint gives way: the status is about what just happened.
+    ctx.font = '30px system-ui, sans-serif'; let hintLines = hint ? wrap(hint, canvas.width - 80).slice(0, 3) : [];
+    ctx.font = '40px system-ui, sans-serif'; const statusLines = statusText ? wrap(statusText, canvas.width - 80) : [];
+    const room = (n) => Math.max(1, Math.floor(((n ? canvas.height - 34 - (n - 1) * 38 - 44 : canvas.height - 30) - y) / 50) + 1);
+    while (hintLines.length && statusLines.length > room(hintLines.length)) hintLines.pop();
+    if (statusLines.length) { ctx.fillStyle = recording ? '#ff6b6b' : '#9f9'; ctx.font = '40px system-ui, sans-serif'; for (const l of statusLines.slice(0, room(hintLines.length))) { ctx.fillText(l, 40, y); y += 50; } }
+    if (hintLines.length) { ctx.fillStyle = '#9ab'; ctx.font = '30px system-ui, sans-serif'; hintLines.forEach((l, i) => ctx.fillText(l, 40, canvas.height - 34 - (hintLines.length - 1 - i) * 38)); }
     if (recording) { ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(40, canvas.height - 14, canvas.width - 80, 6); ctx.fillStyle = '#ff6b6b'; ctx.fillRect(40, canvas.height - 14, (canvas.width - 80) * Math.min(1, level), 6); }
     tex.needsUpdate = true; mesh.visible = true;
   }
@@ -283,6 +289,7 @@ function updateXrPanel() {
   const hands = handsPresent();
   const act = T(hands ? (recordMode() === 'mic' ? 'hint.answerMic' : recordMode() === 'voice' && hud.voiceStart.checked ? 'hint.answerVoice' : 'hint.answerPinch') : 'hint.answerTrigger');
   let hint = q ? (VISITOR && !hands ? T('hint.squeezeThen', { act }) : act) : hands ? T(recordMode() === 'mic' ? 'hint.leaveMic' : recordMode() === 'voice' && hud.voiceStart.checked ? 'hint.leaveVoice' : 'hint.leavePinch') : '';
+  if (!q && hands && hud.locoHand.value !== 'off') hint += ' · ' + T('hint.travel');   // nothing else in the headset says how to go further than the play area
   if (micState !== 'ready' && !recorder.isRecording) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
   else if (!hud.consent.checked && !recorder.isRecording) hint = T('hint.consentNeeded');   // an open microphone, but the box was unticked when the label changed
   xrPanel.draw(question, hud.status.textContent, hint, hud.rec.classList.contains('on'), level);
@@ -1311,6 +1318,9 @@ async function endRecording(reason = 'release') {
   resetRecordingUi();
   log('record:end', { reason, source: opts.via, durationMs: heldMs, hands: handsSummary(hands) });
   if (!clip) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'too short', source: opts.via, durationMs: heldMs }); return setStatus(''); }   // quietly: a slipped pinch is not worth a message (Ainsley, 21 Oct)
+  // Raising the wrist and lowering it again without a word left an empty note on the object (14 Dec 2026). The wrist
+  // microphone starts by where the hand is, not by a held button, so silence there means nothing was meant.
+  if (opts.via === 'mic' && !parentRec && levelNode && recPeak < QUIET_PEAK) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'silent', source: opts.via, durationMs: heldMs }); return say('status.nothingHeard', {}, { hold: 2500 }); }
   say('status.saving');
   const q = currentQuestion();
   try {
@@ -1561,7 +1571,12 @@ function updateWristMic(now) {
   const d = _palmPos.distanceTo(_mouth);
   if (d > MIC_OFF_M) wristMic.armed = true;
   if (!recorder.isRecording && !starting) {
-    if (d < MIC_NEAR_M && d >= MIC_ON_M && wristMic.armed && !messaging) say('status.closer', {}, { idle: true });   // feedback on the way up
+    // feedback on the way up, and only then: a left hand held in view for a thumb slide, or seen from above with the
+    // head down, is also within NEAR of the mouth, and the line stayed up at rest (14 Dec 2026)
+    if (!wristMic.ref || now - wristMic.ref.t > 250) { if (wristMic.ref && wristMic.ref.d - d > 0.03) wristMic.rising = now; wristMic.ref = { d, t: now }; }
+    const rising = wristMic.rising && now - wristMic.rising < 1500;
+    if (d < MIC_NEAR_M && d >= MIC_ON_M && wristMic.armed && !messaging && rising) say('status.closer', {}, { idle: true });
+    else if (statusLine?.key === 'status.closer') { setStatus(''); refreshIdleStatus(); }
     if (d < MIC_ON_M && wristMic.armed) { if (!wristMic.near) wristMic.near = now; else if (now - wristMic.near > MIC_DWELL_MS) { wristMic.near = 0; const aim = aimPoint(camera); beginRecording(camera, { via: 'mic', anchor: aim }); setStatus(aim.objectId ? T('status.talkingAbout', { object: aim.objectId }) : T('status.talking')); } }
     else wristMic.near = 0;
   } else if (recOpts.via === 'mic') {
