@@ -48,8 +48,8 @@ export const STRINGS = {
     'status.saving': 'saving…',
     'status.saved': 'saved {dur}',
     'status.savedOn': 'saved {dur} on {object}',
-    'status.savedWith': 'saved {dur} · hands tracked: {hands}',
-    'status.savedOnWith': 'saved {dur} on {object} · hands tracked: {hands}',
+    'status.savedWith': 'saved {dur}, with your hand movements',
+    'status.savedOnWith': 'saved {dur} on {object}, with your hand movements',
     'status.savedReply': 'saved reply to {author}',
     'status.savedQuiet': '{saved} — the microphone heard almost nothing; check the input',
     'status.saveFailed': 'save failed: {error}',
@@ -97,6 +97,7 @@ export const STRINGS = {
     'hint.answerTrigger': 'hold the trigger to answer',
     'hint.squeezeThen': 'squeeze: hear the question · {act}',
     'hint.leaveMic': 'look at something, raise the microphone on your left wrist, speak, lower it to save',
+    'hint.travel': 'to move, slide a thumb forward along your index finger; you go where you look',
     'hint.leaveVoice': 'speak to record where you are looking · or pinch and hold to record',
     'hint.leavePinch': 'pinch and hold to record where you are looking',
     'hint.micBlocked': 'microphone blocked: exit VR, allow the microphone in the browser, then re-enter',
@@ -203,8 +204,8 @@ export const STRINGS = {
     'status.saving': 'kaydediliyor…',
     'status.saved': '{dur} kaydedildi',
     'status.savedOn': '{object} üzerinde {dur} kaydedildi',
-    'status.savedWith': '{dur} kaydedildi · el takibi: {hands}',
-    'status.savedOnWith': '{object} üzerinde {dur} kaydedildi · el takibi: {hands}',
+    'status.savedWith': '{dur} kaydedildi, el hareketlerinizle birlikte',
+    'status.savedOnWith': '{object} üzerinde {dur} kaydedildi, el hareketlerinizle birlikte',
     'status.savedReply': 'yanıt kaydedildi (yanıtlanan: {author})',
     'status.savedQuiet': '{saved} — mikrofon neredeyse hiçbir şey duymadı; ses girişini kontrol edin',
     'status.saveFailed': 'kaydedilemedi: {error}',
@@ -252,6 +253,7 @@ export const STRINGS = {
     'hint.answerTrigger': 'yanıtlamak için tetiği basılı tutun',
     'hint.squeezeThen': 'soruyu dinlemek için kavrama tuşuna basın · {act}',
     'hint.leaveMic': 'bir şeye bakın, sol bileğinizdeki mikrofonu kaldırın, konuşun, kaydetmek için indirin',
+    'hint.travel': 'ilerlemek için başparmağınızı işaret parmağınız boyunca ileri kaydırın; baktığınız yöne gidersiniz',
     'hint.leaveVoice': 'baktığınız yere kayıt bırakmak için konuşun · ya da çimdikleyip tutun',
     'hint.leavePinch': 'baktığınız yere kayıt bırakmak için çimdikleyip tutun',
     'hint.micBlocked': "mikrofon engellendi: VR'dan çıkın, tarayıcıda mikrofona izin verin, sonra yeniden girin",
@@ -340,6 +342,7 @@ export const STRINGS = {
 // the reader's name in the message.
 export const TR_REVIEWED = {
   // read by Ainsley Sutherland, with a primed model review, 2026-11-04
+  // except the keys in TR_MODEL_READ below
   'consent.plain': '8575c90e',
   'consent.cloud': '6d9782d9',
   'consent.reset': '8ce3258d',
@@ -365,8 +368,8 @@ export const TR_REVIEWED = {
   'status.saving': '90f99f2f',
   'status.saved': 'ea2775a2',
   'status.savedOn': '6ede4ec8',
-  'status.savedWith': 'f822c8c0',
-  'status.savedOnWith': '88be63b6',
+  'status.savedWith': '9891944d',
+  'status.savedOnWith': 'dda9c6cb',
   'status.savedReply': '08622eb3',
   'status.savedQuiet': 'eb3dc8e3',
   'status.saveFailed': 'c4634dc0',
@@ -413,6 +416,7 @@ export const TR_REVIEWED = {
   'hint.answerTrigger': 'd2d10eab',
   'hint.squeezeThen': '2988448d',
   'hint.leaveMic': '84ff83d7',
+  'hint.travel': 'e03a71c5',
   'hint.leaveVoice': '014c69c2',
   'hint.leavePinch': '58a80149',
   'hint.micBlocked': '3f3cdd98',
@@ -488,6 +492,10 @@ export const TR_REVIEWED = {
   'html.annotations': '5e8331cc',
   'html.visitorHelp': '458ce999',
 };
+// Keys in TR_REVIEWED whose current string no person has read yet: a model read them (Claude, asked for by
+// Ainsley Sutherland, 2026-12-14). Take a key out of this list when a person who reads Turkish has read it.
+export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith'];
+
 
 /** Eight hex digits of FNV-1a over the string's UTF-16 code units: enough to notice an edit, no dependency. */
 export function hash(s) {

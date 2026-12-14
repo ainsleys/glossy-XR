@@ -43,6 +43,7 @@ const LAYERS = ['default', 'draft', 'review', 'final'];
 const MARKER_RADIUS = 0.06;
 const PLAY_DISTANCE = 1.2;                        // metres; within this a marker is "near": previewed and lit, played on click (or on approach with autoplay on)
 const BLOOM_MS = 450;
+const SILENT_PEAK = 0.02;         // below this a wrist-microphone clip holds no voice at all and is not kept; between the two it is kept with the warning
 const QUIET_PEAK = 0.05;          // recording peak (RMS × 4) below which a clip is reported as near-silent                             // the commit cue: a saved marker swells and glows for this long
 const DELETE_ARM_MS = 2500;                       // erase asks twice; the second press must come within this window
 // A crowded room stays readable: only the nearest MAX_FULL markers within
@@ -212,8 +213,14 @@ const xrPanel = (() => {
     ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(0, 0, canvas.width, canvas.height, 28); else ctx.rect(0, 0, canvas.width, canvas.height); ctx.fill();
     let y = 72;
     if (question) { ctx.fillStyle = '#fff'; ctx.font = '600 46px system-ui, sans-serif'; for (const l of wrap(question, canvas.width - 80).slice(0, 3)) { ctx.fillText(l, 40, y); y += 56; } y += 8; }
-    if (statusText) { ctx.fillStyle = recording ? '#ff6b6b' : '#9f9'; ctx.font = '40px system-ui, sans-serif'; for (const l of wrap(statusText, canvas.width - 80).slice(0, 2)) { ctx.fillText(l, 40, y); y += 50; } }
-    if (hint) { ctx.fillStyle = '#9ab'; ctx.font = '30px system-ui, sans-serif'; ctx.fillText(hint, 40, canvas.height - 34); }
+    // Both texts wrap; neither is cut at the panel's edge (14 Dec 2026: the hint ended at "lower it to sa", a status at
+    // "check"). When the status needs the room, the hint gives way: the status is about what just happened.
+    ctx.font = '30px system-ui, sans-serif'; let hintLines = hint ? wrap(hint, canvas.width - 80).slice(0, 3) : [];
+    ctx.font = '40px system-ui, sans-serif'; const statusLines = statusText ? wrap(statusText, canvas.width - 80) : [];
+    const room = (n) => Math.max(1, Math.floor(((n ? canvas.height - 34 - (n - 1) * 38 - 44 : canvas.height - 30) - y) / 50) + 1);
+    while (hintLines.length && statusLines.length > room(hintLines.length)) hintLines.pop();
+    if (statusLines.length) { ctx.fillStyle = recording ? '#ff6b6b' : '#9f9'; ctx.font = '40px system-ui, sans-serif'; for (const l of statusLines.slice(0, room(hintLines.length))) { ctx.fillText(l, 40, y); y += 50; } }
+    if (hintLines.length) { ctx.fillStyle = '#9ab'; ctx.font = '30px system-ui, sans-serif'; hintLines.forEach((l, i) => ctx.fillText(l, 40, canvas.height - 34 - (hintLines.length - 1 - i) * 38)); }
     if (recording) { ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(40, canvas.height - 14, canvas.width - 80, 6); ctx.fillStyle = '#ff6b6b'; ctx.fillRect(40, canvas.height - 14, (canvas.width - 80) * Math.min(1, level), 6); }
     tex.needsUpdate = true; mesh.visible = true;
   }
@@ -283,6 +290,7 @@ function updateXrPanel() {
   const hands = handsPresent();
   const act = T(hands ? (recordMode() === 'mic' ? 'hint.answerMic' : recordMode() === 'voice' && hud.voiceStart.checked ? 'hint.answerVoice' : 'hint.answerPinch') : 'hint.answerTrigger');
   let hint = q ? (VISITOR && !hands ? T('hint.squeezeThen', { act }) : act) : hands ? T(recordMode() === 'mic' ? 'hint.leaveMic' : recordMode() === 'voice' && hud.voiceStart.checked ? 'hint.leaveVoice' : 'hint.leavePinch') : '';
+  if (!q && hands && hud.locoHand.value !== 'off') hint += ' · ' + T('hint.travel');   // nothing else in the headset says how to go further than the play area
   if (micState !== 'ready' && !recorder.isRecording) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
   else if (!hud.consent.checked && !recorder.isRecording) hint = T('hint.consentNeeded');   // an open microphone, but the box was unticked when the label changed
   xrPanel.draw(question, hud.status.textContent, hint, hud.rec.classList.contains('on'), level);
@@ -1311,6 +1319,10 @@ async function endRecording(reason = 'release') {
   resetRecordingUi();
   log('record:end', { reason, source: opts.via, durationMs: heldMs, hands: handsSummary(hands) });
   if (!clip) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'too short', source: opts.via, durationMs: heldMs }); return setStatus(''); }   // quietly: a slipped pinch is not worth a message (Ainsley, 21 Oct)
+  // Raising the wrist and lowering it again without a word left an empty note on the object (14 Dec 2026). The wrist
+  // microphone starts by where the hand is, not by a held button, so silence there means nothing was meant. Only a
+  // clip with no sound at all goes: quiet speech is kept and reported, as on every other way of recording.
+  if (opts.via === 'mic' && !parentRec && levelNode && recPeak < SILENT_PEAK) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'silent', source: opts.via, durationMs: heldMs }); return say('status.nothingHeard', {}, { hold: 2500 }); }
   say('status.saving');
   const q = currentQuestion();
   try {
@@ -1323,7 +1335,7 @@ async function endRecording(reason = 'release') {
     clearProvisional(provisional);
     const quiet = levelNode && recPeak < QUIET_PEAK;              // the level meter never moved: likely the wrong input or a muted microphone
     const saved = parentRec ? T('status.savedReply', { author: parentRec.author })
-      : T(objectId ? (hands ? 'status.savedOnWith' : 'status.savedOn') : hands ? 'status.savedWith' : 'status.saved', { dur: fmtDur(clip.durationMs), object: objectId, hands: hands && describeHands(hands, LANG) });
+      : T(objectId ? (hands ? 'status.savedOnWith' : 'status.savedOn') : hands ? 'status.savedWith' : 'status.saved', { dur: fmtDur(clip.durationMs), object: objectId });
     setStatus(quiet ? T('status.savedQuiet', { saved }) : saved, { hold: quiet ? 5000 : 2000 });
     log('record:saved', { id: rec.id, source: opts.via, durationMs: clip.durationMs, placementMs: lastPlacementMs, quiet: !!quiet, objectId, hands: handsSummary(rec.hands), reply: !!parentRec, question: q ? qIndex : undefined });
     addMarker(rec);                  // local echo; server broadcast is deduped by id (the parent's reply count arrives as annotation:updated)
@@ -1512,7 +1524,7 @@ function aimChat(source) {
 // microphone sits on the inside of the left wrist. Raise it to your mouth and a clip starts, anchored
 // to what you were looking at as you raised it, and the panel says so; lower it and the clip is saved.
 // Deliberate, visible, and it ends the pinch's double life.
-const MIC_ON_M = 0.19, MIC_OFF_M = 0.28, MIC_NEAR_M = 0.38, MIC_DWELL_MS = 150, MIC_RELEASE_MS = 400, MIC_LOST_QUIET_MS = 1500, MIC_LOST_MAX_MS = 30_000;   // measured from the palm (index metacarpal): in Ainsley's recording the wrist never came within 23 cm of the mouth while the hand did; NEAR shows a 'closer…' hint
+const MIC_ON_M = 0.19, MIC_OFF_M = 0.28, MIC_NEAR_M = 0.38, MIC_DWELL_MS = 150, MIC_RELEASE_MS = 400, MIC_FACE_DROP_M = 0.15, MIC_LOST_QUIET_MS = 1500, MIC_LOST_MAX_MS = 30_000;   // measured from the palm (index metacarpal): in Ainsley's recording the wrist never came within 23 cm of the mouth while the hand did; NEAR shows a 'closer…' hint
 const wristMic = (() => {
   const g = new THREE.Group(); g.name = 'wrist-mic'; g.visible = false;
   const body = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 0.07, 12), new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.5, metalness: 0.3 }));
@@ -1522,7 +1534,7 @@ const wristMic = (() => {
   live.position.y = 0.045; live.visible = false;
   g.add(body, head, live);
   scene.add(g);
-  return { group: g, live, near: 0, far: 0, armed: false };   // armed: the microphone has been away from the mouth since the hand appeared, so a hand that shows up near the face does not record by itself
+  return { group: g, live, near: 0, far: 0, armed: false, ref: null, rising: 0 };   // armed: the microphone has been away from the mouth since the hand appeared, so a hand that shows up near the face does not record by itself
 })();
 const _mouth = new THREE.Vector3(), _micPos = new THREE.Vector3(), _palmPos = new THREE.Vector3(), _wq = new THREE.Quaternion();
 function updateWristMic(now) {
@@ -1543,7 +1555,9 @@ function updateWristMic(now) {
       if (quietLong || now - wristMic.lost > MIC_LOST_MAX_MS) { wristMic.lost = wristMic.quiet = 0; releaseAt = now; endRecording('release'); }
       return;
     }
-    wristMic.near = wristMic.far = wristMic.lost = wristMic.quiet = 0; wristMic.armed = false; return;
+    wristMic.near = wristMic.far = wristMic.lost = wristMic.quiet = wristMic.rising = 0; wristMic.ref = null; wristMic.armed = false;
+    if (statusLine?.key === 'status.closer') { setStatus(''); refreshIdleStatus(); }   // the hand went out of sight, or the headset came off, with the line up
+    return;
   }
   wristMic.lost = wristMic.quiet = 0;
   // drawn on the inside of the wrist; the trigger is measured from the palm, which is what people bring to the mouth
@@ -1561,7 +1575,14 @@ function updateWristMic(now) {
   const d = _palmPos.distanceTo(_mouth);
   if (d > MIC_OFF_M) wristMic.armed = true;
   if (!recorder.isRecording && !starting) {
-    if (d < MIC_NEAR_M && d >= MIC_ON_M && wristMic.armed && !messaging) say('status.closer', {}, { idle: true });   // feedback on the way up
+    // "closer" is for a microphone that stopped short of the mouth. A left hand held in view for a thumb slide, or
+    // seen from above with the head down, is also within NEAR of the mouth, and the line stayed up at rest (14 Dec
+    // 2026). So it shows while the hand is coming up (the distance fell 3 cm in a quarter second, good for 1.5 s),
+    // and it stays for as long as the hand is held at face height, which a hand at rest or at work is not.
+    if (!wristMic.ref || now - wristMic.ref.t > 250) { if (wristMic.ref && wristMic.ref.d - d > 0.03) wristMic.rising = now; wristMic.ref = { d, t: now }; }
+    const rising = wristMic.rising && now - wristMic.rising < 1500, atFace = _palmPos.y > _mouth.y - MIC_FACE_DROP_M;
+    if (d < MIC_NEAR_M && d >= MIC_ON_M && wristMic.armed && !messaging && (rising || atFace)) say('status.closer', {}, { idle: true });
+    else if (statusLine?.key === 'status.closer') { setStatus(''); refreshIdleStatus(); }
     if (d < MIC_ON_M && wristMic.armed) { if (!wristMic.near) wristMic.near = now; else if (now - wristMic.near > MIC_DWELL_MS) { wristMic.near = 0; const aim = aimPoint(camera); beginRecording(camera, { via: 'mic', anchor: aim }); setStatus(aim.objectId ? T('status.talkingAbout', { object: aim.objectId }) : T('status.talking')); } }
     else wristMic.near = 0;
   } else if (recOpts.via === 'mic') {

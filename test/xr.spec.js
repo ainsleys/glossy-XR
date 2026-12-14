@@ -110,8 +110,7 @@ test('with hands tracked, speaking starts a clip, the gesture is stored and repl
   // in the same breath: with speech continuing, voice start may open the next clip a moment after the save
   const savedStatus = await page.evaluate(async () => { await window.__glossy.endRecording(); return window.__glossy.status; });
   const asPattern = (tpl, vars) => new RegExp('^' + tpl.split(/(\{\w+\})/).map((p) => (/^\{\w+\}$/.test(p) ? vars[p.slice(1, -1)] ?? '.*' : p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).join('') + '$');
-  const handsVar = { hands: `${STRINGS.en['list.gesture']} .*` };              // the hands were tracked and described
-  expect(['status.savedOnWith', 'status.savedWith'].some((k) => asPattern(STRINGS.en[k], handsVar).test(savedStatus)), savedStatus).toBe(true);
+  expect(['status.savedOnWith', 'status.savedWith'].some((k) => asPattern(STRINGS.en[k], {}).test(savedStatus)), savedStatus).toBe(true);   // the line says the hands were recorded
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
   const [a] = await (await request.get(`${API}/api/projects/${project.id}/annotations`)).json();
   fs.writeFileSync('test-results/xr-hands-trace.json', JSON.stringify(a.hands));   // the emulated trace, for looking at when the geometry below disagrees
@@ -338,4 +337,42 @@ test('with controllers, the left thumbstick glides you where you look and the ri
   await page.evaluate(() => window.__xr.controllers.right.updateAxes('thumbstick', 0, 0));
   await page.waitForTimeout(300);
   expect((await pose()).rot - p1.rot).toBe(-60);
+});
+
+// Found on 14 Dec 2026 by agents acting as visitors in an emulated headset: "bring the microphone closer…" stayed up
+// while the left hand was only held in view, nothing in the headset said how to travel, and the line after saving
+// spoke of "hands tracked: gesture 5.4 s, both hands". Two more fixes of that day have no test here: text cut at the
+// panel's edge is a matter of the drawn picture, and a clip with no sound needs a silent microphone, which the fake
+// one in this suite is not.
+test('in the headset: the panel says how to travel, "closer" shows only on the way up, and the saved line is in plain words', async ({ page, request }) => {
+  await openProject(page, request, 'xr-panel-words');
+  await prepareRecording(page, 'Speaker');
+  await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; document.querySelector('#recordMode').value = 'mic'; });
+  await page.locator('#VRButton').click();
+  await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
+  await expect.poll(() => page.evaluate(() => window.__glossy.wristMic.group.visible), { timeout: 10_000 }).toBe(true);
+  await page.evaluate(() => { const d = window.__xr; d.position.set(0, 1.6, 0.6); const p = -0.35; d.quaternion.set(Math.sin(p / 2), 0, 0, Math.cos(p / 2)); d.hands.left.position.set(-0.3, 1.0, 0.4); });
+  // the hint under the status line names both things a person can do
+  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.text)).toContain(t('hint.leaveMic'));
+  expect(await page.evaluate(() => window.__glossy.xrPanel.text)).toContain(t('hint.travel'));
+  // a left hand held in view, about 30 cm from the mouth and still: no request to bring the microphone closer
+  await page.evaluate(() => window.__xr.hands.left.position.set(-0.2, 1.3, 0.3));
+  await page.waitForTimeout(2500);
+  expect(await status(page)).not.toBe(t('status.closer'));
+  // held at face height, short of the mouth: the request shows and stays for as long as the hand is held there
+  await page.evaluate(() => window.__xr.hands.left.position.set(-0.08, 1.5, 0.28));
+  await expect.poll(() => status(page), { timeout: 5000 }).toBe(t('status.closer'));
+  await page.waitForTimeout(2500);
+  expect(await status(page)).toBe(t('status.closer'));
+  // the headset loses the hand with the line up: the line goes
+  await page.evaluate(() => { window.__xr.hands.left.connected = false; });
+  await expect.poll(() => status(page), { timeout: 5000 }).not.toBe(t('status.closer'));
+  await page.evaluate(() => { window.__xr.hands.left.connected = true; window.__xr.hands.left.position.set(-0.3, 1.0, 0.4); });
+  await page.waitForTimeout(800);
+  // raise it and speak, lower it: saved, in words a visitor can read
+  await page.evaluate(() => window.__xr.hands.left.position.set(-0.03, 1.5, 0.52));
+  await expect.poll(() => status(page), { timeout: 5000 }).toMatch(/talking about pot/);
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => window.__xr.hands.left.position.set(-0.3, 1.0, 0.4));
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^saved .* on pot, with your hand movements$/);
 });
