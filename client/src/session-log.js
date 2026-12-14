@@ -21,7 +21,7 @@
 //   record:blocked     { reason: 'no name' | 'no consent' | 'mic' | 'no project' }
 //   record:end         { reason: 'release' | 'voice-pause' | 'project-changed' | 'track-ended', durationMs, hands }
 //   record:saved       { id, durationMs, placementMs, quiet, objectId, hands }
-//   record:discarded   { reason: 'too short' | 'save failed' | 'project changed' }
+//   record:discarded   { reason: 'too short' | 'silent' | 'save failed' | 'project changed' }
 //   play:start / play:stop  { id, reason? }
 //   question:ask       { index, result }   question:step { index }
 //   stats              { presenting, recording, fps, hands: { l: { seen, of }, r: { seen, of } }, level }

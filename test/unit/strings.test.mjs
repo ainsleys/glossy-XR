@@ -4,7 +4,7 @@
 // by a reviewer who reads the language (TR_REVIEWED, filled by scripts/sign-off-tr.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { STRINGS, TR_REVIEWED, LANGS, t, num, plural, hash } from '../../shared/strings.js';
+import { STRINGS, TR_REVIEWED, TR_MODEL_READ, LANGS, t, num, plural, hash } from '../../shared/strings.js';
 
 const vars = (s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
 
@@ -62,4 +62,9 @@ test('every Turkish string has been read by a reviewer who reads the language, a
   const changed = Object.keys(STRINGS.tr).filter((k) => k in TR_REVIEWED && TR_REVIEWED[k] !== hash(STRINGS.tr[k]));
   assert.equal(unread.length + changed.length, 0,
     `not yet read (${unread.length}): ${unread.join(', ') || 'none'}\nchanged since read (${changed.length}): ${changed.join(', ') || 'none'}\nhave a reviewer who reads the language read them, then run: node scripts/sign-off-tr.mjs --by "<reviewer>"`);
+});
+
+test('every key in TR_MODEL_READ is a Turkish key that is signed off', () => {
+  const unknown = TR_MODEL_READ.filter((k) => !(k in STRINGS.tr) || !(k in TR_REVIEWED));
+  assert.equal(unknown.length, 0, `in TR_MODEL_READ but not a signed-off Turkish key: ${unknown.join(', ')}`);
 });

@@ -342,8 +342,7 @@ export const STRINGS = {
 // the reader's name in the message.
 export const TR_REVIEWED = {
   // read by Ainsley Sutherland, with a primed model review, 2026-11-04
-  // hint.travel, status.savedWith and status.savedOnWith: read by a model only (Claude, asked for
-  // by Ainsley Sutherland), 2026-12-14; a person who reads Turkish has not read these three yet
+  // except the keys in TR_MODEL_READ below
   'consent.plain': '8575c90e',
   'consent.cloud': '6d9782d9',
   'consent.reset': '8ce3258d',
@@ -493,6 +492,10 @@ export const TR_REVIEWED = {
   'html.annotations': '5e8331cc',
   'html.visitorHelp': '458ce999',
 };
+// Keys in TR_REVIEWED whose current string no person has read yet: a model read them (Claude, asked for by
+// Ainsley Sutherland, 2026-12-14). Take a key out of this list when a person who reads Turkish has read it.
+export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith'];
+
 
 /** Eight hex digits of FNV-1a over the string's UTF-16 code units: enough to notice an edit, no dependency. */
 export function hash(s) {
