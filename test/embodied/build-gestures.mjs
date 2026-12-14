@@ -61,7 +61,7 @@ for (const e of labels) {
   (candidates[`${e.gesture}/${e.hand}/meta`] ??= []).push({ trace: tr.file, fromT, toT, hand: e.hand, meta: [{ t: e.t, hand: e.hand, gesture: e.gesture }], session: e.session.slice(0, 8) });
 }
 const spread = (list, n) => list.length <= n ? list : Array.from({ length: n }, (_, i) => list[Math.floor(i * list.length / n)]);
-const act = async (body) => (await fetch(`${DRIVER}/act`, { method: 'POST', body: JSON.stringify(body) })).json();
+const act = async (body) => (await fetch(`${DRIVER}/checker/act`, { method: 'POST', body: JSON.stringify(body) })).json();
 const thumbs = async () => (await (await fetch(`${DRIVER}/checker/state`)).json()).thumb;
 const micros = async () => (await (await fetch(`${DRIVER}/checker/state`)).json()).micro;
 

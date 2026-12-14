@@ -4,13 +4,19 @@
 // rendered eye view. The checker's side (/checker/state) reads the page's
 // state and the server's records, and is for assertions, not for the actor.
 //
-//   node test/embodied/driver.mjs [--port 3400] [--out test-results/embodied]
+//   node test/embodied/driver.mjs [--port 3400] [--api-port 3310] [--vite-port 5384] [--out test-results/embodied]
+//        [--repo <checkout to serve>] [--gestures <library.json>] [--author <name>] [--steady-hands]
+//        [--hz 90] [--draw-every 9] [--whisper-model ~/.cache/whisper-cpp/ggml-large-v3-turbo-q5_0.bin]
 //   curl -s localhost:3400/act -d '{"look":{"yaw":30,"pitch":-10}}'
 //   curl -s localhost:3400/act -d '{"hand":{"side":"right","pose":"point","pointAt":[640,420]}}'
 //   curl -s localhost:3400/act -d '{"say":"The lamp on the table is broken."}'
 //   curl -s localhost:3400/frame            → {"frame":"<png path>"}
 //   curl -s localhost:3400/checker/state
-//   curl -s localhost:3400/quit
+//   curl -s localhost:3400/checker/act -d '{"replay":{"trace":"<file.ndjson>","from":0,"to":10}}'   (a recorded trace; not for the actor)
+//   curl -s -X POST localhost:3400/quit
+//
+// It listens on 127.0.0.1 only and refuses requests that come from a web page. It reads a trace file named in a
+// /checker/act request and writes frames to --out, so treat it as a development tool for your own machine.
 //
 // It runs its own API server and Vite on their own ports with a throwaway data
 // directory, so a dev session and the Playwright suite are left alone.
@@ -40,13 +46,26 @@ fs.mkdirSync(OUT, { recursive: true });
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-embodied-'));
 
 // ---- the two servers the page needs ------------------------------------------
+for (const [what, url] of [['API', `http://localhost:${API_PORT}/api/health`], ['vite', `http://localhost:${VITE_PORT}/`]]) {
+  let taken = false; try { await fetch(url); taken = true; } catch {}
+  if (taken) { console.error(`something already answers on the ${what} port (${url}); stop it or choose other ports`); fs.rmSync(DATA, { recursive: true, force: true }); process.exit(1); }
+}
 const env = { ...process.env, GLOSSY_DATA: DATA, PORT: String(API_PORT), API_PORT: String(API_PORT), VITE_PORT: String(VITE_PORT) };
 const procs = [
   spawn('node', ['--disable-warning=ExperimentalWarning', 'server/index.js'], { cwd: SERVE, env, stdio: 'ignore' }),
   spawn('npx', ['vite', '--host', 'localhost'], { cwd: SERVE, env, stdio: 'ignore' }),
 ];
-let browser;
-const shutdown = async () => { try { await browser?.close(); } catch {} procs.forEach((p) => p.kill()); fs.rmSync(DATA, { recursive: true, force: true }); };
+let browser, stopping = false;
+const shutdown = async () => { stopping = true; try { await browser?.close(); } catch {} procs.forEach((p) => p.kill()); fs.rmSync(DATA, { recursive: true, force: true }); };
+// Whatever ends this program, the two servers and the data directory go with it. A server left behind would be taken
+// for this run's own by the next start, since it answers on the same port.
+const die = async (why) => { if (stopping) return; console.error(`headset driver stopping: ${why}`); await shutdown(); process.exit(1); };
+process.on('SIGINT', async () => { await shutdown(); process.exit(0); });
+process.on('SIGTERM', async () => { await shutdown(); process.exit(0); });
+process.on('uncaughtException', (e) => die(e.stack || e));
+process.on('unhandledRejection', (e) => die(e?.stack || e));
+process.on('exit', () => { procs.forEach((p) => p.kill()); fs.rmSync(DATA, { recursive: true, force: true }); });
+procs.forEach((p, i) => p.on('exit', (code) => die(`${i ? 'vite' : 'the API server'} exited with code ${code} (is port ${i ? VITE_PORT : API_PORT} in use?)`)));
 const up = async (url) => { for (let i = 0; i < 120; i++) { try { if ((await fetch(url)).ok) return; } catch {} await new Promise((r) => setTimeout(r, 500)); } throw new Error(`${url} did not come up`); };
 await up(`http://localhost:${API_PORT}/api/health`);
 await up(`http://localhost:${VITE_PORT}/`);
@@ -58,7 +77,7 @@ const pageErrors = [];
 page.on('pageerror', (e) => pageErrors.push(e.message));
 // The frame clock. A Quest runs the page 90 times a second (72 on a Quest 2 by default), and the page reads the hands once per
 // frame, so its gesture detectors depend on that rate: run on the recorded joints of 21 Oct 2026, the thumb detector agrees
-// with the headset's log at F1 0.94 when sampled 90 times a second and 0.78 at 20. Software drawing manages about 27 frames a
+// with the headset's log at F1 0.94 when sampled 90 times a second and 0.78 at 20 (the detector run directly on recorded joints; parity.mjs measures the whole page). Software drawing manages about 27 frames a
 // second here. So frames are scheduled by a 90 Hz timer, and the picture is drawn on every ninth one and whenever a frame is taken (see below).
 await page.addInitScript((hz) => {
   const period = 1000 / hz; let next = performance.now() + period, id = 0; const waiting = new Map();
@@ -78,7 +97,7 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS }) => {
   const realGUM = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia = async (c) => (c && c.audio ? audio().dest.stream.clone() : realGUM(c));
 
-  // The body. Head angles in degrees (yaw left positive, pitch up positive). A hand's place is given
+  // The emulated head and hands. Head angles in degrees (yaw left positive, pitch up positive). A hand's place is given
   // relative to the head and the way the body faces: metres to the right, up, and forward.
   // Targets are approached at human rates with a small tremor, so nothing teleports.
   const rad = Math.PI / 180;
@@ -91,7 +110,7 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS }) => {
     },
     speakingUntil: 0,
   };
-  let seed = 20261214; const rand = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff - 0.5; };
+  let seed = 20261214; const rand = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x7fffffff - 0.5; };
   // Hand wobble, measured on the worn sessions of 20 and 21 Oct 2026 (869 one-second windows with the hand held
   // still): the wrist strays about 1.0 mm and the pointing direction about 1.0 degree from a straight-line trend.
   // A slow random drift with those sizes, not white noise, so a held hand sways the way a real one does.
@@ -153,7 +172,6 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS }) => {
   B.settled = () => { const hd = B.head, w = B.want; if (Math.abs(hd.yaw - w.yaw) > 0.5 || Math.abs(hd.pitch - w.pitch) > 0.5 || Math.abs(hd.x - w.x) > 0.01 || Math.abs(hd.z - w.z) > 0.01) return false;
     for (const h of Object.values(B.hands)) { if (h.at.some((v, i) => Math.abs(v - h.want[i]) > 0.005) || h.aim.some((v, i) => Math.abs(v - h.wantAim[i]) > 0.5) || Math.abs(h.pinch - h.wantPinch) > 0.02) return false; }
     return !B.replaying && performance.now() >= B.speakingUntil; };
-  // Aim a hand at the thing seen at pixel (u, v) of the eye view, taken to be `depth` metres away.
   // How far away the thing along a line of sight is. A person gets this from two eyes; here the page's own
   // aim test against the scene gives it. Null when the line meets nothing that has a name.
   B.seeDepth = (d) => { try { const g = window.__glossy, probe = new g.camera.constructor(); g.rig.add(probe); probe.position.set(B.head.x, B.head.y, B.head.z);
@@ -245,7 +263,7 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS }) => {
 const project = await (await fetch(`http://localhost:${API_PORT}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'embodied' }) })).json();
 await page.goto(`http://localhost:${VITE_PORT}/?project=${project.id}`);
 await page.waitForFunction((id) => window.__glossy?.project?.id === id, project.id);
-// What a visitor does at the desk before putting the headset on: a name and consent.
+// A name and consent, which a visitor gives on the page before putting the headset on.
 await page.fill('#author', arg('author', 'Embodied tester'));
 await page.locator('#author').dispatchEvent('change');
 if (!(await page.isChecked('#consent'))) await page.check('#consent');
@@ -256,8 +274,8 @@ await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null,
 await page.evaluate((every) => { const r = window.__glossy.renderer, draw = r.render.bind(r), B = window.__body; let n = 0; B.frames = 0; B.drawNow = 0;
   r.render = (...a) => { B.frames++; if (B.drawNow > 0 || n++ % every === 0) { if (B.drawNow > 0) B.drawNow--; draw(...a); if (B.wantShot && B.drawNow === 0) { B.wantShot = false; B.shot = r.domElement.toDataURL('image/png'); } } else { a[0].updateMatrixWorld(); } }; }, DRAW_EVERY);   // undrawn frames still place everything, so aiming and picking stay current
 await page.waitForTimeout(800);
-// Ears: note each clip the page starts playing, so the actor can be told what it heard.
-// They are the page's own sound output, taken where it leaves for the speakers: both channels, so loudness and side are real.
+// The sound the page plays, so the actor can be told what it heard.
+// It is the page's own sound output, taken where it leaves for the speakers: both channels, so loudness and side are real.
 await page.evaluate(() => {
   const B = window.__body, L = window.__glossy.camera.children.find((c) => c.type === 'AudioListener'), ctx = L.context;
   const tap = ctx.createScriptProcessor(4096, 2, 2); L.getInput().connect(tap); tap.connect(ctx.destination);
@@ -290,22 +308,24 @@ async function hear() {
   head.write('RIFF', 0); head.writeUInt32LE(36 + pcm.length, 4); head.write('WAVEfmt ', 8); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(16000, 24); head.writeUInt32LE(32000, 28); head.writeUInt16LE(2, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(pcm.length, 40);
   fs.writeFileSync(wav, Buffer.concat([head, pcm]));
   let words = '';
-  try { words = execFileSync('whisper-cli', ['-m', WHISPER, '-l', 'auto', '-nt', '-np', '-f', wav], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\s+/g, ' ').trim(); } catch {}
-  return [{ words: words || '(sound without words)', ...about }];
+  let failed = false;
+  try { words = execFileSync('whisper-cli', ['-m', WHISPER, '-l', 'auto', '-nt', '-np', '-f', wav], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\s+/g, ' ').trim(); } catch { failed = true; }
+  return [{ words: words || (failed ? '(sound; whisper-cli did not run, so no words)' : '(sound without words)'), ...about }];
 }
 async function frame(kind = 'frame') {
   // The picture as of now, read from the headset's own canvas in the same moment it is drawn. (A screenshot of the page
   // comes too late: frames here are not tied to the browser's own repaint, and the canvas is cleared in between.)
   const url = await page.evaluate(() => new Promise((res) => { const B = window.__body; B.shot = null; B.drawNow = 2; B.wantShot = true; const id = setInterval(() => { if (B.shot) { clearInterval(id); res(B.shot); } }, 5); }));
+  fs.mkdirSync(OUT, { recursive: true });   // a Playwright run clears test-results, and this folder with it
   const file = path.join(OUT, `${kind}-${String(++frameNo).padStart(4, '0')}.png`);
   fs.writeFileSync(file, Buffer.from(url.split(',')[1], 'base64'));
   return file;
 }
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-async function act(cmd) {
+async function act(cmd, checker = false) {
   if (Array.isArray(cmd.sequence)) {   // one after another at the body's own pace: a person does not pause to think between raising a hand and speaking
     const frames = [], did = [], heard = []; let last = {};
-    for (const step of cmd.sequence.slice(0, 12)) { last = await act(step); frames.push(last.frame); did.push(...last.did); heard.push(...last.heard); }
+    for (const step of cmd.sequence.slice(0, 12)) { last = await act(step, checker); frames.push(last.frame); did.push(...last.did); heard.push(...last.heard); }
     return { ...last, did, heard, frames };
   }
   const done = [];
@@ -320,11 +340,13 @@ async function act(cmd) {
   }
   if (cmd.say) {
     const text = typeof cmd.say === 'string' ? cmd.say : cmd.say.text, voice = cmd.say.voice;
+    if (typeof text !== 'string' || !text.trim() || (voice != null && !/^[\w ()-]{1,40}$/.test(voice))) throw new Error('say takes a sentence, and a voice name if any');
     const wav = path.join(DATA, `say-${Date.now()}.wav`);
-    execFileSync('say', [...(voice ? ['-v', voice] : []), '--file-format=WAVE', '--data-format=LEI16@16000', '-o', wav, text]);
+    execFileSync('say', [...(voice ? ['-v', voice] : []), '--file-format=WAVE', '--data-format=LEI16@16000', '-o', wav, '--', text]);   // --: a sentence that starts with a dash is still a sentence, not an option
     const secs = await page.evaluate((b64) => window.__body.say(b64), fs.readFileSync(wav).toString('base64'));
     done.push(`say:${secs.toFixed(1)}s`);
   }
+  if (cmd.replay && !checker) throw new Error('unknown command: replay');   // a trace file is named by the checker's side only (/checker/act)
   if (cmd.gesture) {   // a named gesture from the library of real recordings, played on the hand that made it, wherever the head is now
     const name = typeof cmd.gesture === 'string' ? cmd.gesture : cmd.gesture.name;
     const clips = GESTURES[name]; if (!clips?.length) throw new Error(`no gesture "${name}" in the library (have: ${Object.keys(GESTURES).join(', ') || 'none'})`);
@@ -352,8 +374,11 @@ async function act(cmd) {
   return out;
 }
 // For the checker only: what the page and the server hold.
+let lastCount = null;
 async function checkerState() {
-  const pageState = await page.evaluate(() => { const g = window.__glossy, B = window.__body; return { lastReplay: B.lastReplay, dropped: B.dropped, frames: B.frames, status: g.status, markers: g.markers.size, pending: g.pending, playingId: g.playingId, handsPresent: g.handsPresent, chatListening: g.chat.listening, rig: [g.rig.position.x, g.rig.position.z, g.rig.rotation.y], head: B.head, hands: { left: { at: B.hands.left.at, pose: B.hands.left.pose, pinch: B.hands.left.pinch }, right: { at: B.hands.right.at, pose: B.hands.right.pose, pinch: B.hands.right.pinch } } }; });
+  const pageState0 = await page.evaluate(() => { const g = window.__glossy, B = window.__body; return { lastReplay: B.lastReplay, dropped: B.dropped, frames: B.frames, status: g.status, markers: g.markers.size, pending: g.pending, playingId: g.playingId, handsPresent: g.handsPresent, chatListening: g.chat.listening, rig: [g.rig.position.x, g.rig.position.z, g.rig.rotation.y], head: B.head, hands: { left: { at: B.hands.left.at, pose: B.hands.left.pose, pinch: B.hands.left.pinch }, right: { at: B.hands.right.at, pose: B.hands.right.pose, pinch: B.hands.right.pinch } } }; });
+  // frames a second since the last call here: the page's detectors depend on the rate, and a busy machine lowers it
+  const at = Date.now(), pageState = { ...pageState0, hz: lastCount ? +((pageState0.frames - lastCount.frames) / ((at - lastCount.at) / 1000)).toFixed(1) : null }; lastCount = { frames: pageState0.frames, at };
   await page.evaluate(() => window.__glossy.log.flush?.());
   const get = async (p) => (await fetch(`http://localhost:${API_PORT}/api/projects/${project.id}/${p}`)).json();
   const [annotations, events] = await Promise.all([get('annotations'), get('events')]);
@@ -366,20 +391,23 @@ async function checkerState() {
 const server = http.createServer(async (req, res) => {
   const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
   try {
+    if (req.headers.origin) return send(403, { error: 'requests from a web page are refused' });
     if (req.url === '/frame') return send(200, { frame: await frame() });
     if (req.url === '/checker/state') return send(200, await checkerState());
     if (req.url.startsWith('/checker/sample')) {   // the hands' applied place and aim at 20 Hz, to compare the wobble with recordings
       const ms = Number(new URL(req.url, 'http://x').searchParams.get('ms') || 10000);
       return send(200, await page.evaluate((ms) => new Promise((res) => { const out = []; const t0 = performance.now(); const id = setInterval(() => { const B = window.__body; out.push({ t: Math.round(performance.now() - t0), l: B.hands.left.applied.slice(), r: B.hands.right.applied.slice() }); if (performance.now() - t0 >= ms) { clearInterval(id); res(out); } }, 50); }), ms));
     }
-    if (req.url === '/quit') { send(200, { ok: true }); server.close(); await shutdown(); process.exit(0); }
+    if (req.url === '/quit' && req.method === 'POST') { send(200, { ok: true }); server.close(); await shutdown(); process.exit(0); }
     if (req.url === '/act' && req.method === 'POST') {
       let body = ''; for await (const c of req) body += c;
       return send(200, await act(JSON.parse(body || '{}')));
     }
+    if (req.url === '/checker/act' && req.method === 'POST') {   // the same body, plus the replay of a recorded trace
+      let body = ''; for await (const c of req) body += c;
+      return send(200, await act(JSON.parse(body || '{}'), true));
+    }
     send(404, { error: 'unknown' });
   } catch (e) { send(500, { error: String(e.message || e) }); }
 });
-server.listen(PORT, () => console.log(`headset driver ready on :${PORT}, frames in ${OUT}`));
-process.on('SIGINT', async () => { await shutdown(); process.exit(0); });
-process.on('SIGTERM', async () => { await shutdown(); process.exit(0); });
+server.listen(PORT, '127.0.0.1', () => console.log(`headset driver ready on 127.0.0.1:${PORT}, frames in ${OUT}`));
