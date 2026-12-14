@@ -382,7 +382,7 @@ test('in the headset: the panel says how to travel, "closer" shows only on the w
 // Design changes of 14 Dec 2026, after agents acting as visitors in an emulated headset: a wrist-microphone note
 // attaches to the thing the head rested on while the person spoke, not to what it faced when the microphone came
 // up; notes left on one spot are drawn apart; and travel stops at furniture lower than the wall check.
-test('in the headset: a note follows the head to the thing talked about, notes on one spot are drawn as a bunch, and a table stops travel', async ({ page, request }) => {
+test('in the headset: a note attaches to the thing the head rests on while the person speaks, notes on one spot are drawn as a bunch, and a chest stops travel', async ({ page, request }) => {
   test.setTimeout(120_000);
   const project = await openProject(page, request, 'xr-note-target');
   await prepareRecording(page, 'Speaker');
@@ -416,12 +416,15 @@ test('in the headset: a note follows the head to the thing talked about, notes o
   expect(notes.map((a) => a.anchor.objectId)).toEqual(['pot', 'pot', 'pot']);
   // the three were left within a few centimetres of each other; they are drawn as one bunch, apart, and each keeps its place in the record
   await expect.poll(() => page.evaluate(() => { const ms = [...window.__glossy.markers.values()]; const far = (a, b) => a.mesh.position.distanceTo(b.mesh.position); return { bunch: new Set(ms.map((m) => m.mesh.userData.bunch)).size === 1 && !!ms[0].mesh.userData.bunch, apart: Math.min(far(ms[0], ms[1]), far(ms[1], ms[2]), far(ms[0], ms[2])) > 0.015 }; }), { timeout: 5000 }).toEqual({ bunch: true, apart: true });
-  // a push toward the table: the body stops short of it (its edge is at z = -0.85) instead of passing through
+  // a push toward the chest, which is lower than the wall check at 1 m: the body stops short of it (its near face is at
+  // x = -1.55) where it used to pass through to the wall at x = -3
+  await face(Math.PI / 2, 0);
+  await page.waitForTimeout(300);
   await page.evaluate(() => { window.__glossy.microgesture('left', 'swipe-right'); });
   await page.waitForTimeout(700);
   await page.evaluate(() => { window.__glossy.microgesture('left', 'swipe-right'); });
   await page.waitForTimeout(3500);
-  const z = await page.evaluate(() => { const c = window.__glossy.renderer.xr.getCamera(), p = c.position.clone(); c.getWorldPosition(p); return p.z; });
-  expect(z).toBeGreaterThan(-0.75);
-  expect(z).toBeLessThan(0.3);
+  const x = await page.evaluate(() => { const c = window.__glossy.renderer.xr.getCamera(), p = c.position.clone(); c.getWorldPosition(p); return p.x; });
+  expect(x).toBeGreaterThan(-1.5);
+  expect(x).toBeLessThan(-0.6);
 });

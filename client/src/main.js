@@ -213,9 +213,9 @@ const xrPanel = (() => {
     shown = key;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (!question && !statusText && !hint) { mesh.visible = false; tex.needsUpdate = true; return; }
-    // The lines stack from the top and the dark ground is drawn only behind them, so one line of status covers one
-    // line's worth of the view (14 Dec 2026: the panel hid the thing being talked about). Every text wraps and none
-    // is cut at the edge. When there is no room for all of it the hint gives way, a whole line at a time from the end.
+    // The lines stack from the top and the dark background is drawn only behind them, so one line of status covers one
+    // line's worth of the view (14 Dec 2026: the panel hid the thing being talked about). Every text wraps, so no line
+    // is cut at the side edge. When there is no room for all of it the hint gives way, a whole line at a time from the end.
     const W = canvas.width - 80, rows = [];
     ctx.font = '600 46px system-ui, sans-serif'; if (question) for (const l of wrap(question, W).slice(0, 3)) rows.push({ l, font: '600 46px system-ui, sans-serif', color: '#fff', h: 56 });
     ctx.font = '40px system-ui, sans-serif'; if (statusText) for (const l of wrap(statusText, W)) rows.push({ l, font: '40px system-ui, sans-serif', color: recording ? '#ff6b6b' : '#9f9', h: 50 });
@@ -532,6 +532,8 @@ function collidables() {
 // chest height (14 Dec 2026: travel went through the chest and the table). A ray straight down from just under
 // head height at the place the body is going; anything it meets higher than a step is in the way.
 const HEAD_CLEAR = 1.5;
+/** The same, unless the head is already over such a thing (leaning over a table to look): then every way out would be refused. */
+function lowObstacleAhead(x, z, floorY) { return lowObstacle(x, z, floorY) && !lowObstacle(_head.x, _head.z, floorY); }
 function lowObstacle(x, z, floorY) {
   const targets = collidables(); if (!targets.length) return false;
   _from.set(x, floorY + HEAD_CLEAR, z);
@@ -995,7 +997,7 @@ let frameNo = 0;
 // them, the bunch opens into a ring facing the viewer with FAN_DEG between neighbours, wide enough to aim at each,
 // and it closes FAN_CLOSE_MS after the attention leaves. Only where the marks are drawn changes; each note keeps
 // the place it was left. Replies stay in their column above their parent and move with it.
-const BUNCH_DEG = 3.5, FAN_DEG = 6, FAN_CLOSE_MS = 1500, BUNCH_EASE = 10;
+const BUNCH_DEG = 3.5, BUNCH_STAY = 1.4, BUNCH_MAX_M = 0.3, FAN_DEG = 6, FAN_MAX_DEG = 14, FAN_CLOSE_MS = 1500, BUNCH_EASE = 10;   // STAY: a member leaves only at 1.4 times the distance at which it joined, so head sway does not regroup; MAX_M: notes further apart than this are on different things however far the viewer is; FAN_MAX: the ring's radius as seen, whatever the count
 const bunches = new Map();                                // id of the oldest note in the bunch -> { ids, centre, open, since }
 const _anchor = new THREE.Vector3(), _bx = new THREE.Vector3(), _by = new THREE.Vector3(), _bto = new THREE.Vector3(), _target = new THREE.Vector3();
 let bunchClock = 0;
@@ -1004,8 +1006,8 @@ function groupBunches() {
   const found = [];
   for (const m of roots) {
     _anchor.set(m.record.anchor.x, m.record.anchor.y, m.record.anchor.z);
-    const reach = Math.max(0.05, _anchor.distanceTo(tmpV) * Math.tan(THREE.MathUtils.degToRad(BUNCH_DEG)));
-    const b = found.find((x) => x.seed.distanceTo(_anchor) < reach);
+    const reach = Math.min(BUNCH_MAX_M, Math.max(0.05, _anchor.distanceTo(tmpV) * Math.tan(THREE.MathUtils.degToRad(BUNCH_DEG))));
+    const b = found.find((x) => x.seed.distanceTo(_anchor) < reach * (m.mesh.userData.bunch === x.ids[0] ? BUNCH_STAY : 1));
     if (b) { b.ids.push(m.record.id); b.sum.add(_anchor); } else found.push({ ids: [m.record.id], seed: _anchor.clone(), sum: _anchor.clone() });
   }
   const keep = new Set();
@@ -1027,7 +1029,8 @@ function layoutBunches(now) {
   for (const b of bunches.values()) {
     const n = b.ids.length, d = Math.max(0.2, b.centre.distanceTo(tmpV));
     const r = THREE.MathUtils.clamp(0.012 * d, 0.02, 0.15), spread = 2 * Math.sin(Math.PI / n);
-    const closed = 0.95 * r * 2 / spread, wide = Math.max(closed, d * Math.tan(THREE.MathUtils.degToRad(FAN_DEG)) / spread);
+    const most = d * Math.tan(THREE.MathUtils.degToRad(FAN_MAX_DEG));
+    const closed = Math.min(most, 0.95 * r * 2 / spread), wide = Math.min(most, Math.max(closed, d * Math.tan(THREE.MathUtils.degToRad(FAN_DEG)) / spread));
     // attention: one of them is aimed at, near or playing, or a ray points into the ring
     let attended = b.ids.some((id) => id === hoverId || id === nearId || id === playingId);
     for (const src of sources) {
@@ -1050,7 +1053,7 @@ function layoutBunches(now) {
   for (const m of markers.values()) {
     const u = m.mesh.userData;
     if (u.reply) { const parent = markers.get(m.record.parent); if (parent) m.mesh.position.copy(parent.mesh.position).y += 0.12 * (u.replyNo || 1); }
-    else if (!u.bunch) m.mesh.position.lerp(_target.set(m.record.anchor.x, m.record.anchor.y, m.record.anchor.z), ease || 1);   // alone again: back to where it was left
+    else if (!u.bunch || !m.mesh.visible) { _target.set(m.record.anchor.x, m.record.anchor.y, m.record.anchor.z); if (!m.mesh.visible || m.mesh.position.distanceToSquared(_target) < 1e-6) m.mesh.position.copy(_target); else m.mesh.position.lerp(_target, ease || 1); }   // alone again, or hidden by a filter: back to where it was left
   }
 }
 function scaleMarkers() {
@@ -1107,7 +1110,7 @@ function bloom(id) {
   } catch {}
 }
 
-const LEAD_LEVEL = 0.02, LEAD_KEEP_S = 0.4;
+const LEAD_LEVEL = 0.012, LEAD_KEEP_S = 0.4;
 const leadIns = new WeakMap();
 /** Seconds of near-silence at the start of a decoded clip that playback may skip (0 when it starts within a second). */
 function leadIn(buffer) {
@@ -1179,23 +1182,29 @@ async function deleteAnnotation(id) {
 
 // Hover: the marker under the crosshair (desktop) or either controller ray (XR)
 // Closing thumb and finger moves the hand, and the ray with it: a mark that was aimed at steadily could lose the
-// pinch to its neighbour in the last moment (14 Dec 2026). A mark held for a quarter second keeps the pinch for half
-// a second after the ray slips off it.
-let hoverSince = 0, heldHover = null;
+// pinch to its neighbour in the last moment (14 Dec 2026). So each hand's ray has its own short memory: a mark it
+// held for a quarter second keeps that hand's pinch for half a second after the ray slips off it. The memory is
+// used only where a pinch cannot start a recording (hands, with the wrist microphone or the voice as the way to
+// record); with controllers, or with the pinch as the way to record, the pinch acts on what the ray is on now.
+const aimMemory = new Map();                            // controller -> { id, since, was: { id, until } }
+function rememberAim(source, now) {
+  let h = aimMemory.get(source); if (!h) aimMemory.set(source, h = { id: null, since: 0, was: null });
+  const id = aimMarker(source);
+  if (id !== h.id) { if (h.id && now - h.since > 250) h.was = { id: h.id, until: now + 500 }; h.id = id; h.since = now; }
+  return id;
+}
 function pickForPinch(source) {
-  const now = performance.now(), hit = aimMarker(source);
-  if (hoverId && hit !== hoverId && now - hoverSince > 250 && markers.has(hoverId)) return hoverId;
-  if (heldHover && now < heldHover.until && markers.has(heldHover.id) && (!hit || now - hoverSince < 250)) return heldHover.id;
+  const now = performance.now(), hit = aimMarker(source), h = aimMemory.get(source);
+  if (!handsPresent() || recordMode() === 'pinch' || !h?.was) return hit;
+  if (now < h.was.until && markers.has(h.was.id) && hit !== h.was.id && now - h.since < 250) return h.was.id;   // slipped off a held mark a moment ago, onto nothing or onto a neighbour
   return hit;
 }
 let hoverId = null;
 function updateHover() {
   let id = null;
-  if (renderer.xr.isPresenting) { for (const c of xrControllers) { id = aimMarker(c); if (id) break; } }
+  if (renderer.xr.isPresenting) { const now = performance.now(); for (const c of xrControllers) { const hit = rememberAim(c, now); if (hit && !id) id = hit; } }
   else if (captured()) id = aimMarker(camera);
   if (id === hoverId) return;
-  if (hoverId && performance.now() - hoverSince > 250) heldHover = { id: hoverId, until: performance.now() + 500 };   // see pickForPinch
-  hoverSince = performance.now();
   const prev = markers.get(hoverId);
   if (prev) { prev.mesh.userData.hover = false; prev.mesh.material.emissiveIntensity = prev.mesh.userData.playing ? 1.0 : 0.35; }
   hoverId = id;
@@ -1253,7 +1262,7 @@ let focusId = new URLSearchParams(location.search).get('focus'), assetsReady = f
 function focusMarker(id) {
   const m = markers.get(id);
   if (!m || renderer.xr.isPresenting) return;
-  const a = m.mesh.position;
+  const a = new THREE.Vector3(m.record.anchor.x, m.record.anchor.y, m.record.anchor.z);   // where the note was left; in a bunch the mark is drawn a little off it
   const toCentre = new THREE.Vector3(-a.x, 0, -a.z); if (toCentre.lengthSq() < 1e-4) toCentre.set(0, 0, 1); toCentre.normalize();
   camera.position.set(a.x + toCentre.x * 1.0, 1.6, a.z + toCentre.z * 1.0);   // within approach distance, so the status previews this clip
   camera.lookAt(a); camera.updateMatrixWorld(true);
@@ -1348,7 +1357,7 @@ let lastPlacementMs = null;          // release -> provisional marker visible, m
 // time with the voice up most. The thing with the most wins, and the mark goes to the middle of where the head
 // rested on it. The thing faced at the start has a head start, so a glance elsewhere does not move the note.
 // "Rested" means the head was turning slower than DWELL_MAX_DEG_S: a sweep across a wall is not attention.
-const DWELL_MAX_DEG_S = 40, DWELL_HEAD_START_S = 0.8, DWELL_SILENT_WEIGHT = 0.5, DWELL_LEAD_S = 0.3, DWELL_SETTLE_S = 0.5;
+const DWELL_MAX_DEG_S = 40, DWELL_HEAD_START_S = 0.8, DWELL_SILENT_WEIGHT = 0.25, DWELL_LEAD_S = 0.3, DWELL_SETTLE_S = 0.5;
 const dwell = { things: new Map(), lead: undefined, lastDir: null, lastAt: 0 };
 const _dwDir = new THREE.Vector3();
 function dwellStart(aim) {
@@ -1361,7 +1370,7 @@ function dwellSample(aim, lvl, now) {
   const turned = dwell.lastDir && dt > 0 ? THREE.MathUtils.radToDeg(_dwDir.angleTo(dwell.lastDir)) / dt : 0;
   (dwell.lastDir ||= new THREE.Vector3()).copy(_dwDir);
   if (!aim.objectId || !dt || turned > DWELL_MAX_DEG_S) { dwell.cand = null; return false; }
-  if (recPeak < VOICE_START) {
+  if (levelNode && recPeak < QUIET_PEAK) {
     // Before the first word nothing has been said about anything: the note is about whatever the head rests on now.
     // Resting on a thing for DWELL_SETTLE_S makes it the subject and gives it the head start.
     if (aim.objectId === dwell.lead) { dwell.cand = null; const th = dwell.things.get(dwell.lead); if (th && th.points.length < 600) th.points.push(aim.point.clone()); return false; }
@@ -1373,7 +1382,7 @@ function dwellSample(aim, lvl, now) {
   }
   let th = dwell.things.get(aim.objectId); if (!th) dwell.things.set(aim.objectId, th = { score: 0, points: [] });
   th.score += dt * (lvl >= VOICE_STOP ? 1 : DWELL_SILENT_WEIGHT);
-  if (th.points.length < 600) th.points.push(aim.point.clone());
+  if (th.points.length < 600) th.points.push(aim.point.clone()); else th.points[Math.floor(Math.random() * 600)].copy(aim.point);   // a long clip: keep a sample of the whole of it
   const lead = dwell.things.get(dwell.lead);
   if (aim.objectId !== dwell.lead && (!lead || th.score > lead.score + DWELL_LEAD_S)) { dwell.lead = aim.objectId; return true; }
   return false;
@@ -1499,7 +1508,7 @@ async function endRecording(reason = 'release') {
     const quiet = levelNode && recPeak < QUIET_PEAK;              // the level meter never moved: likely the wrong input or a muted microphone
     const saved = parentRec ? T('status.savedReply', { author: parentRec.author })
       : T(objectId ? (hands ? 'status.savedOnWith' : 'status.savedOn') : hands ? 'status.savedWith' : 'status.saved', { dur: fmtDur(clip.durationMs), object: objectId });
-    setStatus(quiet ? T('status.savedQuiet', { saved }) : saved, { hold: quiet ? 5000 : 4000 });
+    setStatus(quiet ? T('status.savedQuiet', { saved }) : saved, { hold: quiet ? 5000 : opts.via === 'mic' ? 4000 : 2000 });   // the wrist microphone's line is read after the hand comes down
     log('record:saved', { id: rec.id, source: opts.via, durationMs: clip.durationMs, placementMs: lastPlacementMs, quiet: !!quiet, objectId, hands: handsSummary(rec.hands), reply: !!parentRec, question: q ? qIndex : undefined });
     if (opts.via === 'mic') learned.note = true;
     addMarker(rec);                  // local echo; server broadcast is deduped by id (the parent's reply count arrives as annotation:updated)
@@ -1686,7 +1695,7 @@ function aimChat(source) {
 
 // The wrist microphone (Ainsley, 21 Oct: chosen over arm-then-talk and touch-the-thing). A small
 // microphone sits on the inside of the left wrist. Raise it to your mouth and a clip starts, anchored
-// to what you were looking at as you raised it, and the panel says so; lower it and the clip is saved.
+// to what your head rests on while you speak (see dwellSample), and the panel says what that is; lower it and the clip is saved.
 // Deliberate, visible, and it ends the pinch's double life.
 const MIC_ON_M = 0.19, MIC_OFF_M = 0.28, MIC_NEAR_M = 0.38, MIC_DWELL_MS = 150, MIC_RELEASE_MS = 400, MIC_FACE_DROP_M = 0.15, MIC_LOST_PAUSE_MS = 4000, MIC_LOST_WAIT_MS = 8000, MIC_LOST_MAX_MS = 30_000;   // measured from the palm (index metacarpal): in Ainsley's recording the wrist never came within 23 cm of the mouth while the hand did; NEAR shows a 'closer…' hint
 const wristMic = (() => {
@@ -1721,7 +1730,7 @@ function updateWristMic(now) {
       if (lvl < VOICE_STOP) { if (!wristMic.quiet) wristMic.quiet = now; } else wristMic.quiet = 0;
       const spoke = !levelNode || recPeak >= VOICE_START;
       const quietLong = wristMic.quiet && now - wristMic.quiet > (spoke ? MIC_LOST_PAUSE_MS : MIC_LOST_WAIT_MS) && now - recorder.startedAt > VOICE_MIN_MS;
-      const lowered = wristMic.far && now - wristMic.far > MIC_RELEASE_MS;
+      const lowered = wristMic.far && wristMic.farFrames >= 3 && now - wristMic.far > MIC_RELEASE_MS;   // seen away from the mouth on three frames running, not one stray pose at the edge of tracking
       if (quietLong || lowered || now - wristMic.lost > MIC_LOST_MAX_MS) { wristMic.lost = wristMic.quiet = wristMic.far = 0; releaseAt = now; endRecording(lowered ? 'release' : quietLong ? 'pause' : 'cap'); }
       return;
     }
@@ -1745,7 +1754,7 @@ function updateWristMic(now) {
   const d = _palmPos.distanceTo(_mouth);
   if (d > MIC_OFF_M) wristMic.armed = true;
   if (!recorder.isRecording && !starting) {
-    wristMic.far = 0;
+    wristMic.far = wristMic.farFrames = 0;
     // "closer" is for a microphone that stopped short of the mouth. A left hand held in view for a thumb slide, or
     // seen from above with the head down, is also within NEAR of the mouth, and the line stayed up at rest (14 Dec
     // 2026). So it shows while the hand is coming up (the distance fell 3 cm in a quarter second, good for 1.5 s),
@@ -1757,8 +1766,8 @@ function updateWristMic(now) {
     if (d < MIC_ON_M && wristMic.armed) { if (!wristMic.near) wristMic.near = now; else if (now - wristMic.near > MIC_DWELL_MS) { wristMic.near = 0; const aim = aimPoint(camera); beginRecording(camera, { via: 'mic', anchor: aim }); setStatus(aim.objectId ? T('status.talkingAbout', { object: aim.objectId }) : T('status.talking')); } }
     else wristMic.near = 0;
   } else if (recOpts.via === 'mic') {
-    if (d > MIC_OFF_M) { if (!wristMic.far) wristMic.far = now; else if (now - wristMic.far > MIC_RELEASE_MS) { wristMic.far = 0; releaseAt = now; endRecording('release'); } }
-    else wristMic.far = 0;
+    if (d > MIC_OFF_M) { wristMic.farFrames = (wristMic.farFrames || 0) + 1; if (!wristMic.far) wristMic.far = now; else if (now - wristMic.far > MIC_RELEASE_MS) { wristMic.far = 0; releaseAt = now; endRecording('release'); } }
+    else wristMic.far = wristMic.farFrames = 0;
   }
 }
 
@@ -1792,7 +1801,7 @@ function updateSticks(dt, now) {
     const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
     if (hit) return;
     _sr.copy(_sv).normalize().multiplyScalar(BODY_RADIUS * 0.7);
-    if (lowObstacle(_head.x + _sv.x + _sr.x, _head.z + _sv.z + _sr.z, rig.position.y)) return;
+    if (lowObstacleAhead(_head.x + _sv.x + _sr.x, _head.z + _sv.z + _sr.z, rig.position.y)) return;
   }
   rig.position.add(_sv);
   const floor = floorBelow(_probe.set(_head.x + _sv.x, rig.position.y + EYE_HEIGHT, _head.z + _sv.z));
@@ -1832,12 +1841,13 @@ function stepRig(sign) {
     walkRay.set(_probe.set(_head.x, rig.position.y + 1.0, _head.z), dir); walkRay.far = STEP_M + BODY_RADIUS;   // at hip height, from where the person stands
     const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
     if (hit) dist = Math.max(0, hit.distance - BODY_RADIUS);
-    for (let d = 0.1; d <= dist + 1e-6; d += 0.15) if (lowObstacle(_head.x + dir.x * (d + BODY_RADIUS * 0.7), _head.z + dir.z * (d + BODY_RADIUS * 0.7), rig.position.y)) { dist = Math.max(0, d - 0.15); break; }
+    for (let d = 0.1; d <= dist + 1e-6; d += 0.15) if (lowObstacleAhead(_head.x + dir.x * (d + BODY_RADIUS * 0.7), _head.z + dir.z * (d + BODY_RADIUS * 0.7), rig.position.y)) { dist = Math.max(0, d - 0.15); break; }
   }
   if (dist < 0.05) { say('status.inTheWay', {}, { hold: 1000 }); log('move', { kind: 'step', by: 0, blocked: true }); return; }
   const to = rig.position.clone().addScaledVector(dir, dist);
   const floor = floorBelow(_probe.set(_head.x + dir.x * dist, rig.position.y + EYE_HEIGHT, _head.z + dir.z * dist));
   if (floor !== null) to.y = floor;
+  learned.travel = true;
   startGlide(to, rig.rotation.y);
   log('move', { kind: 'step', by: +(sign * dist).toFixed(2), gaze: [+_fwd.x.toFixed(2), +_fwd.z.toFixed(2)], yaw: +((rig.rotation.y * 180) / Math.PI).toFixed(0) });
 }
@@ -1903,7 +1913,7 @@ function updateCruise(dt) {
     walkRay.set(_probe.set(_head.x, rig.position.y + 1.0, _head.z), _vel.clone().normalize()); walkRay.far = Math.abs(v * dt) + BODY_RADIUS;
     const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
     const lead = BODY_RADIUS * 0.7 / Math.max(1e-6, Math.abs(v * dt));
-    if (hit || lowObstacle(_head.x + _vel.x * (1 + lead), _head.z + _vel.z * (1 + lead), rig.position.y)) { push = 0; say('status.inTheWay', {}, { hold: 1000 }); return; }
+    if (hit || lowObstacleAhead(_head.x + _vel.x * (1 + lead), _head.z + _vel.z * (1 + lead), rig.position.y)) { push = 0; say('status.inTheWay', {}, { hold: 1000 }); return; }
   }
   rig.position.add(_vel);
   const floor = floorBelow(_probe.set(_head.x + _vel.x, rig.position.y + EYE_HEIGHT, _head.z + _vel.z));
