@@ -3,7 +3,7 @@
 // real VRButton, aim the emulated right controller, and record with its trigger.
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
-import { API, openProject, prepareRecording, status, markerCount } from './helpers.js';
+import { API, openProject, prepareRecording, status, markerCount, listAnnotations } from './helpers.js';
 import { STRINGS, t } from '../shared/strings.js';
 
 test.beforeEach(async ({ page }) => {
@@ -228,6 +228,8 @@ test('a thumb swiped along the index finger steps and turns the person, on the c
   await page.evaluate(() => { const s = document.querySelector('#locoHand'); s.value = 'both'; s.dispatchEvent(new Event('change')); });
   // scooter mode: a forward swipe is a push along the gaze that fades out; a back swipe brakes
   await page.evaluate(() => { const s = document.querySelector('#locoMode'); s.value = 'scooter'; s.dispatchEvent(new Event('change')); });
+  await page.evaluate(() => { window.__xr.quaternion.set(0, 0.7426, 0, 0.6697); });   // head turned 96° left, toward the far corner with 4 m of open floor: straight ahead is the table, which stops travel (until 14 Dec 2026 this push went through it)
+  await page.waitForTimeout(300);
   const c0 = await pose(), hc = await head();
   await page.evaluate((g) => window.__glossy.microgesture('left', g), L.push);
   await page.waitForTimeout(600);
@@ -241,7 +243,7 @@ test('a thumb swiped along the index finger steps and turns the person, on the c
   await page.evaluate((g) => window.__glossy.microgesture('left', g), L.push);
   await page.waitForTimeout(200);
   const d0 = await pose();
-  await page.evaluate(() => { const s = Math.sin(Math.PI / 4), c = Math.cos(Math.PI / 4); window.__xr.quaternion.set(0, s, 0, c); });
+  await page.evaluate(() => { window.__xr.quaternion.set(0, 0, 0, 1); });   // the head turns 96° back
   await page.waitForTimeout(600);
   const d1 = await pose();
   const drift = Math.hypot(d1.x - d0.x, d1.z - d0.z);
@@ -375,4 +377,51 @@ test('in the headset: the panel says how to travel, "closer" shows only on the w
   await page.waitForTimeout(1500);
   await page.evaluate(() => window.__xr.hands.left.position.set(-0.3, 1.0, 0.4));
   await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^saved .* on pot, with your hand movements$/);
+});
+
+// Design changes of 14 Dec 2026, after agents acting as visitors in an emulated headset: a wrist-microphone note
+// attaches to the thing the head rested on while the person spoke, not to what it faced when the microphone came
+// up; notes left on one spot are drawn apart; and travel stops at furniture lower than the wall check.
+test('in the headset: a note follows the head to the thing talked about, notes on one spot are drawn as a bunch, and a table stops travel', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const project = await openProject(page, request, 'xr-note-target');
+  await prepareRecording(page, 'Speaker');
+  await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; document.querySelector('#recordMode').value = 'mic'; document.querySelector('#locoMode').value = 'scooter'; document.querySelector('#locoHand').value = 'both'; });
+  await page.locator('#VRButton').click();
+  await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
+  await expect.poll(() => page.evaluate(() => window.__glossy.wristMic.group.visible), { timeout: 10_000 }).toBe(true);
+  const face = (yaw, pitch) => page.evaluate(([yaw, pitch]) => { const d = window.__xr, cy = Math.cos(yaw / 2), sy = Math.sin(yaw / 2), cp = Math.cos(pitch / 2), sp = Math.sin(pitch / 2); d.position.set(0, 1.6, 0.6); d.quaternion.set(cy * sp, sy * cp, -sy * sp, cy * cp); }, [yaw, pitch]);
+  const hand = (x, y, z) => page.evaluate(([x, y, z]) => window.__xr.hands.left.position.set(x, y, z), [x, y, z]);
+  // facing a wall, the microphone comes up: the note starts out about the walls
+  await face(Math.PI / 2, 0); await hand(-0.3, 1.0, 0.4);
+  await page.waitForTimeout(600);
+  await hand(-0.03, 1.5, 0.57);
+  await expect.poll(() => status(page), { timeout: 5000 }).toMatch(/talking about walls/);
+  // the head turns to the pot and rests there while the voice goes on: the panel names the pot, and the note is saved on it
+  await face(0, -0.35);
+  await expect.poll(() => status(page), { timeout: 6000 }).toMatch(/talking about pot/);
+  await page.waitForTimeout(800);
+  await hand(-0.3, 1.0, 0.4);
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^saved .* on pot/);
+  // two more notes on the pot from the same place
+  for (const n of [2, 3]) {
+    await page.waitForTimeout(2200);
+    await hand(-0.03, 1.5, 0.52);
+    await expect.poll(() => status(page), { timeout: 5000 }).toMatch(/talking about pot/);
+    await page.waitForTimeout(1200);
+    await hand(-0.3, 1.0, 0.4);
+    await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(n);
+  }
+  const notes = await listAnnotations(request, project.id);
+  expect(notes.map((a) => a.anchor.objectId)).toEqual(['pot', 'pot', 'pot']);
+  // the three were left within a few centimetres of each other; they are drawn as one bunch, apart, and each keeps its place in the record
+  await expect.poll(() => page.evaluate(() => { const ms = [...window.__glossy.markers.values()]; const far = (a, b) => a.mesh.position.distanceTo(b.mesh.position); return { bunch: new Set(ms.map((m) => m.mesh.userData.bunch)).size === 1 && !!ms[0].mesh.userData.bunch, apart: Math.min(far(ms[0], ms[1]), far(ms[1], ms[2]), far(ms[0], ms[2])) > 0.015 }; }), { timeout: 5000 }).toEqual({ bunch: true, apart: true });
+  // a push toward the table: the body stops short of it (its edge is at z = -0.85) instead of passing through
+  await page.evaluate(() => { window.__glossy.microgesture('left', 'swipe-right'); });
+  await page.waitForTimeout(700);
+  await page.evaluate(() => { window.__glossy.microgesture('left', 'swipe-right'); });
+  await page.waitForTimeout(3500);
+  const z = await page.evaluate(() => { const c = window.__glossy.renderer.xr.getCamera(), p = c.position.clone(); c.getWorldPosition(p); return p.z; });
+  expect(z).toBeGreaterThan(-0.75);
+  expect(z).toBeLessThan(0.3);
 });
