@@ -1047,6 +1047,7 @@ function layoutBunches(now) {
       const m = markers.get(id); if (!m) return;
       const a = Math.PI / 2 + (2 * Math.PI * i) / n;
       _target.copy(b.centre).addScaledVector(_bx, R * Math.cos(a)).addScaledVector(_by, R * Math.sin(a)).addScaledVector(_bto, 0.02 + 0.05 * b.open);
+      _target.y += R + r * 0.5;   // the whole bunch stands above the spot, so on a flat top the lower marks are not sunk into the thing (14 Dec 2026)
       m.mesh.position.lerp(_target, ease || 1);
     });
   }
