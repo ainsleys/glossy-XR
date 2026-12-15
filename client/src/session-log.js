@@ -22,6 +22,7 @@
 //   record:end         { reason: 'release' | 'voice-pause' | 'project-changed' | 'track-ended', durationMs, hands }
 //   record:saved       { id, durationMs, placementMs, quiet, objectId, hands }
 //   record:discarded   { reason: 'too short' | 'silent' | 'save failed' | 'project changed' }
+//   session:voice-sample { t0, t1, mean, peak, floor }   the first voiced stretch of a headset session in the always-on recording, after the panel asked for the wearer's name. t0 and t1 are page-clock ms (the clock of `t`, the trace and the session audio); mean, peak and floor are the client's level meter (0 to 1) over the voiced frames, and floor is the room's level when the voice began
 //   play:start / play:stop  { id, reason? }
 //   question:ask       { index, result }   question:step { index }
 //   stats              { presenting, recording, fps, hands: { l: { seen, of }, r: { seen, of } }, level }

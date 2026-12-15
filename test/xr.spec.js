@@ -681,3 +681,48 @@ test('in the headset, always recording: a session-audio piece the server refuses
   await expect.poll(async () => (await parts())[1].pieces, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
   expect((await session()).audio.on).toBe(true);
 });
+
+test('in the headset, always recording: the panel asks for the name, and the first voice is logged once as the wearer\'s voice sample', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const project = await openProject(page, request, 'xr-voice-sample');
+  await prepareRecording(page, 'Speaker');
+  await page.waitForFunction(() => window.__glossy.recorder.stream, null, { timeout: 10_000 });   // the consent tick opened the microphone
+  const mic = (on) => page.evaluate((on) => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = on; }, on);
+  await mic(false);                                            // silent until the prompt has been seen
+  await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; });
+  await page.locator('#VRButton').click();
+  await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
+  await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
+  await page.evaluate(() => { const d = window.__xr; d.position.set(0, 1.6, 0.6); const p = -0.35; d.quaternion.set(Math.sin(p / 2), 0, 0, Math.cos(p / 2)); d.hands.left.position.set(-0.3, 1.0, 0.4); });
+  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.text), { timeout: 10_000 }).toContain(t('hint.sayName'));
+  const events = async () => { await page.evaluate(() => window.__glossy.log.flush()); return (await request.get(`${API}/api/projects/${project.id}/events`)).json(); };
+
+  // the first voice: an ordinary note, and the sample
+  await mic(true);
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  await page.waitForTimeout(1500);
+  await mic(false);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
+  await expect.poll(async () => (await events()).filter((e) => e.kind === 'session:voice-sample').length, { timeout: 10_000 }).toBe(1);
+  expect(await page.evaluate(() => window.__glossy.xrPanel.text)).not.toContain(t('hint.sayName'));   // the normal hint is back
+
+  // a second voice is a note and no second sample
+  await mic(true);
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/talking about pot/);
+  await page.waitForTimeout(1200);
+  await mic(false);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(2);
+  const ev = await events();
+  const samples = ev.filter((e) => e.kind === 'session:voice-sample');
+  expect(samples).toHaveLength(1);
+  const s = samples[0].data;
+  console.log('voice sample', JSON.stringify(s));
+  expect(s.t0).toBeLessThan(s.t1);
+  expect(s.t1 - s.t0).toBeGreaterThan(1000);                  // about the 1.5 s the microphone was on
+  expect(s.peak).toBeGreaterThanOrEqual(s.mean);
+  expect(s.mean).toBeGreaterThan(s.floor);
+  expect(s.floor).toBeGreaterThanOrEqual(0);
+  const firstStart = ev.find((e) => e.kind === 'record:start' && e.data.source === 'session');
+  expect(s.t0).toBeLessThanOrEqual(firstStart.t);              // the page clock: the voice began before the note was logged as started
+  expect(samples[0].t).toBeGreaterThanOrEqual(s.t1);           // logged when the stretch had ended
+});

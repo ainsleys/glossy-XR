@@ -47,12 +47,30 @@ function updateLevel() {
   if (levelNode) {
     level = measureLevel();
     recPeak = Math.max(recPeak, level);
+    if (!listening() && !messaging) voicedSample(level, performance.now());
   }
   hud.level.classList.add('on');
   hud.levelBar.style.width = `${Math.round(level * 100)}%`;
   if (listening()) return;                                    // waiting for a voice: nothing to count yet
   const secs = Math.floor((performance.now() - (recOpts.via === 'session' ? sess.spokeAt : recorder.startedAt)) / 1000);
   if (secs !== recSecs) { recSecs = secs; say('status.recTimer', { base: recStatusBase, secs }); }
+}
+// The level over the voiced part of the clip being recorded: the frames at or above the level that counts as a pause
+// (sess.vStop in the always-on recording, VOICE_STOP otherwise). It uses the level updateLevel measured, so there is
+// no second meter. t0 and t1 are the page clock (performance.now()), the clock of the trace and the session audio.
+// floor is the room's level when the voice began; only the always-on recording follows it, so it is null elsewhere.
+const voiced = { sum: 0, n: 0, peak: 0, t0: 0, t1: 0, floor: null };
+function voicedReset() { voiced.sum = voiced.n = voiced.peak = voiced.t0 = voiced.t1 = 0; voiced.floor = null; }
+function voicedSample(lvl, now) {
+  if (lvl < (recOpts.via === 'session' ? sess.vStop : VOICE_STOP)) return;
+  voiced.sum += lvl; voiced.n++; voiced.peak = Math.max(voiced.peak, lvl); voiced.t1 = now;
+  if (!voiced.t0) voiced.t0 = now;
+}
+/** The voiced part's levels, rounded, or null when no frame was voiced or no meter ran. */
+function voicedLevels() {
+  if (!voiced.n) return null;
+  const r3 = (x) => Math.round(x * 1000) / 1000;
+  return { t0: Math.round(voiced.t0), t1: Math.round(voiced.t1), mean: r3(voiced.sum / voiced.n), peak: r3(voiced.peak), floor: voiced.floor === null ? null : r3(voiced.floor) };
 }
 
 // ---- recording -------------------------------------------------------------
@@ -82,7 +100,7 @@ let releasedEarly = false;           // trigger/button let go before the microph
 let recOpts = {};                    // { parent } for a reply
 // The always-on recording (see sessionCapture): its state, and what counts as a recording to the rest of the page.
 const VOICE_STOP_LEVEL = 0.06;   // VOICE_STOP, which is declared further down with the voice-start rule
-const sess = { spokeAt: 0, above: 0, quiet: 0, silent: 0, voiced: 0, low: 0, last: 0, hands: false, retryAt: 0, floor: 0, floorAt: 0, winAt: 0, winMin: 0, winMax: 0, heard: false, hold: false, vStop: VOICE_STOP_LEVEL };
+const sess = { spokeAt: 0, above: 0, quiet: 0, silent: 0, voiced: 0, low: 0, last: 0, hands: false, retryAt: 0, floor: 0, floorAt: 0, winAt: 0, winMin: 0, winMax: 0, heard: false, hold: false, vStop: VOICE_STOP_LEVEL, sampled: false };   // sampled: this headset session's voice sample is logged (main.js clears it at the session's start)
 const headNote = (via) => via === 'mic' || via === 'session';   // a note that lands on what the head rested on
 const listening = () => recorder.isRecording && recOpts.via === 'session' && !sess.spokeAt;
 const noteRunning = () => recorder.isRecording && !listening();
@@ -177,7 +195,7 @@ async function beginRecording(source, opts = {}) {
   cursor.visible = !opts.parent && !silent;
   if (!silent) { hud.rec.classList.add('on'); crosshair.classList.add('rec'); }
   const q = currentQuestion();
-  recPeak = 0;
+  recPeak = 0; voicedReset();
   if (headNote(via)) dwellStart(opts.anchor);
   if (silent) return;
   recStatusBase = opts.parent ? T('status.recordingReply') : opts.via === 'mic' ? (opts.anchor?.objectId ? T('status.talkingAbout', { object: opts.anchor.objectId }) : T('status.talking')) : q ? T('status.recordingAnswer', { n: qIndex + 1 }) : VISITOR ? T('status.recording') : T('status.recordingLayer', { layer: hud.layer.value });
@@ -233,9 +251,14 @@ async function endRecording(reason = 'release') {
   const samples = poseStop();
   const hands = handTrace.stop();
   const peak = recPeak;                                      // the always-on recording starts again at once, and that resets recPeak
+  const levels = voicedLevels();                             // and voiced
   const clip = await recorder.stop();
   resetRecordingUi();
   log('record:end', { reason, source: opts.via, durationMs: heldMs, hands: handsSummary(hands), about: headNote(opts.via) && !parentRec ? { object: objectId, first: opts.anchor?.objectId, rested: dwellAnchor()?.scores } : undefined });
+  // The first voice of a headset session in the always-on recording is a known sample of the wearer's voice (the panel
+  // asked for their name), so later analysis can tell it from other voices. Whatever was said, it is logged once, and
+  // the clip goes on to be an ordinary note.
+  if (opts.via === 'session' && !sess.sampled && levels) { sess.sampled = true; log('session:voice-sample', levels); }
   if (!clip) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'too short', source: opts.via, durationMs: heldMs }); return setStatus(''); }   // quietly: a slipped pinch is not worth a message (the wearer, 21 Oct)
   // Raising the wrist and lowering it again without a word left an empty note on the object (14 Dec 2026). The wrist
   // microphone starts by where the hand is, not by a held button, so silence there means nothing was meant. Only a
@@ -540,6 +563,7 @@ function sessionCapture(now) {
     if (sess.above && now - sess.above > SESSION_VOICE_WINDOW_MS && sess.voiced <= SESSION_VOICED_MS) sess.above = sess.voiced = 0;   // scattered blips over a long time are not a voice
     if (sess.voiced > SESSION_VOICED_MS) {
       sess.spokeAt = sess.above; sess.quiet = 0;              // a voice: from here this clip is a note
+      voiced.t0 = sess.spokeAt; voiced.floor = sess.floor;      // the voiced part begins where the voice was first heard, over the room's level then
       log('record:start', { source: 'session', layer: hud.layer.value, presenting: true, hands: handsPresent(), leadMs: Math.round(sess.spokeAt - recorder.startedAt) });
       cursor.visible = true; hud.rec.classList.add('on');
       recStatusBase = dwell.lead ? T('status.talkingAbout', { object: dwell.lead }) : T('status.talking'); recSecs = -1;

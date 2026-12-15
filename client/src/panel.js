@@ -8,7 +8,7 @@
 import * as THREE from 'three';
 import { unclearReason } from '../../shared/text.js';
 import { t, num, plural, LANGS } from '../../shared/strings.js';
-import { recorder, micState, noteRunning, starting, level, messaging } from './capture.js';
+import { recorder, micState, noteRunning, starting, level, messaging, sess } from './capture.js';
 import { hoverId, refreshIdleStatus } from './playback.js';
 import {
   hud, renderer, VISITOR, captured, recordMode, handsPresent, questions, currentQuestion, qIndex,
@@ -173,6 +173,7 @@ function updateXrPanel() {
   // panel is then empty unless something is happening. While a note is being recorded there is no hint at all.
   if (!q && hands && (recordMode() === 'mic' || recordMode() === 'session') && learned.note) hint = '';
   if (!q && hands && hud.locoHand.value !== 'off' && !learned.travel) hint += (hint ? ' · ' : '') + T('hint.travel');   // nothing else in the headset says how to go further than the play area
+  if (hands && recordMode() === 'session' && !sess.sampled) hint = T('hint.sayName');   // until the first voice of this headset session is logged as the wearer's voice sample (capture.js)
   if (noteRunning()) hint = '';
   if (micState !== 'ready' && !noteRunning()) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
   else if (!hud.consent.checked && !noteRunning()) hint = T('hint.consentNeeded');   // an open microphone, but the box was unticked when the label changed

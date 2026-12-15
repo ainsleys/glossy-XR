@@ -99,6 +99,7 @@ export const STRINGS = {
     'hint.leaveMic': 'look at something, raise the microphone on your left wrist, speak, lower it to save',
     'hint.leaveSession': 'look at something and talk about it; what you say is kept as a note on it',
     'hint.answerSession': 'speak to answer',
+    'hint.sayName': 'say your name to begin',
     'hint.travel': 'to move, slide a thumb forward along your index finger; you go where you look',
     'hint.leaveVoice': 'speak to record where you are looking · or pinch and hold to record',
     'hint.leavePinch': 'pinch and hold to record where you are looking',
@@ -257,6 +258,7 @@ export const STRINGS = {
     'hint.leaveMic': 'bir şeye bakın, sol bileğinizdeki mikrofonu kaldırın, konuşun, kaydetmek için indirin',
     'hint.leaveSession': 'bir şeye bakın ve onun hakkında konuşun; söyledikleriniz o şeyin üzerine not olarak kaydedilir',
     'hint.answerSession': 'yanıtlamak için konuşun',
+    'hint.sayName': 'başlamak için adınızı söyleyin',
     'hint.travel': 'ilerlemek için başparmağınızı işaret parmağınız boyunca ileri kaydırın; baktığınız yöne gidersiniz',
     'hint.leaveVoice': 'baktığınız yere kayıt bırakmak için konuşun · ya da çimdikleyip tutun',
     'hint.leavePinch': 'baktığınız yere kayıt bırakmak için çimdikleyip tutun',
@@ -422,6 +424,7 @@ export const TR_REVIEWED = {
   'hint.leaveMic': '84ff83d7',
   'hint.leaveSession': '4e9da814',
   'hint.answerSession': '0ceabfb4',
+  'hint.sayName': '05e4e8f5',
   'hint.travel': 'e03a71c5',
   'hint.leaveVoice': '014c69c2',
   'hint.leavePinch': '58a80149',
@@ -500,7 +503,7 @@ export const TR_REVIEWED = {
 };
 // Keys in TR_REVIEWED whose current string no person has read yet: a model read them (Claude, asked for by
 // Ainsley Sutherland, 2026-12-14). Take a key out of this list when a person who reads Turkish has read it.
-export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession'];
+export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.sayName'];
 
 
 /** Eight hex digits of FNV-1a over the string's UTF-16 code units: enough to notice an edit, no dependency. */

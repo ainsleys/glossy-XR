@@ -126,7 +126,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
-renderer.xr.addEventListener('sessionstart', () => { log('xr:start'); learned.note = learned.travel = false; });
+renderer.xr.addEventListener('sessionstart', () => { log('xr:start'); learned.note = learned.travel = false; sess.sampled = false; });   // each headset session asks for one voice sample
 renderer.xr.addEventListener('sessionend', () => { log('xr:end'); resetPush(); });
 document.body.appendChild(renderer.domElement);
 const vrButton = VRButton.createButton(renderer, { optionalFeatures: ['hand-tracking'] });   // hands, when the headset tracks them, are part of a clip
