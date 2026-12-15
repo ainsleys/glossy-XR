@@ -10,10 +10,11 @@ import { VoiceRecorder, SessionAudio } from './recorder.js';
 import { annotations as annotationsApi, chat as chatApi } from './api.js';
 import { T, say, setStatus, fmtDur, statusLine, chatPanel, learned } from './panel.js';
 import { _from, _probe } from './travel.js';
+import { MARKER_RADIUS, QUIET_PEAK, SILENT_PEAK } from './config.js';
+import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus } from './playback.js';
 import {
-  MARKER_RADIUS, QUIET_PEAK, SILENT_PEAK, VISITOR, scene, camera, rig, renderer, listener, hud, log, ls, project, xrHands,
+  VISITOR, scene, camera, rig, renderer, listener, hud, log, ls, project, xrHands,
   handsPresent, handsSummary, recordMode, cloudOn, currentQuestion, qIndex, stepQuestion, crosshair, cursor,
-  markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus,
 } from './main.js';
 
 // The microphone is asked for here, on the flat page, in the gesture that ticks
