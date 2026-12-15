@@ -744,3 +744,37 @@ test('in the headset, always recording: a saved note carries the mean and peak l
   const exported = await (await request.get(`${API}/api/projects/${project.id}/export`)).json();
   expect(exported.contributions[0].levels).toEqual(note.levels);
 });
+
+test('in the headset: each trace line carries the target ray of a tracked hand, and null for a hand that is not tracked', async ({ page, request }) => {
+  test.setTimeout(60_000);
+  const project = await openProject(page, request, 'xr-trace-rays');
+  await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; });
+  await page.locator('#VRButton').click();
+  await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
+  await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
+  const session = await page.evaluate(() => window.__glossy.log.session);
+  // read from the test server's data directory: GET /api/projects/:id/traces/:session answers 500 when GLOSSY_DATA is a relative path, as it is here (res.sendFile wants an absolute one)
+  const file = `.test-data/traces/${project.id}/${session}.ndjson`;
+  const lines = async () => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  await expect.poll(async () => (await lines()).filter((f) => f.l && f.r).length, { timeout: 10_000 }).toBeGreaterThan(5);
+  // the left hand leaves the headset's view
+  await page.evaluate(() => { window.__xr.hands.left.connected = false; });
+  const tLost = await page.evaluate(() => performance.now());
+  await expect.poll(async () => (await lines()).filter((f) => f.t > tLost + 200).length, { timeout: 10_000 }).toBeGreaterThan(5);
+  const frames = await lines();
+  const unit = (ray) => Math.hypot(ray[3], ray[4], ray[5]);
+  const both = frames.filter((f) => f.l && f.r);
+  for (const f of both) {
+    for (const ray of [f.lray, f.rray]) {
+      expect(ray).toHaveLength(6);
+      expect(ray.every(Number.isFinite)).toBe(true);
+      expect(Math.abs(unit(ray) - 1)).toBeLessThan(0.01);
+      expect(ray.every((x) => Math.round(x * 1000) / 1000 === x)).toBe(true);   // rounded to 3 decimals
+    }
+  }
+  console.log('a frame with both hands', JSON.stringify({ lray: both[0].lray, rray: both[0].rray, wristL: both[0].l.slice(0, 3), wristR: both[0].r.slice(0, 3) }));
+  const lost = frames.filter((f) => f.t > tLost + 200);
+  for (const f of lost) { expect(f.l).toBeNull(); expect(f.lray).toBeNull(); expect(f.rray).toHaveLength(6); }
+  // the ray starts at the hand: within 20 cm of the wrist joint
+  for (const f of both.slice(0, 5)) expect(Math.hypot(f.rray[0] - f.r[0], f.rray[1] - f.r[1], f.rray[2] - f.r[2])).toBeLessThan(0.2);
+});

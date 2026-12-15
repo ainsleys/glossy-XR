@@ -299,6 +299,21 @@ EDM has no place for the scene coordinates, the layer, the recording mode, the i
 | `glossy:replyTo` | `{"@type": "@id"}` | Identifier. |
 | `glossy:nativeRecord` | `{"@type": "@id"}` | Identifier. |
 
+## Session trace
+
+While a headset presents, the page posts a trace of the body at 20 Hz (`POST /api/projects/:id/traces`, about once a second). The server appends each frame as one line of NDJSON to `<data>/traces/<project>/<session>.ndjson`; `GET /api/projects/:id/traces` lists the files and `GET /api/projects/:id/traces/:session` returns one. The frames are written by `traceTick` in `client/src/travel.js`; the server stores them as sent. A frame is not an annotation and is not in the export. Numbers are rounded to millimetres for positions, three decimals for directions and four for quaternion components.
+
+| Key | Type | Null or absent | Meaning |
+|---|---|---|---|
+| `t` | integer | never | The page clock in milliseconds (`performance.now()`), the clock of the session log's `t` and of the session audio's `t0`. |
+| `head` | number[7] | never | The headset `[x, y, z, qx, qy, qz, qw]` in the play area's space (the space the `rig` places in the scene). |
+| `rig` | number[4] | never | The play area `[x, y, z, yaw]`: its position in the scene, metres, and its turn about Y, radians. |
+| `l` | number[75] | null when the left hand is not tracked | The left hand's 25 joints, `x, y, z` each, scene metres, in the order of the hands convention above. |
+| `r` | number[75] | null when the right hand is not tracked | The right hand, as `l`. |
+| `lray` | number[6] | null when the left hand is not tracked; absent in traces written before 15 Dec 2026 | The left hand's target ray `[ox, oy, oz, dx, dy, dz]` in scene space: origin in metres and unit direction. It is the ray the page aims with (the input source's target-ray pose). |
+| `rray` | number[6] | as `lray`, for the right hand | The right hand's target ray, as `lray`. |
+| `push` | number | never | The scooter's speed, metres per second. |
+
 ## Versioning
 
 No versioning rule has been written down before; this section records the practice the history follows. The `schema` string of the native export (`glossy-xr/project/0.4`, `glossy-xr/all/0.4`) names the export's version. Adding a field keeps the version: `poseSource`, `links` and `hands` were added under 0.4 without a change. Renaming or removing a field, or changing what an existing field means, changes the version. A reader should therefore ignore fields it does not know and check the `schema` string before relying on a field. The EDM serialisation carries no version of its own; it follows the native record.

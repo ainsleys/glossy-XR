@@ -10,7 +10,7 @@ import { SlideDetector } from '../../shared/thumb-slide.js';
 import { STRINGS } from '../../shared/strings.js';
 import { JOINTS } from './hands.js';
 import { say, T, learned } from './panel.js';
-import { renderer, camera, rig, room, loaded, xrHands, hud, log, project, lock, keys, captured } from './main.js';
+import { renderer, camera, rig, room, loaded, xrHands, xrControllers, hud, log, project, lock, keys, captured } from './main.js';
 
 // ---- walking: floor-following and wall collision (desktop) ----------------
 const EYE_HEIGHT = 1.6, BODY_RADIUS = 0.35, STEP_UP = 0.4;
@@ -303,16 +303,29 @@ function sampleThumb(now) {
 // The raw trace: both hands' joints (world), head and body, 20 Hz, posted every second while presenting.
 // On by default for now: this is the data the detectors and the simulated visitor are built from. Turn it
 // off with the control action `trace {on:false}`. Nothing here carries audio or text.
+// One frame (one line of the server's NDJSON file; docs/SCHEMA.md, "Session trace"):
+//   t      page clock, ms (performance.now(), the clock of the session log and the session audio)
+//   head   [x, y, z, qx, qy, qz, qw]: the headset in the play area's space (the rig's local space)
+//   rig    [x, y, z, yaw]: the play area's place in the scene and its turn about Y, radians
+//   l, r   the 25 joints of each hand, x, y, z each, scene metres, or null when that hand is not tracked
+//   lray, rray  [ox, oy, oz, dx, dy, dz]: each hand's target ray in scene space, the ray the page aims with (aimRay
+//          in playback.js), origin in metres and unit direction; null when that hand is not tracked
+//   push   the scooter's speed, m/s
+// Positions are rounded to millimetres, directions to three decimals, quaternions to four.
 const TRACE_HZ = 20;
 const tracer = { on: new URLSearchParams(location.search).get('trace') !== '0', frames: [], last: 0, lastPost: 0, posted: 0, failed: 0 };
-const _tp = new THREE.Vector3(), _tq = new THREE.Quaternion();
+const _tp = new THREE.Vector3(), _tq = new THREE.Quaternion(), _td = new THREE.Vector3();
 function traceTick(now) {
   if (!tracer.on || !renderer.xr.isPresenting || !project) return;
   if (now - tracer.last < 1000 / TRACE_HZ) return;
   tracer.last = now;
   const cam = renderer.xr.getCamera();
   const one = (side) => { const j = xrHands[side]?.joints; if (!j || !j.wrist?.visible) return null; const out = new Array(JOINTS.length * 3); for (let i = 0; i < JOINTS.length; i++) { const jj = j[JOINTS[i]]; if (!jj) return null; jj.getWorldPosition(_tp); out[3 * i] = +_tp.x.toFixed(3); out[3 * i + 1] = +_tp.y.toFixed(3); out[3 * i + 2] = +_tp.z.toFixed(3); } return out; };
-  tracer.frames.push({ t: Math.round(now), head: [+cam.position.x.toFixed(3), +cam.position.y.toFixed(3), +cam.position.z.toFixed(3), +cam.quaternion.x.toFixed(4), +cam.quaternion.y.toFixed(4), +cam.quaternion.z.toFixed(4), +cam.quaternion.w.toFixed(4)], rig: [+rig.position.x.toFixed(3), +rig.position.y.toFixed(3), +rig.position.z.toFixed(3), +rig.rotation.y.toFixed(4)], l: one('left'), r: one('right'), push: +push.toFixed(2) });
+  // The hand's target ray is the controller object of the same handedness (main.js); while the hand's joints are tracked
+  // the input source of that handedness is the hand. Its world matrix is brought up to date here, as getWorldPosition does for the joints.
+  const ray = (side, joints) => { if (!joints) return null; const c = xrControllers.find((x) => x.userData.handedness === side && x.visible); if (!c) return null; c.updateWorldMatrix(true, false); _tp.setFromMatrixPosition(c.matrixWorld); _td.set(0, 0, -1).transformDirection(c.matrixWorld); return [+_tp.x.toFixed(3), +_tp.y.toFixed(3), +_tp.z.toFixed(3), +_td.x.toFixed(3), +_td.y.toFixed(3), +_td.z.toFixed(3)]; };
+  const l = one('left'), r = one('right');
+  tracer.frames.push({ t: Math.round(now), head: [+cam.position.x.toFixed(3), +cam.position.y.toFixed(3), +cam.position.z.toFixed(3), +cam.quaternion.x.toFixed(4), +cam.quaternion.y.toFixed(4), +cam.quaternion.z.toFixed(4), +cam.quaternion.w.toFixed(4)], rig: [+rig.position.x.toFixed(3), +rig.position.y.toFixed(3), +rig.position.z.toFixed(3), +rig.rotation.y.toFixed(4)], l, r, lray: ray('left', l), rray: ray('right', r), push: +push.toFixed(2) });
   if (now - tracer.lastPost >= 1000 && tracer.frames.length) {
     tracer.lastPost = now;
     const frames = tracer.frames; tracer.frames = [];

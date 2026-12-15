@@ -469,8 +469,9 @@ app.post('/api/projects/:id/events', projectOr404, (req, res) => {
   const n = db.events.add(req.params.id, session, events);
   res.status(202).json({ stored: n });
 });
-// Raw traces: both hands' joints, the head and the body, 20 Hz, posted by the
-// page every second while a headset presents and tracing is on. Appended as
+// Raw traces: both hands' joints and target rays, the head and the body, 20 Hz, posted by the
+// page every second while a headset presents and tracing is on (one frame's keys: traceTick in
+// client/src/travel.js, and docs/SCHEMA.md, "Session trace"). Appended as
 // NDJSON per session under <data>/traces/<project>/<session>.ndjson, so a worn
 // session can be replayed through the detectors and the simulation offline.
 const TRACE_DIR = path.join(DATA_DIR, 'traces');
