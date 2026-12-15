@@ -37,7 +37,7 @@ import {
 import {
   LANG_OVERRIDE, LANG, T, applyHtmlStrings, setLANG, forgetHint,
   statusLine, fill, setStatus, say, esc, fmtDur, whenOf, linksOf, describeRecord,
-  xrPanel, chatPanel, learned, updateXrPanel, renderHint,
+  xrPanel, chatPanel, learned, forgetLearned, updateXrPanel, renderHint,
 } from './panel.js';
 import {
   micState, readyMic, level, levelNode, measureLevel, updateLevel, recorder,
@@ -91,7 +91,7 @@ hud.layer.value = ls.get('glossy.layer', 'default');
 // What was agreed: '1' for the plain label, 'cloud' for the label that names
 // the external transcriber (renderConsentLabel). Either ticks the box.
 hud.consent.checked = ['1', 'cloud'].includes(ls.get('glossy.consent', '0'));
-hud.author.addEventListener('change', () => { ls.set('glossy.author', hud.author.value); learned.note = learned.travel = false; });
+hud.author.addEventListener('change', () => { ls.set('glossy.author', hud.author.value); forgetLearned(); });
 hud.layer.addEventListener('change', () => ls.set('glossy.layer', hud.layer.value));
 hud.consent.addEventListener('change', () => { ls.set('glossy.consent', hud.consent.checked ? (cloudOn() ? 'cloud' : '1') : '0'); if (hud.consent.checked) readyMic(); });
 if (hud.consent.checked) document.addEventListener('pointerdown', () => { if (hud.consent.checked) readyMic(); }, { once: true });   // the box may have been unticked since (renderConsentLabel)
@@ -126,7 +126,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
-renderer.xr.addEventListener('sessionstart', () => { log('xr:start'); learned.note = learned.travel = false; });
+renderer.xr.addEventListener('sessionstart', () => { log('xr:start'); forgetLearned(); });
 renderer.xr.addEventListener('sessionend', () => { log('xr:end'); resetPush(); });
 document.body.appendChild(renderer.domElement);
 const vrButton = VRButton.createButton(renderer, { optionalFeatures: ['hand-tracking'] });   // hands, when the headset tracks them, are part of a clip
@@ -583,7 +583,7 @@ for (let i = 0; i < 2; i++) {
     if (aimChat(ctrl)) return toggleMessage();              // a pinch on the chat panel talks to the laptop
     if (xrHands.left === ctrl || ctrl.userData.handedness === 'left') return toggleMessage();   // hands: the left pinch talks, anywhere; the right pinch selects or records (the wearer, 21 Oct: aiming at the box was hard)
     const hit = pickForPinch(ctrl);
-    if (hit) play(hit); else if (!handsPresent() || recordMode() === 'pinch') beginRecording(ctrl);   // with hands, the pinch records only when that is the chosen way
+    if (hit) { learned.play = true; play(hit); } else if (!handsPresent() || recordMode() === 'pinch') beginRecording(ctrl);   // with hands, the pinch records only when that is the chosen way
   });
   ctrl.addEventListener('connected', (e) => { ctrl.userData.handedness = e.data?.handedness; });
   ctrl.addEventListener('selectend', () => releaseRecording(ctrl));

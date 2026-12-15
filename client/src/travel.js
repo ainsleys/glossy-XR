@@ -151,6 +151,7 @@ function stepRig(sign) {
   const floor = floorBelow(_probe.set(_head.x + dir.x * dist, rig.position.y + EYE_HEIGHT, _head.z + dir.z * dist));
   if (floor !== null) to.y = floor;
   learned.travel = true;
+  if (sign < 0) learned.back = true;
   startGlide(to, rig.rotation.y);
   log('move', { kind: 'step', by: +(sign * dist).toFixed(2), gaze: [+_fwd.x.toFixed(2), +_fwd.z.toFixed(2)], yaw: +((rig.rotation.y * 180) / Math.PI).toFixed(0) });
 }
@@ -162,6 +163,7 @@ function turnRig(deg) {
   const dx = rig.position.x - _head.x, dz = rig.position.z - _head.z;
   const to = new THREE.Vector3(_head.x + dx * c + dz * s, rig.position.y, _head.z - dx * s + dz * c);
   startGlide(to, rig.rotation.y + a);
+  learned.turn = true;
   log('move', { kind: 'turn', by: deg });
 }
 // Vehicle mode (the wearer, 21 Oct: "like riding a horse or a motorcycle, you look where you want to
@@ -201,6 +203,7 @@ function kick(dir) {
   else if (Math.abs(push) > 0.05) { push = 0; stoppedAt = now; }   // moving: brake
   else if (stoppedAt && now - stoppedAt < BACKUP_REST_MS) { log('input:ignored', { intent: 'brake', reason: 'just stopped', afterMs: Math.round(now - stoppedAt) }); return; }   // the recogniser fires brakes in bursts (21 Oct: five in 1.5 s); a burst stops you, it does not bounce you back
   else { headWorld(); _pushDir.copy(_fwd); push = -0.8; stoppedAt = 0; }  // at rest: back up a little, the way you are facing (the wearer, 21 Oct: "I should be able to back up")
+  if (push < 0) learned.back = true;
   log('move', { kind: 'push', by: +push.toFixed(2), dir: [+_pushDir.x.toFixed(2), +_pushDir.z.toFixed(2)] });
 }
 const _vel = new THREE.Vector3();

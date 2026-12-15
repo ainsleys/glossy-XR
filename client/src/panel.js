@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { unclearReason } from '../../shared/text.js';
 import { t, num, plural, LANGS } from '../../shared/strings.js';
 import { recorder, micState, noteRunning, starting, level, messaging } from './capture.js';
-import { hoverId, refreshIdleStatus } from './playback.js';
+import { hoverId, nearId, refreshIdleStatus } from './playback.js';
 import {
   hud, renderer, VISITOR, captured, recordMode, handsPresent, questions, currentQuestion, qIndex,
 } from './main.js';
@@ -55,7 +55,7 @@ const setStatus = (t, { hold = 0, idle = false } = {}) => {
   if (hold) setTimeout(refreshIdleStatus, hold + 20);   // then let hover or approach text take over
   return true;
 };
-const say = (key, vars, opts) => { if (setStatus(T(key, fill(vars)), opts)) statusLine = { key, vars }; };
+const say = (key, vars, opts) => { if (key === 'status.inTheWay') learned.blocked = true; if (setStatus(T(key, fill(vars)), opts)) statusLine = { key, vars }; };   // blocked: the hint for going back follows
 
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmtDur = (ms) => (ms ? T('list.seconds', { n: num(ms / 1000, 1, LANG) }) : '');
@@ -168,7 +168,10 @@ const chatPanel = (() => {
   return { mesh, messages, draw, get hot() { return hot; }, set hot(v) { hot = v; } };
 })();
 
-const learned = { note: false, travel: false };   // what this visitor has already done once; reset when the name changes or the headset session starts
+// What this visitor has already done once (turn: a turn; back: a move backward; play: a note played with a pinch), and
+// blocked: travel has been stopped by something in the way. Reset by forgetLearned when the name changes or the headset session starts.
+const learned = { note: false, travel: false, turn: false, back: false, play: false, blocked: false };
+function forgetLearned() { for (const k of Object.keys(learned)) learned[k] = false; }
 function updateXrPanel() {
   if (!renderer.xr.isPresenting) { if (xrPanel.mesh.visible) xrPanel.draw('', '', '', false); chatPanel.mesh.visible = false; return; }
   chatPanel.mesh.visible = chatPanel.messages.length > 0 || !!messaging || chatPanel.hot;
@@ -182,6 +185,16 @@ function updateXrPanel() {
   // panel is then empty unless something is happening. While a note is being recorded there is no hint at all.
   if (!q && hands && (recordMode() === 'mic' || recordMode() === 'session') && learned.note) hint = '';
   if (!q && hands && hud.locoHand.value !== 'off' && !learned.travel) hint += (hint ? ' · ' : '') + T('hint.travel');   // nothing else in the headset says how to go further than the play area
+  // One tip at a time, at the moment it is useful, until the visitor has done the thing once: playing when a note is
+  // near or aimed at, going back once travel has been blocked, turning once the visitor has travelled. It comes before
+  // the other hints, because the panel keeps three lines of hint and drops the rest. Only the headset's own thumb
+  // reading turns with the right thumb (thumbSource 'meta'); the page's own reading takes either thumb for going and braking.
+  const loco = hud.locoHand.value;
+  const tip = q || !hands ? ''
+    : !learned.play && (hoverId || nearId) ? 'hint.play'
+    : learned.blocked && !learned.back && (loco === 'both' || loco === 'left') ? 'hint.back'
+    : learned.travel && !learned.turn && hud.thumbSource.value === 'meta' && (loco === 'both' || loco === 'right') ? 'hint.turn' : '';
+  if (tip) hint = T(tip) + (hint ? ' · ' + hint : '');
   if (noteRunning()) hint = '';
   if (micState !== 'ready' && !noteRunning()) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
   else if (!hud.consent.checked && !noteRunning()) hint = T('hint.consentNeeded');   // an open microphone, but the box was unticked when the label changed
@@ -209,5 +222,5 @@ function forgetHint() { shownHint = null; }
 export {
   LANG_OVERRIDE, LANG, T, applyHtmlStrings, setLANG, forgetHint,
   statusLine, fill, setStatus, say, esc, fmtDur, whenOf, linksOf, describeRecord,
-  xrPanel, chatPanel, learned, updateXrPanel, renderHint,
+  xrPanel, chatPanel, learned, forgetLearned, updateXrPanel, renderHint,
 };

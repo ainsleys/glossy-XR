@@ -100,6 +100,9 @@ export const STRINGS = {
     'hint.leaveSession': 'look at something and talk about it; what you say is kept as a note on it',
     'hint.answerSession': 'speak to answer',
     'hint.travel': 'to move, slide a thumb forward along your index finger; you go where you look',
+    'hint.turn': 'to turn, slide your right thumb along your index finger: toward the tip turns you right, toward the knuckle left',
+    'hint.back': 'to go back, slide your left thumb back along your index finger, toward the knuckle',
+    'hint.play': 'point your right hand at a note and pinch to hear it',
     'hint.leaveVoice': 'speak to record where you are looking · or pinch and hold to record',
     'hint.leavePinch': 'pinch and hold to record where you are looking',
     'hint.micBlocked': 'microphone blocked: exit VR, allow the microphone in the browser, then re-enter',
@@ -258,6 +261,9 @@ export const STRINGS = {
     'hint.leaveSession': 'bir şeye bakın ve onun hakkında konuşun; söyledikleriniz o şeyin üzerine not olarak kaydedilir',
     'hint.answerSession': 'yanıtlamak için konuşun',
     'hint.travel': 'ilerlemek için başparmağınızı işaret parmağınız boyunca ileri kaydırın; baktığınız yöne gidersiniz',
+    'hint.turn': 'dönmek için sağ başparmağınızı işaret parmağınız boyunca kaydırın: uca doğru sağa, boğuma doğru sola dönersiniz',
+    'hint.back': 'geri gitmek için sol başparmağınızı işaret parmağınız boyunca geriye, boğuma doğru kaydırın',
+    'hint.play': 'dinlemek için sağ elinizle bir notu gösterip çimdikleyin',
     'hint.leaveVoice': 'baktığınız yere kayıt bırakmak için konuşun · ya da çimdikleyip tutun',
     'hint.leavePinch': 'baktığınız yere kayıt bırakmak için çimdikleyip tutun',
     'hint.micBlocked': "mikrofon engellendi: VR'dan çıkın, tarayıcıda mikrofona izin verin, sonra yeniden girin",
@@ -423,6 +429,9 @@ export const TR_REVIEWED = {
   'hint.leaveSession': '4e9da814',
   'hint.answerSession': '0ceabfb4',
   'hint.travel': 'e03a71c5',
+  'hint.turn': '441f6dac',
+  'hint.back': '432c3fd4',
+  'hint.play': '97824d9d',
   'hint.leaveVoice': '014c69c2',
   'hint.leavePinch': '58a80149',
   'hint.micBlocked': '3f3cdd98',
@@ -500,7 +509,7 @@ export const TR_REVIEWED = {
 };
 // Keys in TR_REVIEWED whose current string no person has read yet: a model read them (Claude, asked for by
 // Ainsley Sutherland, 2026-12-14). Take a key out of this list when a person who reads Turkish has read it.
-export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession'];
+export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.turn', 'hint.back', 'hint.play'];
 
 
 /** Eight hex digits of FNV-1a over the string's UTF-16 code units: enough to notice an edit, no dependency. */

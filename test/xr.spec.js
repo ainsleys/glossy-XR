@@ -767,3 +767,77 @@ test('in the headset: the "saved" line stays on the panel for 2.5 s, past the ho
   expect(shown2.every((s) => s.includes('saved ')), JSON.stringify(shown2)).toBe(true);
   expect(shown2.some((s) => /recording/.test(s)), JSON.stringify(shown2)).toBe(true);   // the third note's line shared the panel
 });
+
+// Three hints, each shown when it is useful and gone once the visitor has done the thing (15 Dec 2026).
+const panelText = (page) => page.evaluate(() => window.__glossy.xrPanel.text);
+async function handsInHeadset(page, request, name, settings) {
+  await openProject(page, request, name);
+  await prepareRecording(page, 'Walker');
+  await page.evaluate((settings) => { window.__xr.primaryInputMode = 'hand'; for (const [id, value] of Object.entries(settings)) document.querySelector('#' + id).value = value; }, settings);
+  await page.locator('#VRButton').click();
+  await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
+  await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
+}
+
+test('in the headset: the hint for turning shows once the visitor has travelled, and goes after the first turn', async ({ page, request }) => {
+  await handsInHeadset(page, request, 'xr-hint-turn', { recordMode: 'mic', locoMode: 'scooter', locoHand: 'both', thumbSource: 'meta' });   // the wrist microphone, never raised: no notes
+  await page.evaluate(() => { window.__xr.quaternion.set(0, 0.7426, 0, 0.6697); });   // toward the far corner, with open floor ahead
+  await expect.poll(() => panelText(page)).toContain(t('hint.travel'));
+  expect(await panelText(page)).not.toContain(t('hint.turn'));
+  await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));   // a push
+  await expect.poll(() => panelText(page)).toContain(t('hint.turn'));
+  expect(await panelText(page)).not.toContain(t('hint.travel'));
+  await page.waitForTimeout(1000);
+  await page.evaluate(() => window.__glossy.microgesture('right', 'swipe-right'));   // a turn to the left
+  await expect.poll(() => panelText(page)).not.toContain(t('hint.turn'));
+  await page.waitForTimeout(1500);
+  expect(await panelText(page)).not.toContain(t('hint.turn'));
+});
+
+test('in the headset: the hint for going back shows when travel is first blocked, and goes after the first move back', async ({ page, request }) => {
+  await handsInHeadset(page, request, 'xr-hint-back', { recordMode: 'mic', locoMode: 'scooter', locoHand: 'both' });
+  await expect.poll(() => panelText(page)).toContain(t('hint.travel'));
+  expect(await panelText(page)).not.toContain(t('hint.back'));
+  await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));   // a push straight at the table
+  await expect.poll(() => panelText(page)).toContain(t('status.inTheWay'));
+  await expect.poll(() => panelText(page)).toContain(t('hint.back'));
+  await page.waitForTimeout(1200);                                                  // past the time in which a brake is read as the push's return stroke
+  const z0 = await page.evaluate(() => window.__glossy.rig.position.z);
+  await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-left'));    // a brake at rest backs up
+  await expect.poll(() => panelText(page)).not.toContain(t('hint.back'));
+  await expect.poll(() => page.evaluate(() => window.__glossy.rig.position.z)).toBeGreaterThan(z0 + 0.1);
+  await page.waitForTimeout(1500);
+  expect(await panelText(page)).not.toContain(t('hint.back'));
+});
+
+test('in the headset, always recording: the hint for playing shows near a saved note, and goes after the first note played with a pinch', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { mic } = await alwaysRecording(page, request, 'xr-hint-play');
+  expect(await panelText(page)).not.toContain(t('hint.play'));
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  expect(await panelText(page)).not.toContain(t('hint.play'));
+  await page.waitForTimeout(1200);
+  await mic(false);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
+  // the note is out of reach from here; the head goes up to it, 70 cm away
+  await page.waitForTimeout(1000);
+  expect(await panelText(page)).not.toContain(t('hint.play'));
+  await page.evaluate(() => { const g = window.__glossy, [m] = g.markers.values(), at = m.mesh.getWorldPosition(m.mesh.position.clone()); window.__xr.position.set(at.x, at.y + 0.4, at.z + 0.55); });
+  await expect.poll(() => panelText(page), { timeout: 10_000 }).toContain(t('hint.play'));
+  // the right hand points at the note from 35 cm and pinches
+  const id = await page.evaluate(() => {
+    const g = window.__glossy, [m] = g.markers.values(), V = g.camera.position.constructor, M = g.camera.matrix.constructor, Q = g.camera.quaternion.constructor;
+    const at = m.mesh.getWorldPosition(new V()), from = at.clone().add(new V(0.05, 0.15, 0.3));
+    const q = new Q().setFromRotationMatrix(new M().lookAt(from, at, new V(0, 1, 0)));
+    const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
+    return m.record.id;
+  });
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.__xr.hands.right.updatePinchValue(1));
+  await page.waitForTimeout(200);
+  await page.evaluate(() => window.__xr.hands.right.updatePinchValue(0));
+  await expect.poll(() => page.evaluate(() => window.__glossy.playingId), { timeout: 5000 }).toBe(id);
+  await expect.poll(() => panelText(page)).not.toContain(t('hint.play'));
+  await page.waitForTimeout(1500);
+  expect(await panelText(page)).not.toContain(t('hint.play'));
+});
