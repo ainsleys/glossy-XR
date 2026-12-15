@@ -40,7 +40,7 @@ import {
   xrPanel, chatPanel, learned, updateXrPanel, renderHint,
 } from './panel.js';
 import {
-  micState, readyMic, level, levelNode, measureLevel, updateLevel, recorder,
+  micState, readyMic, reopenMic, level, levelNode, measureLevel, updateLevel, recorder,
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
   beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
   messaging, onChat, beginMessage, endMessage, toggleMessage, updateMessage, aimChat,
@@ -81,7 +81,7 @@ const hud = {
   assetList: $('assetList'), assetFile: $('assetFile'), uploadProgress: $('uploadProgress'), exportLink: $('exportLink'), edmLink: $('edmLink'), annList: $('annList'),
   t: { scale: $('tScale'), rotX: $('tRotX'), rotY: $('tRotY'), rotZ: $('tRotZ'), x: $('tX'), y: $('tY'), z: $('tZ'), pointSize: $('tPointSize') },
   zUp: $('zUp'), autoFit: $('autoFit'), resetFit: $('resetFit'), saveTransform: $('saveTransform'), selectedName: $('selectedName'),
-  walk: $('walk'), autoplay: $('autoplay'), voiceStart: $('voiceStart'), locoHand: $('locoHand'), locoMode: $('locoMode'), recordMode: $('recordMode'), thumbSource: $('thumbSource'), ghostStyle: $('ghostStyle'), ghostTrail: $('ghostTrail'), reviewLink: $('reviewLink'), language: $('language'), cloudFallback: $('cloudFallback'), consentText: $('consentText'), timeAll: $('timeAll'), year: $('year'), yearLabel: $('yearLabel'), periodBands: $('periodBands'),
+  walk: $('walk'), autoplay: $('autoplay'), voiceStart: $('voiceStart'), locoHand: $('locoHand'), locoMode: $('locoMode'), recordMode: $('recordMode'), micAgc: $('micAgc'), thumbSource: $('thumbSource'), ghostStyle: $('ghostStyle'), ghostTrail: $('ghostTrail'), reviewLink: $('reviewLink'), language: $('language'), cloudFallback: $('cloudFallback'), consentText: $('consentText'), timeAll: $('timeAll'), year: $('year'), yearLabel: $('yearLabel'), periodBands: $('periodBands'),
   uiLanguage: $('uiLanguage'), interview: $('interview'), visitorLink: $('visitorLink'), question: $('question'), level: $('level'), levelBar: $('levelBar'), hint: $('hint'), prevQ: $('prevQ'), askQ: $('askQ'), nextQ: $('nextQ'), scriptText: $('scriptText'), saveScript: $('saveScript'),
 };
 applyHtmlStrings();
@@ -109,6 +109,9 @@ hud.recordMode.value = ls.get('glossy.recordMode', 'session');
 hud.thumbSource.value = ls.get('glossy.thumbSource', /Quest 3/.test(navigator.userAgent) ? 'meta' : 'ours');
 hud.thumbSource.addEventListener('change', () => { ls.set('glossy.thumbSource', hud.thumbSource.value); log('setting', { thumbSource: hud.thumbSource.value }); });
 hud.recordMode.addEventListener('change', () => { ls.set('glossy.recordMode', hud.recordMode.value); log('setting', { recordMode: hud.recordMode.value }); });
+hud.micAgc.value = ['default', 'on', 'off'].includes(ls.get('glossy.mic.agc', 'default')) ? ls.get('glossy.mic.agc', 'default') : 'default';
+recorder.agc = hud.micAgc.value;                     // read when the microphone opens (recorder.js)
+hud.micAgc.addEventListener('change', () => { ls.set('glossy.mic.agc', hud.micAgc.value); recorder.agc = hud.micAgc.value; log('setting', { micAgc: hud.micAgc.value }); reopenMic(); });
 const recordMode = () => hud.recordMode.value;   // session | mic | pinch | voice (hands in a headset; controllers and the desktop keep their own ways)
 hud.locoMode.value = ls.get('glossy.locoMode', 'scooter');
 if (hud.locoMode.value === 'vehicle') hud.locoMode.value = 'scooter';   // the 21 Oct morning's name

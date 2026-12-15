@@ -89,6 +89,18 @@ function attachLevel(stream) {
     }
   } catch {}
 }
+// What the browser gave for each new microphone stream, since the processing it applies (echo cancellation, noise
+// suppression, automatic gain) changes the levels and the audio that later analysis reads. The device id is left out.
+recorder.onstream = (stream) => {
+  const track = stream.getAudioTracks()[0], s = track?.getSettings?.() || {};
+  log('mic:settings', { echoCancellation: s.echoCancellation, noiseSuppression: s.noiseSuppression, autoGainControl: s.autoGainControl, channelCount: s.channelCount, sampleRate: s.sampleRate, label: track?.label, agc: recorder.agc });
+};
+// The gain setting (main.js) applies to the next stream. With the microphone open and nothing recording, the stream is
+// closed and opened again now, so the change applies at once. Otherwise it applies the next time the microphone opens.
+function reopenMic() {
+  if (micState !== 'ready' || recorder.isRecording || starting || messaging || recorder.stopping) return;
+  recorder.release(); micState = 'unasked'; readyMic();
+}
 recorder.onstart = (stream) => { attachLevel(stream); if (micState !== 'ready') { log('mic:ready', { via: micState === 'ended' ? 'reacquired' : 'first clip' }); micState = 'ready'; } };
 // The browser ended the microphone track (headset asleep, device unplugged). A clip in flight is
 // closed by the loop's track-ended check; the next clip, or the hands reconnecting, asks again.
@@ -603,7 +615,7 @@ function trackRecording() {
 function setReleaseAt(t) { releaseAt = t; }
 
 export {
-  micState, readyMic, level, levelNode, measureLevel, updateLevel, recorder, attachLevel,
+  micState, readyMic, reopenMic, level, levelNode, measureLevel, updateLevel, recorder, attachLevel,
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
   beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
   messaging, onChat, beginMessage, endMessage, toggleMessage, updateMessage, aimChat,
