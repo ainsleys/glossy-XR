@@ -1,0 +1,391 @@
+// Travel: locomotion in the headset (thumb microgestures, thumbsticks, snap turn, the scooter push,
+// steps and glides), desktop walking, and the floor and obstacle tests they share. Moved out of
+// main.js; main.js calls the update functions from its animation loop.
+
+import * as THREE from 'three';
+import { SlideDetector } from '../../shared/thumb-slide.js';
+import { STRINGS } from '../../shared/strings.js';
+import { JOINTS } from './hands.js';
+import { renderer, camera, rig, room, loaded, xrHands, hud, log, say, T, learned, project, lock, keys, captured } from './main.js';
+
+// ---- walking: floor-following and wall collision (desktop) ----------------
+const EYE_HEIGHT = 1.6, BODY_RADIUS = 0.35, STEP_UP = 0.4;
+const walkRay = new THREE.Raycaster();
+walkRay.firstHitOnly = true;                            // three-mesh-bvh: stop at the nearest hit
+const _down = new THREE.Vector3(0, -1, 0), _from = new THREE.Vector3(), _dir = new THREE.Vector3(), _n = new THREE.Vector3();
+
+function collidables() {
+  const out = [];
+  for (const e of loaded.values()) if (e.model?.kind === 'mesh' && !e.model.imageMode && e.group.visible) out.push(e.model.object);
+  if (room.visible) out.push(room);
+  return out;
+}
+// Something to walk into that the horizontal ray at 1 m passes over or under: a chest, a table top, a shelf at
+// chest height (14 Dec 2026: travel went through the chest and the table). A ray straight down from just under
+// head height at the place the body is going; anything it meets higher than a step is in the way.
+const HEAD_CLEAR = 1.5;
+/** The same, unless the head is already over such a thing (leaning over a table to look): then every way out would be refused. */
+function lowObstacleAhead(x, z, floorY) { return lowObstacle(x, z, floorY) && !lowObstacle(_head.x, _head.z, floorY); }
+function lowObstacle(x, z, floorY) {
+  const targets = collidables(); if (!targets.length) return false;
+  _from.set(x, floorY + HEAD_CLEAR, z);
+  walkRay.set(_from, _down); walkRay.far = HEAD_CLEAR - STEP_UP;
+  return walkRay.intersectObjects(targets, true).some((h) => h.object.type !== 'GridHelper');
+}
+// floor height under a point, searching from knee height upward so small steps are climbable
+function floorBelow(pos) {
+  const targets = collidables(); if (!targets.length) return null;
+  _from.set(pos.x, pos.y - EYE_HEIGHT + STEP_UP, pos.z);
+  walkRay.set(_from, _down); walkRay.far = 4;
+  const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
+  return hit ? hit.point.y : null;
+}
+// move horizontally by `delta`, sliding along walls
+function walkMove(delta) {
+  const targets = collidables();
+  if (!targets.length || delta.lengthSq() === 0) { camera.position.add(delta); return; }
+  let d = delta.clone();
+  for (let pass = 0; pass < 2 && d.lengthSq() > 1e-10; pass++) {
+    let blocked = null;
+    for (const h of [0, -EYE_HEIGHT + 0.5]) {           // probe at eye level and at hip level
+      _from.copy(camera.position); _from.y += h;
+      _dir.copy(d).normalize();
+      walkRay.set(_from, _dir); walkRay.far = d.length() + BODY_RADIUS;
+      const hit = walkRay.intersectObjects(targets, true).find((x) => x.object.type !== 'GridHelper');
+      if (hit && (!blocked || hit.distance < blocked.distance)) blocked = hit;
+    }
+    if (!blocked) { camera.position.add(d); return; }
+    _n.copy(blocked.face.normal).transformDirection(blocked.object.matrixWorld); _n.y = 0; _n.normalize();
+    const allowed = Math.max(0, blocked.distance - BODY_RADIUS);
+    camera.position.addScaledVector(_dir, allowed);
+    d.sub(_n.multiplyScalar(d.dot(_n)));                // slide: drop the component into the wall
+    d.multiplyScalar(0.98);
+  }
+}
+
+// Controllers: the thumbsticks move you the way every headset app does. Left stick glides you on the
+// floor relative to where you look (1.2 m/s, walls stop you, the floor is followed); right stick
+// snap-turns 30° per flick. This is the known-good fallback while hand locomotion stays a research thread.
+const STICK_SPEED = 1.2, STICK_DEAD = 0.15, SNAP_ON = 0.7, SNAP_OFF = 0.3;
+const stick = { snapArmed: true, movingSince: 0, lastLog: 0 };
+const _sv = new THREE.Vector3(), _sr = new THREE.Vector3();
+function updateSticks(dt, now) {
+  const session = renderer.xr.getSession(); if (!session) return;
+  let lx = 0, ly = 0, rx = 0;
+  for (const src of session.inputSources) {
+    if (src.hand || !src.gamepad || src.gamepad.axes.length < 4) continue;
+    const [, , x, y] = src.gamepad.axes;                                          // xr-standard: 2,3 = thumbstick
+    if (src.handedness === 'left') { lx = x; ly = y; } else if (src.handedness === 'right') rx = x;
+  }
+  // right stick: snap turn on a flick past SNAP_ON, re-armed when it comes back under SNAP_OFF
+  if (stick.snapArmed && Math.abs(rx) > SNAP_ON) { stick.snapArmed = false; turnRig(rx < 0 ? TURN_DEG : -TURN_DEG); }
+  else if (!stick.snapArmed && Math.abs(rx) < SNAP_OFF) stick.snapArmed = true;
+  // left stick: glide, head-relative
+  const mag = Math.hypot(lx, ly);
+  if (mag < STICK_DEAD) { if (stick.movingSince) { log('move', { kind: 'stick', ms: Math.round(now - stick.movingSince) }); stick.movingSince = 0; } return; }
+  if (!stick.movingSince) stick.movingSince = now;
+  headWorld();
+  _sr.set(-_fwd.z, 0, _fwd.x);                                                    // right of the gaze on the floor
+  _sv.copy(_fwd).multiplyScalar(-ly).addScaledVector(_sr, lx).multiplyScalar(STICK_SPEED * Math.min(1, mag) * dt / Math.max(mag, 1e-6));
+  const targets = collidables();
+  if (targets.length && _sv.lengthSq() > 0) {
+    walkRay.set(_probe.set(_head.x, rig.position.y + 1.0, _head.z), _sv.clone().normalize()); walkRay.far = _sv.length() + BODY_RADIUS;
+    const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
+    if (hit) return;
+    _sr.copy(_sv).normalize().multiplyScalar(BODY_RADIUS * 0.7);
+    if (lowObstacleAhead(_head.x + _sv.x + _sr.x, _head.z + _sv.z + _sr.z, rig.position.y)) return;
+  }
+  rig.position.add(_sv);
+  const floor = floorBelow(_probe.set(_head.x + _sv.x, rig.position.y + EYE_HEIGHT, _head.z + _sv.z));
+  if (floor !== null) rig.position.y += (floor - rig.position.y) * Math.min(1, dt * 10);
+}
+
+// Microgestures (Quest Browser, oculus-hand profile): the thumb swiping along the side of the index
+// finger, or tapping it, arrives as extra gamepad buttons 5–9 on the hand's input source. Confirmed on
+// a Quest 2 on 21 Oct 2026. The hand chosen under Settings ("Thumb moves me", left by default) moves
+// the person: forward and back swipes step a metre along the gaze, left and right swipes turn 30°;
+// each move is a short glide, not a cut, and nothing is drawn or armed first. The other hand's
+// gestures are logged and shown, nothing more, until the right hand has a job.
+
+const STEP_M = 1.0, TURN_DEG = 30, GLIDE_MS = 220;
+let glide = null;
+const _head = new THREE.Vector3(), _fwd = new THREE.Vector3(), _probe = new THREE.Vector3();
+function headWorld() {
+  // Inside an XR frame the XR camera's local pose (reference space = rig space) is fresh but its world
+  // matrix is not yet composed with the rig, so getWorldDirection there ignores any turn we made:
+  // compose by hand. Measured 21 Oct: every move after a turn kept the old heading ("moving sideways").
+  const cam = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
+  _head.copy(cam.position).applyQuaternion(rig.quaternion).add(rig.position);
+  _fwd.set(0, 0, -1).applyQuaternion(cam.quaternion).applyQuaternion(rig.quaternion); _fwd.y = 0;
+  if (_fwd.lengthSq() < 1e-6) _fwd.set(0, 0, -1);
+  _fwd.normalize();
+}
+function startGlide(toPos, toRotY) { glide = { fromPos: rig.position.clone(), toPos, fromRot: rig.rotation.y, toRot: toRotY, t0: performance.now() }; }
+function updateGlide() {
+  if (!glide) return;
+  const k = Math.min(1, (performance.now() - glide.t0) / GLIDE_MS), e = k * (2 - k);   // ease out
+  rig.position.lerpVectors(glide.fromPos, glide.toPos, e);
+  rig.rotation.y = glide.fromRot + (glide.toRot - glide.fromRot) * e;
+  if (k >= 1) glide = null;
+}
+/** One step along the gaze (sign +1 forward, -1 back), shortened by whatever is in the way, landing on the floor there. */
+function settleGlide() { if (!glide) return; rig.position.copy(glide.toPos); rig.rotation.y = glide.toRot; glide = null; }   // a swipe mid-glide: land, then move again, never drop it
+function stepRig(sign) {
+  settleGlide();
+  headWorld();
+  const dir = _fwd.clone().multiplyScalar(sign);
+  let dist = STEP_M;
+  const targets = collidables();
+  if (targets.length) {
+    walkRay.set(_probe.set(_head.x, rig.position.y + 1.0, _head.z), dir); walkRay.far = STEP_M + BODY_RADIUS;   // at hip height, from where the person stands
+    const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
+    if (hit) dist = Math.max(0, hit.distance - BODY_RADIUS);
+    for (let d = 0.1; d <= dist + 1e-6; d += 0.15) if (lowObstacleAhead(_head.x + dir.x * (d + BODY_RADIUS * 0.7), _head.z + dir.z * (d + BODY_RADIUS * 0.7), rig.position.y)) { dist = Math.max(0, d - 0.15); break; }
+  }
+  if (dist < 0.05) { say('status.inTheWay', {}, { hold: 1000 }); log('move', { kind: 'step', by: 0, blocked: true }); return; }
+  const to = rig.position.clone().addScaledVector(dir, dist);
+  const floor = floorBelow(_probe.set(_head.x + dir.x * dist, rig.position.y + EYE_HEIGHT, _head.z + dir.z * dist));
+  if (floor !== null) to.y = floor;
+  learned.travel = true;
+  startGlide(to, rig.rotation.y);
+  log('move', { kind: 'step', by: +(sign * dist).toFixed(2), gaze: [+_fwd.x.toFixed(2), +_fwd.z.toFixed(2)], yaw: +((rig.rotation.y * 180) / Math.PI).toFixed(0) });
+}
+/** Turn in place: the rig rotates about the vertical axis through the head, so the person pivots where they stand. */
+function turnRig(deg) {
+  settleGlide();
+  headWorld();
+  const a = THREE.MathUtils.degToRad(deg), c = Math.cos(a), s = Math.sin(a);
+  const dx = rig.position.x - _head.x, dz = rig.position.z - _head.z;
+  const to = new THREE.Vector3(_head.x + dx * c + dz * s, rig.position.y, _head.z - dx * s + dz * c);
+  startGlide(to, rig.rotation.y + a);
+  log('move', { kind: 'turn', by: deg });
+}
+// Vehicle mode (the wearer, 21 Oct: "like riding a horse or a motorcycle, you look where you want to
+// go"): a forward swipe sets a cruising speed and you move along the gaze, re-aimed every frame by
+// the head; another forward swipe goes faster, a back swipe slows, stops, then reverses. Walls stop
+// you, the floor is followed. Speeds are gentle: 0.7, 1.2, 1.8 m/s.
+// Scooter (the wearer, 21 Oct: "looking should only control where you're going while you're actively
+// steering"): a forward swipe is a push along where you are looking at that moment; the push fades
+// over a couple of seconds and carries you about two metres; swipe again to keep going or to change
+// course (the new push takes the new gaze). Between pushes looking around does not steer. A back
+// swipe, or a thumb tap, brakes. Left and right swipes do nothing here: with the head steering they
+// are not needed, and on the Quest 2 they were the most often misreported gesture (21 Oct: 62 right
+// swipes in a stretch where few were meant), each one then a 30° spin.
+// Turning without a body turn (seated, or a cramped room): two swipes the same way within 700 ms
+// turn 45°. One swipe does nothing but say so. A misreported swipe is rarely followed by the same
+// misreport, so a single stray left or right no longer spins anyone.
+const TURN2_DEG = 45, TURN2_MS = 700;
+let armedTurn = null;                                   // { gesture, at }
+function acrossTurn(intent) {
+  // One swipe across the finger turns 30° at once. A second one the same way within TURN2_MS tops it up
+  // to 45°. (Until 21 Oct a single swipe only armed and waited for a second; the wearer's swipes come 2–5 s
+  // apart on the Quest 3S, so nine turn intents produced one turn: "I still seem to be unable to turn".)
+  const now = performance.now();
+  const sign = intent === 'turn-left' ? 1 : -1;
+  if (armedTurn && armedTurn.gesture === intent && now - armedTurn.at < TURN2_MS) { armedTurn = null; turnRig(sign * (TURN2_DEG - TURN_DEG)); return; }
+  armedTurn = { gesture: intent, at: now };
+  turnRig(sign * TURN_DEG);
+}
+const PUSH = 1.2, PUSH_MAX = 2.0, PUSH_TAU = 1.5;      // m/s per swipe, cap, decay time constant
+let push = 0;                                           // current speed, m/s
+const _pushDir = new THREE.Vector3(0, 0, -1);
+const BACKUP_REST_MS = 800;                             // a brake backs you up only once you have been still this long
+let stoppedAt = 0;
+function kick(dir) {
+  const now = performance.now();
+  if (dir > 0) { headWorld(); _pushDir.copy(_fwd); push = Math.min(PUSH_MAX, Math.max(0, push) + PUSH); stoppedAt = 0; learned.travel = true; }
+  else if (Math.abs(push) > 0.05) { push = 0; stoppedAt = now; }   // moving: brake
+  else if (stoppedAt && now - stoppedAt < BACKUP_REST_MS) { log('input:ignored', { intent: 'brake', reason: 'just stopped', afterMs: Math.round(now - stoppedAt) }); return; }   // the recogniser fires brakes in bursts (21 Oct: five in 1.5 s); a burst stops you, it does not bounce you back
+  else { headWorld(); _pushDir.copy(_fwd); push = -0.8; stoppedAt = 0; }  // at rest: back up a little, the way you are facing (the wearer, 21 Oct: "I should be able to back up")
+  log('move', { kind: 'push', by: +push.toFixed(2), dir: [+_pushDir.x.toFixed(2), +_pushDir.z.toFixed(2)] });
+}
+const _vel = new THREE.Vector3();
+function updateCruise(dt) {
+  if (!push || !renderer.xr.isPresenting) return;
+  push *= Math.exp(-dt / PUSH_TAU);
+  if (Math.abs(push) < 0.03) { push = 0; return; }
+  headWorld();
+  const v = push;
+  _vel.copy(_pushDir).multiplyScalar(v * dt);
+  const targets = collidables();
+  if (targets.length) {
+    walkRay.set(_probe.set(_head.x, rig.position.y + 1.0, _head.z), _vel.clone().normalize()); walkRay.far = Math.abs(v * dt) + BODY_RADIUS;
+    const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
+    const lead = BODY_RADIUS * 0.7 / Math.max(1e-6, Math.abs(v * dt));
+    if (hit || lowObstacleAhead(_head.x + _vel.x * (1 + lead), _head.z + _vel.z * (1 + lead), rig.position.y)) { push = 0; say('status.inTheWay', {}, { hold: 1000 }); return; }
+  }
+  rig.position.add(_vel);
+  const floor = floorBelow(_probe.set(_head.x + _vel.x, rig.position.y + EYE_HEIGHT, _head.z + _vel.z));
+  if (floor !== null) rig.position.y += (floor - rig.position.y) * Math.min(1, dt * 10);
+}
+function onMicrogesture(hand, gesture, injected = false) {
+  const intent = THUMB[hand]?.[gesture] || gesture;
+  log('input:microgesture', { hand, gesture, intent, thumb: thumbSummary(hand, performance.now()) });
+  if (hud.thumbSource.value !== 'meta' && !injected) return;   // the headset's labels are logged for comparison; the client's own reading drives
+  onThumbIntent(hand, intent, injected ? 'injected' : 'meta');
+}
+const OPPOSITE = { push: 'brake', brake: 'push', 'turn-left': 'turn-right', 'turn-right': 'turn-left' };
+const RETURN_MS = 900;                                  // a stroke's way back, read by the recogniser as the opposite swipe
+let lastIntent = null;                                  // { hand, intent, at }
+function onThumbIntent(hand, intent, source) {
+  if (intent === 'none') return;                                             // an across swipe: logged, not a command
+  const which = hud.locoHand.value;
+  if (which === 'off' || (which !== 'both' && which !== hand)) { say('status.thumb', { hand: () => T('status.hand.' + hand), intent: () => (STRINGS.en['status.intent.' + intent] ? T('status.intent.' + intent) : intent) }, { hold: 1200 }); return; }
+  // The wearer slides out slowly and snaps back fast; the headset reports the snap as the opposite swipe
+  // (21 Oct, Quest 3S: push 11:36:09, brake 11:36:10, and so on). The way back is not a command.
+  const now = performance.now();
+  if (source !== 'ours' && lastIntent && lastIntent.hand === hand && OPPOSITE[lastIntent.intent] === intent && now - lastIntent.at < RETURN_MS) {
+    log('input:ignored', { hand, intent, reason: 'return stroke', afterMs: Math.round(now - lastIntent.at) }); return;
+  }
+  lastIntent = { hand, intent, at: now };
+  if (hud.locoMode.value === 'scooter') {
+    if (intent === 'push') kick(1);
+    else if (intent === 'brake') kick(-1);
+    else if (intent === 'turn-left' || intent === 'turn-right') acrossTurn(intent);
+    return;
+  }
+  if (intent === 'push') stepRig(1);
+  else if (intent === 'brake') stepRig(-1);
+  else if (intent === 'turn-left') turnRig(TURN_DEG);
+  else if (intent === 'turn-right') turnRig(-TURN_DEG);
+}
+const MICRO = { 5: 'swipe-left', 6: 'swipe-right', 7: 'swipe-forward', 8: 'swipe-backward', 9: 'tap-thumb' };
+// What the labels mean on the hand (Meta's definition, confirmed on the wearer's left hand 21 Oct): on the
+// LEFT hand, thumb sliding along the index finger toward the fingertip = swipe-right, toward the knuckle
+// = swipe-left; mirrored on the right hand. forward / backward are swipes ACROSS the finger.
+// Only the along-finger swipes are read reliably (Quest 3S, 21 Oct: a 2 cm across stroke came back as
+// an along label, a 4 cm one as forward, and the slow return as backward, so turning right and left
+// cancelled: "this turning business is not working, we need a different technique"). So each hand has
+// one axis, along its own index finger: the LEFT thumb is speed (to the tip = push, to the knuckle =
+// brake or back up), the RIGHT thumb is heading (to the tip = turn right, to the knuckle = turn left).
+// Across swipes are logged and do nothing.
+const THUMB = {
+  left: { 'swipe-right': 'push', 'swipe-left': 'brake', 'swipe-forward': 'none', 'swipe-backward': 'none', 'tap-thumb': 'brake' },
+  right: { 'swipe-left': 'turn-right', 'swipe-right': 'turn-left', 'swipe-forward': 'none', 'swipe-backward': 'none', 'tap-thumb': 'none' },
+};
+const microDown = { left: new Set(), right: new Set() };
+// What the thumb actually did: for each hand, the thumb tip in the index finger's frame, sampled every
+// frame and kept for 400 ms, attached to each reported gesture. `along` is metres along the index
+// finger from its proximal joint toward the tip (positive = toward the tip), `off` the distance from
+// that axis. Logged so a worn session shows which motions the recogniser turned into which labels.
+const thumbTrail = { left: [], right: [] };
+const thumbSeen = { left: 0, right: 0 };               // when the hand's joints last became visible: a hand that just (re)appeared is not read for 300 ms
+const THUMB_SETTLE_MS = 300, THUMB_JUMP_M = 0.03;      // and a jump of 3 cm between frames is a tracking glitch, not a thumb
+const _ia = new THREE.Vector3(), _ib = new THREE.Vector3(), _tt = new THREE.Vector3(), _ax = new THREE.Vector3();
+const _pk = new THREE.Vector3(), _pn = new THREE.Vector3();   // pinky direction, palm normal (sampleThumb)
+function sampleThumb(now) {
+  for (const side of ['left', 'right']) {
+    const j = xrHands[side]?.joints; const buf = thumbTrail[side];
+    if (!j || !j['thumb-tip']?.visible || !j['index-finger-tip']?.visible || !j['index-finger-phalanx-proximal']?.visible) { buf.length = 0; thumbSeen[side] = 0; continue; }
+    if (!thumbSeen[side]) thumbSeen[side] = now;
+    if (now - thumbSeen[side] < THUMB_SETTLE_MS) { buf.length = 0; continue; }
+    j['index-finger-phalanx-proximal'].getWorldPosition(_ia); j['index-finger-tip'].getWorldPosition(_ib); j['thumb-tip'].getWorldPosition(_tt);
+    _ax.copy(_ib).sub(_ia); const len = _ax.length() || 1; _ax.divideScalar(len);
+    _tt.sub(_ia); const along = _tt.dot(_ax); const off = Math.sqrt(Math.max(0, _tt.lengthSq() - along * along));
+    // across: the thumb's offset normal to the palm plane (finger axis × pinky direction), so a swipe
+    // over the finger and a swipe along it can be told apart in the log (21 Oct: "it gets confused
+    // between turning and going forward"). Positive = out of the back of the hand.
+    let across = 0;
+    if (j['pinky-finger-metacarpal']?.visible) { j['pinky-finger-metacarpal'].getWorldPosition(_pk); _pk.sub(_ia); _pn.crossVectors(_ax, _pk).normalize(); across = _tt.dot(_pn); }
+    if (buf.length && Math.abs(along - buf[buf.length - 1][1]) > THUMB_JUMP_M) { buf.length = 0; thumbSeen[side] = now; slide[side].reset(); continue; }   // a glitch: start over
+    buf.push([now, along, off, across]);
+    while (buf.length && now - buf[0][0] > 1100) buf.shift();   // a little over a second: the stats line takes the last second
+  }
+}
+// Our own detector (21 Oct): Meta's recogniser fired on about one in four of the wearer's slides, and the
+// slides it did label matched the along-axis sign, so the geometry is enough. A slide is the thumb tip
+// moving along the index finger by SLIDE_M within SLIDE_MS while staying within SLIDE_OFF_M of the
+// finger's axis; toward the tip = push, toward the knuckle = brake. One event per slide (SLIDE_GAP_MS).
+// The raw trace: both hands' joints (world), head and body, 20 Hz, posted every second while presenting.
+// On by default for now: this is the data the detectors and the simulated visitor are built from. Turn it
+// off with the control action `trace {on:false}`. Nothing here carries audio or text.
+const TRACE_HZ = 20;
+const tracer = { on: new URLSearchParams(location.search).get('trace') !== '0', frames: [], last: 0, lastPost: 0, posted: 0, failed: 0 };
+const _tp = new THREE.Vector3(), _tq = new THREE.Quaternion();
+function traceTick(now) {
+  if (!tracer.on || !renderer.xr.isPresenting || !project) return;
+  if (now - tracer.last < 1000 / TRACE_HZ) return;
+  tracer.last = now;
+  const cam = renderer.xr.getCamera();
+  const one = (side) => { const j = xrHands[side]?.joints; if (!j || !j.wrist?.visible) return null; const out = new Array(JOINTS.length * 3); for (let i = 0; i < JOINTS.length; i++) { const jj = j[JOINTS[i]]; if (!jj) return null; jj.getWorldPosition(_tp); out[3 * i] = +_tp.x.toFixed(3); out[3 * i + 1] = +_tp.y.toFixed(3); out[3 * i + 2] = +_tp.z.toFixed(3); } return out; };
+  tracer.frames.push({ t: Math.round(now), head: [+cam.position.x.toFixed(3), +cam.position.y.toFixed(3), +cam.position.z.toFixed(3), +cam.quaternion.x.toFixed(4), +cam.quaternion.y.toFixed(4), +cam.quaternion.z.toFixed(4), +cam.quaternion.w.toFixed(4)], rig: [+rig.position.x.toFixed(3), +rig.position.y.toFixed(3), +rig.position.z.toFixed(3), +rig.rotation.y.toFixed(4)], l: one('left'), r: one('right'), push: +push.toFixed(2) });
+  if (now - tracer.lastPost >= 1000 && tracer.frames.length) {
+    tracer.lastPost = now;
+    const frames = tracer.frames; tracer.frames = [];
+    fetch(`/api/projects/${project.id}/traces`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: log.session, frames }), keepalive: true })
+      .then((r) => { if (r.ok) tracer.posted += frames.length; else tracer.failed += frames.length; }).catch(() => { tracer.failed += frames.length; });
+  }
+}
+// The detector itself is shared/thumb-slide.js (pure, unit-tested on traces from worn sessions).
+const slide = { left: new SlideDetector(), right: new SlideDetector() };
+function detectSlides(now) {
+  for (const side of ['left', 'right']) {
+    const buf = thumbTrail[side];
+    if (!buf.length) { slide[side].reset(); continue; }
+    const last = buf[buf.length - 1];
+    if (last[0] !== now) continue;                                              // no fresh sample this frame
+    const intent = slide[side].sample(now, last[1], last[2]);
+    if (!intent) continue;
+    log('input:thumb', { hand: side, intent, along: +last[1].toFixed(3), off: +last[2].toFixed(3), source: 'ours' });
+    if (hud.thumbSource.value === 'ours') onThumbIntent(side, intent, 'ours');
+  }
+}
+function thumbSummary(side, now) {
+  const buf = thumbTrail[side]; if (buf.length < 2) return undefined;
+  const a0 = buf[0][1], a1 = buf[buf.length - 1][1];
+  return { ms: Math.round(now - buf[0][0]), along: +(a1 - a0).toFixed(3), across: +((buf[buf.length - 1][3] || 0) - (buf[0][3] || 0)).toFixed(3), from: +a0.toFixed(3), off: +(buf.reduce((m, s) => m + s[2], 0) / buf.length).toFixed(3), pts: buf.filter((_, i) => i % 3 === 0).map((s) => [Math.round(s[0] - buf[0][0]), +s[1].toFixed(3), +s[2].toFixed(3)]) };
+}
+const queuedMicro = [];
+function pollMicrogestures() {
+  const now = performance.now();
+  sampleThumb(now); detectSlides(now);
+  while (queuedMicro.length) { const [h, g] = queuedMicro.shift(); onMicrogesture(h, g, true); }   // from the dev handle, handled inside the frame like the real ones
+  const session = renderer.xr.getSession(); if (!session) return;
+  for (const src of session.inputSources) {
+    if (!src.hand || !src.gamepad) continue;
+    const down = microDown[src.handedness]; if (!down) continue;
+    src.gamepad.buttons.forEach((b, i) => {
+      if (!MICRO[i]) return;
+      if (b.pressed && !down.has(i)) { down.add(i); onMicrogesture(src.handedness, MICRO[i]); }
+      else if (!b.pressed && down.has(i)) down.delete(i);
+    });
+  }
+}
+
+// Desktop movement, called from the animation loop in main.js: walking (WASD on the floor) or flying.
+function updateDesktopMove(dt) {
+  if (!renderer.xr.isPresenting && captured()) {
+    const speed = (keys.has('ShiftLeft') ? 4 : 1.8) * dt;
+    if (hud.walk.checked) {
+      // walk: WASD on the ground plane, slide along walls, follow the floor
+      const fwd = new THREE.Vector3(); camera.getWorldDirection(fwd); fwd.y = 0; fwd.normalize();
+      const right = new THREE.Vector3().crossVectors(fwd, camera.up).normalize();
+      const move = new THREE.Vector3();
+      if (keys.has('KeyW')) move.add(fwd); if (keys.has('KeyS')) move.sub(fwd);
+      if (keys.has('KeyD')) move.add(right); if (keys.has('KeyA')) move.sub(right);
+      if (move.lengthSq() > 0) walkMove(move.normalize().multiplyScalar(speed));
+      const floor = floorBelow(camera.position);
+      if (floor !== null) {
+        const target = floor + EYE_HEIGHT;
+        camera.position.y += (target - camera.position.y) * Math.min(1, dt * 12);
+      }
+    } else {
+      // fly: the original free movement
+      if (keys.has('KeyW')) lock.moveForward(speed);
+      if (keys.has('KeyS')) lock.moveForward(-speed);
+      if (keys.has('KeyA')) lock.moveRight(-speed);
+      if (keys.has('KeyD')) lock.moveRight(speed);
+      if (keys.has('KeyE')) camera.position.y += speed;
+      if (keys.has('KeyQ')) camera.position.y -= speed;
+    }
+  }
+}
+
+// A change of locomotion mode and the end of the headset session stop the scooter push here (main.js cannot assign `push`).
+function resetPush() { push = 0; }
+
+export {
+  EYE_HEIGHT, walkRay, _from, _probe, _fwd, collidables, floorBelow, walkMove, headWorld,
+  updateSticks, updateGlide, updateCruise, pollMicrogestures, updateDesktopMove, resetPush,
+  traceTick, tracer, thumbTrail, queuedMicro,
+};
