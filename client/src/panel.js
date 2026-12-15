@@ -1,6 +1,9 @@
 // Panel: what the page says to the person. The interface language and T(), the status line (say,
 // setStatus), the text helpers that describe a clip, the in-headset panel and chat board, and the
 // hint lines. Moved out of main.js. The two boards are added to the camera in main.js.
+//
+// This file and main.js import each other. That works only while nothing here reads an import from main.js
+// or from capture.js, playback.js, panel.js or travel.js while the file loads: use them inside functions only.
 
 import * as THREE from 'three';
 import { unclearReason } from '../../shared/text.js';

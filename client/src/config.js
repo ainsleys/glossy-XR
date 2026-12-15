@@ -6,9 +6,9 @@
 const LAYERS = ['default', 'draft', 'review', 'final'];
 const MARKER_RADIUS = 0.06;
 const PLAY_DISTANCE = 1.2;                        // metres; within this a marker is "near": previewed and lit, played on click (or on approach with autoplay on)
-const BLOOM_MS = 450;
+const BLOOM_MS = 450;             // the commit cue: a saved marker swells and glows for this long
 const SILENT_PEAK = 0.02;         // below this a wrist-microphone clip holds no voice at all and is not kept; between the two it is kept with the warning
-const QUIET_PEAK = 0.05;          // recording peak (RMS × 4) below which a clip is reported as near-silent                             // the commit cue: a saved marker swells and glows for this long
+const QUIET_PEAK = 0.05;          // recording peak (RMS × 4) below which a clip is reported as near-silent
 const DELETE_ARM_MS = 2500;                       // erase asks twice; the second press must come within this window
 // A crowded room stays readable: only the nearest MAX_FULL markers within
 // FULL_DISTANCE draw at full size; the rest are abstracted to small faint

@@ -3,6 +3,9 @@
 // always-on session recording and the session audio upload, and spoken messages to the laptop,
 // which use the same recorder. Moved out of main.js; main.js calls the update functions from its
 // animation loop and adds the cursor and the wrist microphone to the scene.
+//
+// This file and main.js import each other. That works only while nothing here reads an import from main.js
+// or from capture.js, playback.js, panel.js or travel.js while the file loads: use them inside functions only.
 
 import * as THREE from 'three';
 import { HandTrace } from './hands.js';
@@ -570,8 +573,8 @@ function trackRecording() {
   else if (anchorSource && !starting && !recorder.isRecording) { log('record:end', { reason: 'track-ended', source: recOpts.via }); resetRecordingUi(); say('status.micStoppedNothingSaved', {}, { hold: 3000 }); }   // the track ended under us (a hold, or the hover text replaces it in the same frame)
 }
 
-// play() in main.js ends the always-on note before a clip plays and records the release time through this
-// (main.js cannot assign `releaseAt`).
+// play() in playback.js ends the always-on note before a clip plays and records the release time through this
+// (playback.js cannot assign `releaseAt`).
 function setReleaseAt(t) { releaseAt = t; }
 
 export {

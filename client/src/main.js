@@ -552,7 +552,7 @@ hud.newProject.addEventListener('click', async () => {
 });
 
 // ---- annotations in the scene ---------------------------------------------
-// The markers are in client/src/playback.js. Their group joins the scene here, in the same order as before.
+// The markers are in client/src/playback.js. Their group joins the scene here.
 scene.add(markerGroup);
 hud.layer.addEventListener('change', () => { applyLayerFilter(); renderList(); });
 
@@ -562,7 +562,7 @@ hud.year.addEventListener('input', applyTime);
 let focusId = new URLSearchParams(location.search).get('focus'), assetsReady = false;
 
 // ---- recording -------------------------------------------------------------
-// The recording code is in client/src/capture.js. Its cursor is made and joins the scene here, in the same order as before.
+// The recording code is in client/src/capture.js. Its cursor is made and joins the scene here.
 const cursor = new THREE.Mesh(new THREE.SphereGeometry(MARKER_RADIUS * 1.2, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff3333, wireframe: true }));
 cursor.visible = false;
 scene.add(cursor);
@@ -619,7 +619,7 @@ for (let i = 0; i < 2; i++) {
 }
 const handsPresent = () => Object.keys(xrHands).length > 0;
 
-// The wrist microphone is in client/src/capture.js; it joins the scene here, in the same order as before.
+// The wrist microphone is in client/src/capture.js; it joins the scene here.
 scene.add(wristMic.group);
 
 

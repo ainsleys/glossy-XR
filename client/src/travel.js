@@ -1,6 +1,9 @@
 // Travel: locomotion in the headset (thumb microgestures, thumbsticks, snap turn, the scooter push,
-// steps and glides), desktop walking, and the floor and obstacle tests they share. Moved out of
+// steps and glides), desktop walking, the floor and obstacle tests they share, and the raw hand and head trace (tracer). Moved out of
 // main.js; main.js calls the update functions from its animation loop.
+//
+// This file and main.js import each other. That works only while nothing here reads an import from main.js
+// or from capture.js, playback.js, panel.js or travel.js while the file loads: use them inside functions only.
 
 import * as THREE from 'three';
 import { SlideDetector } from '../../shared/thumb-slide.js';

@@ -1,7 +1,10 @@
 // Playback: the notes in the scene and playing them. Markers and their colours, the time filter and
-// period bands, marker scaling and bunches, the commit cue, play and stop, erase, hover and approach,
+// period bands, marker scaling and bunches, the commit cue, play and stop, erase, hover, the near marker (main.js finds it),
 // the idle status line, the annotation list, and aiming and picking (the aim cone). Moved out of
 // main.js; main.js adds the marker group to the scene and calls the update functions from its loop.
+//
+// This file and main.js import each other. That works only while nothing here reads an import from main.js
+// or from capture.js, playback.js, panel.js or travel.js while the file loads: use them inside functions only.
 
 import * as THREE from 'three';
 import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
