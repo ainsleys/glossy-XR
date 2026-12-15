@@ -1,4 +1,4 @@
-// Ainsley's left thumb on a Quest 3S, 21 Oct 2026: the recording behind the thumb-pad decisions.
+// A wearer's left thumb on a Quest 3S, 21 Oct 2026: the recording behind the thumb-pad decisions.
 // Run: node --test test/unit/quest3s-thumb.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,17 +39,17 @@ test(`the Quest 3S tracks the thumb in every frame of the blocks (${about.slice(
   }
 });
 
-test('slides along the finger are large and countable: about ten per block, 6–7 cm, as she performed them', () => {
+test('slides along the finger are large and countable: about ten per block, 6–7 cm, as the wearer performed them', () => {
   const tip = series('tip').map((x) => x.along), knuckle = series('knuckle').map((x) => x.along);
   const span = (xs) => Math.max(...xs) - Math.min(...xs);
   assert.ok(span(tip) > 0.06 && span(tip) < 0.12, `tip block spans ${span(tip)} m`);
   assert.ok(span(knuckle) > 0.06 && span(knuckle) < 0.12, `knuckle block spans ${span(knuckle)} m`);
   const nt = strokes(tip, 0.015), nk = strokes(knuckle, 0.015);
-  assert.ok(nt >= 9 && nt <= 13, `tip block: ${nt} strokes (she did about 10)`);
-  assert.ok(nk >= 8 && nk <= 12, `knuckle block: ${nk} strokes (she did about 10)`);
+  assert.ok(nt >= 9 && nt <= 13, `tip block: ${nt} strokes (the wearer did about 10)`);
+  assert.ok(nk >= 8 && nk <= 12, `knuckle block: ${nk} strokes (the wearer did about 10)`);
 });
 
-test('her stroke is slow out and fast back, so the direction of the slow phase is the intent', () => {
+test('the stroke is slow out and fast back, so the direction of the slow phase is the intent', () => {
   // In the tip block the thumb creeps toward the tip and snaps back toward the knuckle; in the knuckle
   // block the reverse. Compare mean speed of frames moving tipward with frames moving knuckleward.
   const speeds = (name) => {

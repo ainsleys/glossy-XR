@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SlideDetector } from '../../shared/thumb-slide.js';
 
-// Ainsley's thumb, 21 Oct: ~4 cm out and back in ~1 s, hovering 3 cm off the finger, at 15 Hz.
+// A wearer's thumb, 21 Oct: ~4 cm out and back in ~1 s, hovering 3 cm off the finger, at 15 Hz.
 function run(cycles, { amp = 0.04, periodMs = 1000, off = 0.03, hz = 15, backFast = false } = {}) {
   const d = new SlideDetector(), out = [];
   let t = 0;

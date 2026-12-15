@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import zlib from 'node:zlib';
 import { ThumbJoystick, thumbInFingerFrame } from '../../shared/thumb-joystick.js';
 
-// Ainsley's left thumb, 21 Oct 2026, labelled blocks (seconds): see the fixture's first line.
+// A wearer's left thumb, 21 Oct 2026, labelled blocks (seconds): see the fixture's first line.
 const lines = zlib.gunzipSync(fs.readFileSync(new URL('../fixtures/traces/2026-10-21-dd16d028-thumb.ndjson.gz', import.meta.url))).toString().trim().split('\n');
 const meta = JSON.parse(lines[0]), frames = lines.slice(1).map((l) => JSON.parse(l));
 const J = Object.fromEntries(meta.joints.map((n, i) => [n, i]));
@@ -22,7 +22,7 @@ function excursionsIn(a, z) {
 }
 const count = (xs) => xs.reduce((m, x) => ((m[x] = (m[x] || 0) + 1), m), {});
 const dominant = (c) => Object.entries(c).sort((a, b) => b[1] - a[1])[0];
-test('one direction dominates each of her blocks, the way back never counts, and left and right are opposite ends of the finger', () => {
+test('one direction dominates each recorded block, the way back never counts, and left and right are opposite ends of the finger', () => {
   const fwd = count(excursionsIn(520, 575)), left = count(excursionsIn(614, 633)), right = count(excursionsIn(633, 648));
   for (const [name, c] of [['forward', fwd], ['left', left], ['right', right]]) {
     const [dir, n] = dominant(c); const total = Object.values(c).reduce((a, b) => a + b, 0);
@@ -33,7 +33,7 @@ test('one direction dominates each of her blocks, the way back never counts, and
   const l = dominant(left)[0], r = dominant(right)[0];
   assert.ok((l === 'tip' && r === 'knuckle') || (l === 'knuckle' && r === 'tip'), `left ${l} vs right ${r}`);
 });
-test('her quick flick goes across the finger, not along it', () => {
+test('a quick flick goes across the finger, not along it', () => {
   const c = count(excursionsIn(575, 614));
   assert.ok(((c['across+'] || 0) + (c['across-'] || 0)) >= 12, JSON.stringify(c));
 });
