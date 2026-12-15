@@ -21,14 +21,13 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 | A thin object in front of a wall often loses the note to the wall behind it. Examples are a water pipe, a vase, a lamp and plates hung on a wall. | Emulated headset runs, on every run | High |
 | A speaker who is only a little louder than a noisy room gets no live note, and the page does not say so. The words are still in the session recording. | Code review | Medium |
 | Uneven noise, such as a street or other voices, can start a note. It can also hold a note open until the 90 second limit. | Code review | Medium |
+| Another person talking in the room becomes a note. With a second voice at 0.35 of the wearer's level and no room noise, each of 7 sentences started a note, and each was transcribed and attached to what the head faced. Lower levels have not been measured. | Emulated headset run (`--second-voice 8`) | High |
 | A sentence that names two things attaches the note to one of them. | Emulated headset run | Medium |
 | If the headset is taken off during a note, the frame loop stops. The note does not end until the headset is worn again. | Code review; not yet reproduced | Low |
 | During silence, nothing on the page shows that it is listening. This may be intended, and the design choice needs to be confirmed. | Emulated headset run | Low |
 | The 2 second pause that ends a note has not been tested on a person's speech. | Not yet tested | Unknown |
 | Echo from playback into the microphone has not been tested on a headset. | Not yet tested | Unknown |
 | In the wrist microphone mode, a hand raised to the temple starts a recording. | Emulated headset run | Low |
-| Two cases have no test of their own: a message started during a note, and controllers picked up after hands. | Not yet tested | Low |
-| Sending the session audio has not been tested during a network outage. | Not yet tested | Unknown |
 
 ## Travel
 
@@ -71,6 +70,4 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 
 These are limits of `test/embodied/driver.mjs`, not faults in the page. They mark what a run in the emulated headset cannot show.
 
-- It cannot simulate a network outage.
-- It has one voice. A second voice in the room cannot be simulated.
 - Its speech comes from a text-to-speech voice, so its timing differs from a person's speech.
