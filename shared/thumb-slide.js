@@ -3,7 +3,7 @@
 // Input: the thumb tip in the index finger's frame, every frame: `along` metres
 // from the finger's proximal joint toward the tip, `off` metres from that axis.
 // Output: 'push' once per excursion toward the tip, 'brake' for a fast flick
-// toward the knuckle. Written for the thumb Ainsley actually has (21 Oct 2026):
+// toward the knuckle. Written for how a wearer's thumb actually moved (21 Oct 2026):
 // it hovers 2 to 4 cm off the finger and travels about 4 cm each way in about
 // a second, and the return stroke looks like the outward stroke in reverse. So
 // a push is an excursion of PUSH_M above the running minimum, counted once; the

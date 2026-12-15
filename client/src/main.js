@@ -243,7 +243,7 @@ const chatPanel = (() => {
   const ctx = canvas.getContext('2d');
   const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.35), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false }));
-  mesh.position.set(0, 0.09, -0.9); mesh.renderOrder = 998; mesh.visible = false; mesh.name = 'chat-panel';   // centred, just above the status line: Ainsley, 21 Oct, could not read it off to one side
+  mesh.position.set(0, 0.09, -0.9); mesh.renderOrder = 998; mesh.visible = false; mesh.name = 'chat-panel';   // centred, just above the status line: the wearer, 21 Oct, could not read it off to one side
   camera.add(mesh);
   const messages = [];
   let shown = '', hot = false;
@@ -1491,7 +1491,7 @@ async function endRecording(reason = 'release') {
   const clip = await recorder.stop();
   resetRecordingUi();
   log('record:end', { reason, source: opts.via, durationMs: heldMs, hands: handsSummary(hands), about: opts.via === 'mic' && !parentRec ? { object: objectId, first: opts.anchor?.objectId, rested: dwellAnchor()?.scores } : undefined });
-  if (!clip) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'too short', source: opts.via, durationMs: heldMs }); return setStatus(''); }   // quietly: a slipped pinch is not worth a message (Ainsley, 21 Oct)
+  if (!clip) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'too short', source: opts.via, durationMs: heldMs }); return setStatus(''); }   // quietly: a slipped pinch is not worth a message (the wearer, 21 Oct)
   // Raising the wrist and lowering it again without a word left an empty note on the object (14 Dec 2026). The wrist
   // microphone starts by where the hand is, not by a held button, so silence there means nothing was meant. Only a
   // clip with no sound at all goes: quiet speech is kept and reported, as on every other way of recording.
@@ -1610,7 +1610,7 @@ for (let i = 0; i < 2; i++) {
   ));
   ctrl.addEventListener('selectstart', () => {
     if (aimChat(ctrl)) return toggleMessage();              // a pinch on the chat panel talks to the laptop
-    if (xrHands.left === ctrl || ctrl.userData.handedness === 'left') return toggleMessage();   // hands: the left pinch talks, anywhere; the right pinch selects or records (Ainsley, 21 Oct: aiming at the box was hard)
+    if (xrHands.left === ctrl || ctrl.userData.handedness === 'left') return toggleMessage();   // hands: the left pinch talks, anywhere; the right pinch selects or records (the wearer, 21 Oct: aiming at the box was hard)
     const hit = pickForPinch(ctrl);
     if (hit) play(hit); else if (!handsPresent() || recordMode() === 'pinch') beginRecording(ctrl);   // with hands, the pinch records only when that is the chosen way
   });
@@ -1702,11 +1702,11 @@ function aimChat(source) {
   return raycaster.intersectObject(chatPanel.mesh, false).length > 0;
 }
 
-// The wrist microphone (Ainsley, 21 Oct: chosen over arm-then-talk and touch-the-thing). A small
+// The wrist microphone (the wearer, 21 Oct: chosen over arm-then-talk and touch-the-thing). A small
 // microphone sits on the inside of the left wrist. Raise it to your mouth and a clip starts, anchored
 // to what your head rests on while you speak (see dwellSample), and the panel says what that is; lower it and the clip is saved.
 // Deliberate, visible, and it ends the pinch's double life.
-const MIC_ON_M = 0.19, MIC_OFF_M = 0.28, MIC_NEAR_M = 0.38, MIC_DWELL_MS = 150, MIC_RELEASE_MS = 400, MIC_FACE_DROP_M = 0.15, MIC_LOST_START_M = 0.30, MIC_LOST_START_MS = 200, MIC_UNSEEN_WAIT_MS = 4000, MIC_AHEAD_M = 0.05, MIC_LOST_PAUSE_MS = 4000, MIC_LOST_WAIT_MS = 8000, MIC_LOST_MAX_MS = 30_000;   // measured from the palm (index metacarpal): in Ainsley's recording the wrist never came within 23 cm of the mouth while the hand did; NEAR shows a 'closer…' hint
+const MIC_ON_M = 0.19, MIC_OFF_M = 0.28, MIC_NEAR_M = 0.38, MIC_DWELL_MS = 150, MIC_RELEASE_MS = 400, MIC_FACE_DROP_M = 0.15, MIC_LOST_START_M = 0.30, MIC_LOST_START_MS = 200, MIC_UNSEEN_WAIT_MS = 4000, MIC_AHEAD_M = 0.05, MIC_LOST_PAUSE_MS = 4000, MIC_LOST_WAIT_MS = 8000, MIC_LOST_MAX_MS = 30_000;   // measured from the palm (index metacarpal): in the wearer's recording the wrist never came within 23 cm of the mouth while the hand did; NEAR shows a 'closer…' hint
 const wristMic = (() => {
   const g = new THREE.Group(); g.name = 'wrist-mic'; g.visible = false;
   const body = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 0.07, 12), new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.5, metalness: 0.3 }));
@@ -1891,11 +1891,11 @@ function turnRig(deg) {
   startGlide(to, rig.rotation.y + a);
   log('move', { kind: 'turn', by: deg });
 }
-// Vehicle mode (Ainsley, 21 Oct: "like riding a horse or a motorcycle, you look where you want to
+// Vehicle mode (the wearer, 21 Oct: "like riding a horse or a motorcycle, you look where you want to
 // go"): a forward swipe sets a cruising speed and you move along the gaze, re-aimed every frame by
 // the head; another forward swipe goes faster, a back swipe slows, stops, then reverses. Walls stop
 // you, the floor is followed. Speeds are gentle: 0.7, 1.2, 1.8 m/s.
-// Scooter (Ainsley, 21 Oct: "looking should only control where you're going while you're actively
+// Scooter (the wearer, 21 Oct: "looking should only control where you're going while you're actively
 // steering"): a forward swipe is a push along where you are looking at that moment; the push fades
 // over a couple of seconds and carries you about two metres; swipe again to keep going or to change
 // course (the new push takes the new gaze). Between pushes looking around does not steer. A back
@@ -1909,7 +1909,7 @@ const TURN2_DEG = 45, TURN2_MS = 700;
 let armedTurn = null;                                   // { gesture, at }
 function acrossTurn(intent) {
   // One swipe across the finger turns 30° at once. A second one the same way within TURN2_MS tops it up
-  // to 45°. (Until 21 Oct a single swipe only armed and waited for a second; Ainsley's swipes come 2–5 s
+  // to 45°. (Until 21 Oct a single swipe only armed and waited for a second; the wearer's swipes come 2–5 s
   // apart on the Quest 3S, so nine turn intents produced one turn: "I still seem to be unable to turn".)
   const now = performance.now();
   const sign = intent === 'turn-left' ? 1 : -1;
@@ -1927,7 +1927,7 @@ function kick(dir) {
   if (dir > 0) { headWorld(); _pushDir.copy(_fwd); push = Math.min(PUSH_MAX, Math.max(0, push) + PUSH); stoppedAt = 0; learned.travel = true; }
   else if (Math.abs(push) > 0.05) { push = 0; stoppedAt = now; }   // moving: brake
   else if (stoppedAt && now - stoppedAt < BACKUP_REST_MS) { log('input:ignored', { intent: 'brake', reason: 'just stopped', afterMs: Math.round(now - stoppedAt) }); return; }   // the recogniser fires brakes in bursts (21 Oct: five in 1.5 s); a burst stops you, it does not bounce you back
-  else { headWorld(); _pushDir.copy(_fwd); push = -0.8; stoppedAt = 0; }  // at rest: back up a little, the way you are facing (Ainsley, 21 Oct: "I should be able to back up")
+  else { headWorld(); _pushDir.copy(_fwd); push = -0.8; stoppedAt = 0; }  // at rest: back up a little, the way you are facing (the wearer, 21 Oct: "I should be able to back up")
   log('move', { kind: 'push', by: +push.toFixed(2), dir: [+_pushDir.x.toFixed(2), +_pushDir.z.toFixed(2)] });
 }
 const _vel = new THREE.Vector3();
@@ -1962,7 +1962,7 @@ function onThumbIntent(hand, intent, source) {
   if (intent === 'none') return;                                             // an across swipe: logged, not a command
   const which = hud.locoHand.value;
   if (which === 'off' || (which !== 'both' && which !== hand)) { say('status.thumb', { hand: () => T('status.hand.' + hand), intent: () => (STRINGS.en['status.intent.' + intent] ? T('status.intent.' + intent) : intent) }, { hold: 1200 }); return; }
-  // Ainsley slides out slowly and snaps back fast; the headset reports the snap as the opposite swipe
+  // The wearer slides out slowly and snaps back fast; the headset reports the snap as the opposite swipe
   // (21 Oct, Quest 3S: push 11:36:09, brake 11:36:10, and so on). The way back is not a command.
   const now = performance.now();
   if (source !== 'ours' && lastIntent && lastIntent.hand === hand && OPPOSITE[lastIntent.intent] === intent && now - lastIntent.at < RETURN_MS) {
@@ -1981,7 +1981,7 @@ function onThumbIntent(hand, intent, source) {
   else if (intent === 'turn-right') turnRig(-TURN_DEG);
 }
 const MICRO = { 5: 'swipe-left', 6: 'swipe-right', 7: 'swipe-forward', 8: 'swipe-backward', 9: 'tap-thumb' };
-// What the labels mean on the hand (Meta's definition, confirmed on Ainsley's left hand 21 Oct): on the
+// What the labels mean on the hand (Meta's definition, confirmed on the wearer's left hand 21 Oct): on the
 // LEFT hand, thumb sliding along the index finger toward the fingertip = swipe-right, toward the knuckle
 // = swipe-left; mirrored on the right hand. forward / backward are swipes ACROSS the finger.
 // Only the along-finger swipes are read reliably (Quest 3S, 21 Oct: a 2 cm across stroke came back as
@@ -2023,7 +2023,7 @@ function sampleThumb(now) {
     while (buf.length && now - buf[0][0] > 1100) buf.shift();   // a little over a second: the stats line takes the last second
   }
 }
-// Our own detector (21 Oct): Meta's recogniser fired on about one slide in four of Ainsley's, and the
+// Our own detector (21 Oct): Meta's recogniser fired on about one in four of the wearer's slides, and the
 // slides it did label matched the along-axis sign, so the geometry is enough. A slide is the thumb tip
 // moving along the index finger by SLIDE_M within SLIDE_MS while staying within SLIDE_OFF_M of the
 // finger's axis; toward the tip = push, toward the knuckle = brake. One event per slide (SLIDE_GAP_MS).
@@ -2047,7 +2047,7 @@ function traceTick(now) {
       .then((r) => { if (r.ok) tracer.posted += frames.length; else tracer.failed += frames.length; }).catch(() => { tracer.failed += frames.length; });
   }
 }
-// The detector itself is shared/thumb-slide.js (pure, unit-tested on traces like Ainsley's).
+// The detector itself is shared/thumb-slide.js (pure, unit-tested on traces from worn sessions).
 const slide = { left: new SlideDetector(), right: new SlideDetector() };
 function detectSlides(now) {
   for (const side of ['left', 'right']) {

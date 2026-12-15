@@ -21,8 +21,8 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-// Calibration from Ainsley's 21 Oct sessions: 167 left-hand gestures, median gap 522 ms, forward swipes a
-// minority of what the headset reported. We do not know her intent per gesture, so the model is: the
+// Calibration from the worn sessions of 21 Oct: 167 left-hand gestures, median gap 522 ms, forward swipes a
+// minority of what the headset reported. We do not know the wearer's intent per gesture, so the model is: the
 // intended swipe is reported correctly with probability pCorrect, otherwise as one of the other three.
 const NOISE = { clean: { pCorrect: 1 }, quest2: { pCorrect: 0.55 } };
 const POSTURES = { standing: { bodyTurn: true }, seated: { bodyTurn: false } };   // standing: turns the body in place at ~150°/s; seated: head only, ±60°, software must turn them

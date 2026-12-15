@@ -9,9 +9,9 @@
 // within HOME_M of rest. The way back therefore never counts (the problem the
 // earlier reader had), and the hand's own drift is removed because everything
 // is relative to the finger. The direction → intent map is the caller's: on
-// Ainsley's left hand (recorded 21 Oct 2026) toward the tip meant left and
+// a wearer's left hand (recorded 21 Oct 2026) toward the tip meant left and
 // toward the knuckle meant right.
-export const EXC_M = 0.022, HOME_M = 0.011, OFF_MAX = 0.10, STILL_V = 0.035, DWELL_MS = 350, RESET_MS = 1200;   // OFF_MAX generous: her thumb hovers up to 6 cm off the finger
+export const EXC_M = 0.022, HOME_M = 0.011, OFF_MAX = 0.10, STILL_V = 0.035, DWELL_MS = 350, RESET_MS = 1200;   // OFF_MAX generous: the wearer's thumb hovers up to 6 cm off the finger
 
 // Rest is where the thumb dwells. A back-and-forth stroke has two ends; the one the thumb pauses at
 // (DWELL_MS below STILL_V) is rest, and the excursion is the move away from it. Without this a rest
