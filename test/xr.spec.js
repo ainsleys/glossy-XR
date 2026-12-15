@@ -189,7 +189,7 @@ const L = { push: 'swipe-right', brake: 'swipe-left', turnLeft: 'swipe-right', t
 test('a thumb swiped along the index finger steps and turns the person, on the chosen hand only', async ({ page, request }) => {
   await openProject(page, request, 'xr-thumb');
   await prepareRecording(page, 'Walker');
-  await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; document.querySelector('#voiceStart').checked = false; document.querySelector('#locoMode').value = 'steps'; document.querySelector('#locoHand').value = 'both'; });   // hands, no voice clips during the walk, one step per swipe, left hand only
+  await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; document.querySelector('#voiceStart').checked = false; document.querySelector('#recordMode').value = 'mic'; document.querySelector('#locoMode').value = 'steps'; document.querySelector('#locoHand').value = 'both'; });   // hands, no clips during the walk (the wrist microphone, never raised), one step per swipe, left hand only
   await page.locator('#VRButton').click();
   await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
   await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
@@ -490,4 +490,54 @@ test('in the headset: a left hand lost on its way up to the mouth still starts t
   await page.waitForTimeout(1500);
   expect(await recording()).toBe(false);
   expect(await status(page)).not.toMatch(/talking/);
+});
+
+// Always recording (15 Dec 2026): with hands in a headset nobody does anything to record. The whole session goes to
+// the server, and what is said is cut into notes at the pauses.
+test('in the headset, always recording: speech becomes a note at the next pause with no gesture, silence makes none, and the whole session is stored', async ({ page, request }) => {
+  const project = await openProject(page, request, 'xr-session');
+  await prepareRecording(page, 'Speaker');
+  expect(await page.evaluate(() => document.querySelector('#recordMode').value)).toBe('session');   // the default
+  await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; });
+  await page.locator('#VRButton').click();
+  await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
+  await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
+  await page.evaluate(() => { const d = window.__xr; d.position.set(0, 1.6, 0.6); const p = -0.35; d.quaternion.set(Math.sin(p / 2), 0, 0, Math.cos(p / 2)); d.hands.left.position.set(-0.3, 1.0, 0.4); });
+  // the test browser's microphone is already speaking, and it never pauses; the test makes the pauses
+  const mic = (on) => page.evaluate((on) => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = on; }, on);
+  const session = () => page.evaluate(() => window.__glossy.session);
+
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  expect((await session()).speaking).toBe(true);
+  await page.waitForTimeout(1500);
+  await mic(false);                                            // the person stops
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^saved .* on pot/);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
+
+  // silence: the page goes on listening, shows nothing about it and makes no note
+  await page.waitForTimeout(6000);
+  expect(await markerCount(page)).toBe(1);
+  expect(await session()).toMatchObject({ listening: true, speaking: false });
+  expect(await status(page)).not.toMatch(/talking|recording/);
+  expect((await listAnnotations(request, project.id)).length).toBe(1);
+
+  // the person speaks again: a second note, without anything being done
+  await mic(true);
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/talking about pot/);
+  await page.waitForTimeout(1200);
+  await mic(false);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(2);
+  const notes = await listAnnotations(request, project.id);
+  expect(notes.every((n) => n.anchor.objectId === 'pot' && n.durationMs > 1000)).toBe(true);
+
+  // the whole session is on the server as one part, in order, with the page's clock at its start
+  await expect.poll(async () => (await (await request.get(`${API}/api/projects/${project.id}/session-audio`)).json())[0]?.pieces ?? 0, { timeout: 10_000 }).toBeGreaterThan(3);
+  const [part, ...more] = await (await request.get(`${API}/api/projects/${project.id}/session-audio`)).json();
+  expect(more.length).toBe(0);
+  expect(part).toMatchObject({ part: 0 });
+  expect(part.t0).toBeGreaterThan(0); expect(part.bytes).toBeGreaterThan(2000);
+  const audio = await request.get(`${API}/api/projects/${project.id}/session-audio/${part.file}`);
+  expect(audio.ok()).toBe(true);
+  expect((await audio.body()).length).toBeGreaterThanOrEqual(part.bytes);
+  expect((await session()).audio).toMatchObject({ on: true, failed: 0 });
 });

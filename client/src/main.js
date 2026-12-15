@@ -25,7 +25,7 @@ import { SlideDetector } from '../../shared/thumb-slide.js';
 import { JOINTS } from './hands.js';
 import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
-import { VoiceRecorder } from './recorder.js';
+import { VoiceRecorder, SessionAudio } from './recorder.js';
 import { connect, projects as projectsApi, assets as assetsApi, annotations as annotationsApi, chat as chatApi } from './api.js';
 import { loadModel, SUPPORTED_EXTENSIONS } from './loaders.js';
 import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
@@ -120,7 +120,7 @@ hud.autoplay.checked = ls.get('glossy.autoplay', '0') === '1';
 hud.voiceStart.checked = ls.get('glossy.voiceStart', '1') === '1';
 hud.voiceStart.addEventListener('change', () => ls.set('glossy.voiceStart', hud.voiceStart.checked ? '1' : '0'));
 hud.locoHand.value = ls.get('glossy.locoHand', 'both');
-hud.recordMode.value = ls.get('glossy.recordMode', 'mic');
+hud.recordMode.value = ls.get('glossy.recordMode', 'session');
 // Which reading of the thumb drives travel, until the operator chooses: on a Quest 3 or 3S the headset's own labels
 // (the thumb is tracked well there, and its labels tell a slide along the finger from one across it, so only a
 // slide toward the fingertip means go; with the page's own reading every stroke of the left thumb did, 14 Dec
@@ -128,7 +128,7 @@ hud.recordMode.value = ls.get('glossy.recordMode', 'mic');
 hud.thumbSource.value = ls.get('glossy.thumbSource', /Quest 3/.test(navigator.userAgent) ? 'meta' : 'ours');
 hud.thumbSource.addEventListener('change', () => { ls.set('glossy.thumbSource', hud.thumbSource.value); log('setting', { thumbSource: hud.thumbSource.value }); });
 hud.recordMode.addEventListener('change', () => { ls.set('glossy.recordMode', hud.recordMode.value); log('setting', { recordMode: hud.recordMode.value }); });
-const recordMode = () => hud.recordMode.value;   // mic | pinch | voice (hands in a headset; controllers and the desktop keep their own ways)
+const recordMode = () => hud.recordMode.value;   // session | mic | pinch | voice (hands in a headset; controllers and the desktop keep their own ways)
 hud.locoMode.value = ls.get('glossy.locoMode', 'scooter');
 if (hud.locoMode.value === 'vehicle') hud.locoMode.value = 'scooter';   // the 21 Oct morning's name
 hud.locoMode.addEventListener('change', () => { ls.set('glossy.locoMode', hud.locoMode.value); push = 0; log('setting', { locoMode: hud.locoMode.value }); });
@@ -297,15 +297,15 @@ function updateXrPanel() {
   const qs = questions(), q = currentQuestion();
   const question = q ? `${qIndex + 1}/${qs.length} · ${q.text}` : qs.length && qIndex >= qs.length ? T('hint.allAnswered') : '';
   const hands = handsPresent();
-  const act = T(hands ? (recordMode() === 'mic' ? 'hint.answerMic' : recordMode() === 'voice' && hud.voiceStart.checked ? 'hint.answerVoice' : 'hint.answerPinch') : 'hint.answerTrigger');
-  let hint = q ? (VISITOR && !hands ? T('hint.squeezeThen', { act }) : act) : hands ? T(recordMode() === 'mic' ? 'hint.leaveMic' : recordMode() === 'voice' && hud.voiceStart.checked ? 'hint.leaveVoice' : 'hint.leavePinch') : '';
+  const act = T(hands ? (recordMode() === 'session' ? 'hint.answerSession' : recordMode() === 'mic' ? 'hint.answerMic' : recordMode() === 'voice' && hud.voiceStart.checked ? 'hint.answerVoice' : 'hint.answerPinch') : 'hint.answerTrigger');
+  let hint = q ? (VISITOR && !hands ? T('hint.squeezeThen', { act }) : act) : hands ? T(recordMode() === 'session' ? 'hint.leaveSession' : recordMode() === 'mic' ? 'hint.leaveMic' : recordMode() === 'voice' && hud.voiceStart.checked ? 'hint.leaveVoice' : 'hint.leavePinch') : '';
   // A hint is for the first time. Once this visitor has left a note, or has travelled, that sentence goes, and the
   // panel is then empty unless something is happening. While a note is being recorded there is no hint at all.
-  if (!q && hands && recordMode() === 'mic' && learned.note) hint = '';
+  if (!q && hands && (recordMode() === 'mic' || recordMode() === 'session') && learned.note) hint = '';
   if (!q && hands && hud.locoHand.value !== 'off' && !learned.travel) hint += (hint ? ' · ' : '') + T('hint.travel');   // nothing else in the headset says how to go further than the play area
-  if (recorder.isRecording) hint = '';
-  if (micState !== 'ready' && !recorder.isRecording) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
-  else if (!hud.consent.checked && !recorder.isRecording) hint = T('hint.consentNeeded');   // an open microphone, but the box was unticked when the label changed
+  if (noteRunning()) hint = '';
+  if (micState !== 'ready' && !noteRunning()) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
+  else if (!hud.consent.checked && !noteRunning()) hint = T('hint.consentNeeded');   // an open microphone, but the box was unticked when the label changed
   xrPanel.draw(question, hud.status.textContent, hint, hud.rec.classList.contains('on'), level);
 }
 
@@ -340,7 +340,8 @@ function updateLevel() {
   }
   hud.level.classList.add('on');
   hud.levelBar.style.width = `${Math.round(level * 100)}%`;
-  const secs = Math.floor((performance.now() - recorder.startedAt) / 1000);
+  if (listening()) return;                                    // waiting for a voice: nothing to count yet
+  const secs = Math.floor((performance.now() - (recOpts.via === 'session' ? sess.spokeAt : recorder.startedAt)) / 1000);
   if (secs !== recSecs) { recSecs = secs; say('status.recTimer', { base: recStatusBase, secs }); }
 }
 
@@ -773,7 +774,7 @@ hud.nextQ.addEventListener('click', () => stepQuestion(1));
 // Never while the microphone is open: the headset speakers leak into its mic.
 function speak(text) {
   if (!text) return 'nothing';
-  if (recorder.isRecording || starting) return 'muted';
+  if (noteRunning() || (starting && recOpts.via !== 'session')) return 'muted';
   if (!('speechSynthesis' in window)) return 'unavailable';
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
@@ -1235,7 +1236,7 @@ function setNear(id) {
 // What the status row shows when nothing explicit is being said: the hovered
 // clip, else nothing while a clip plays, else the near clip, else blank.
 function refreshIdleStatus() {
-  if (recorder.isRecording || starting) return;
+  if (noteRunning() || (starting && recOpts.via !== 'session')) return;
   const how = !renderer.xr.isPresenting ? 'click' : handsPresent() ? 'pinch' : 'trigger';          // the same line reads on the headset panel
   const cur = markers.get(hoverId);
   if (cur) return say(cur.record.id === playingId ? 'status.hoverStop' : 'status.hoverPlay', { desc: describeRecord(cur.record), press: () => T('status.press.' + how) }, { idle: true });
@@ -1344,6 +1345,11 @@ let anchorSource = null;             // Object3D whose aim decides the anchor wh
 let starting = null;                 // source whose recording is still waiting on the microphone
 let releasedEarly = false;           // trigger/button let go before the microphone was ready
 let recOpts = {};                    // { parent } for a reply
+// The always-on recording (see sessionCapture): its state, and what counts as a recording to the rest of the page.
+const sess = { spokeAt: 0, above: 0, quiet: 0, silent: 0, voiced: 0, low: 0, last: 0 };
+const headNote = (via) => via === 'mic' || via === 'session';   // a note that lands on what the head rested on
+const listening = () => recorder.isRecording && recOpts.via === 'session' && !sess.spokeAt;
+const noteRunning = () => recorder.isRecording && !listening();
 let releaseAt = 0;                   // performance.now() at the release that ended the clip
 let saving = false;                  // between the end of a clip and its save: no new clip starts by voice, so "saved" is seen
 let lastPlacementMs = null;          // release -> provisional marker visible, measured on the last clip
@@ -1420,22 +1426,24 @@ async function beginRecording(source, opts = {}) {
   if (!hud.consent.checked) { log('record:blocked', { reason: 'no consent', via }); return say('status.noConsent'); }
   if ('speechSynthesis' in window) speechSynthesis.cancel();   // never record over our own voice
   starting = source; releasedEarly = false; recOpts = { ...opts, projectId: project.id, via };
-  say('status.micStarting');
+  const silent = via === 'session';   // the always-on recording waits for a voice: it says and shows nothing until one comes
+  if (!silent) say('status.micStarting');
   try { await recorder.start(); }
   catch (e) {
     try { recorder.release(); await recorder.start(); }   // a stream the browser ended under us (headset asleep, device gone): ask once more before giving up
     catch (e2) { starting = null; micState = 'blocked'; log('record:blocked', { reason: 'mic', via, error: e2.message }); return say('status.micBlockedShort', { error: e2.message }); }
   }
   starting = null;
-  log('record:start', { source: via, question: currentQuestion() ? qIndex : undefined, layer: hud.layer.value, presenting: renderer.xr.isPresenting, hands: handsPresent() });
+  if (!silent) log('record:start', { source: via, question: currentQuestion() ? qIndex : undefined, layer: hud.layer.value, presenting: renderer.xr.isPresenting, hands: handsPresent() });
   anchorSource = source;
   poseStart();
   if (renderer.xr.isPresenting) handTrace.start();          // hands, if the headset tracks them, travel with the clip
-  cursor.visible = !opts.parent;
-  hud.rec.classList.add('on'); crosshair.classList.add('rec');
+  cursor.visible = !opts.parent && !silent;
+  if (!silent) { hud.rec.classList.add('on'); crosshair.classList.add('rec'); }
   const q = currentQuestion();
   recPeak = 0;
-  if (opts.via === 'mic') dwellStart(opts.anchor);
+  if (headNote(via)) dwellStart(opts.anchor);
+  if (silent) return;
   recStatusBase = opts.parent ? T('status.recordingReply') : opts.via === 'mic' ? (opts.anchor?.objectId ? T('status.talkingAbout', { object: opts.anchor.objectId }) : T('status.talking')) : q ? T('status.recordingAnswer', { n: qIndex + 1 }) : VISITOR ? T('status.recording') : T('status.recordingLayer', { layer: hud.layer.value });
   recSecs = -1;
   say('status.recTimer', { base: recStatusBase, secs: 0 });
@@ -1483,19 +1491,20 @@ async function endRecording(reason = 'release') {
   const parentRec = opts.parent ? markers.get(opts.parent)?.record : null;
   const { point: anchor, objectId } = parentRec
     ? { point: new THREE.Vector3(parentRec.anchor.x, parentRec.anchor.y, parentRec.anchor.z), objectId: parentRec.anchor.objectId }
-    : (opts.via === 'mic' && dwellAnchor()) || opts.anchor || aimPoint(anchorSource);   // the wrist microphone: the thing the head rested on while the person spoke
+    : (headNote(opts.via) && dwellAnchor()) || opts.anchor || aimPoint(anchorSource);   // the wrist microphone: the thing the head rested on while the person spoke
   const provisional = placeProvisional(anchor);
   anchorSource = null; saving = true;                        // from here the clip is ending on purpose: the loop's "track ended" check and voice start both stand down until it is saved
   const samples = poseStop();
   const hands = handTrace.stop();
+  const peak = recPeak;                                      // the always-on recording starts again at once, and that resets recPeak
   const clip = await recorder.stop();
   resetRecordingUi();
-  log('record:end', { reason, source: opts.via, durationMs: heldMs, hands: handsSummary(hands), about: opts.via === 'mic' && !parentRec ? { object: objectId, first: opts.anchor?.objectId, rested: dwellAnchor()?.scores } : undefined });
+  log('record:end', { reason, source: opts.via, durationMs: heldMs, hands: handsSummary(hands), about: headNote(opts.via) && !parentRec ? { object: objectId, first: opts.anchor?.objectId, rested: dwellAnchor()?.scores } : undefined });
   if (!clip) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'too short', source: opts.via, durationMs: heldMs }); return setStatus(''); }   // quietly: a slipped pinch is not worth a message (the wearer, 21 Oct)
   // Raising the wrist and lowering it again without a word left an empty note on the object (14 Dec 2026). The wrist
   // microphone starts by where the hand is, not by a held button, so silence there means nothing was meant. Only a
   // clip with no sound at all goes: quiet speech is kept and reported, as on every other way of recording.
-  if (opts.via === 'mic' && !parentRec && levelNode && recPeak < SILENT_PEAK) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'silent', source: opts.via, durationMs: heldMs }); return say('status.nothingHeard', {}, { hold: 2500 }); }
+  if (opts.via === 'mic' && !parentRec && levelNode && peak < SILENT_PEAK) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'silent', source: opts.via, durationMs: heldMs }); return say('status.nothingHeard', {}, { hold: 2500 }); }
   say('status.saving');
   const q = currentQuestion();
   try {
@@ -1506,12 +1515,12 @@ async function endRecording(reason = 'release') {
       prompt: q?.text, mode: q ? 'interview' : 'walk',
     });
     clearProvisional(provisional);
-    const quiet = levelNode && recPeak < QUIET_PEAK;              // the level meter never moved: likely the wrong input or a muted microphone
+    const quiet = levelNode && peak < QUIET_PEAK;                 // the level meter never moved: likely the wrong input or a muted microphone
     const saved = parentRec ? T('status.savedReply', { author: parentRec.author })
       : T(objectId ? (hands ? 'status.savedOnWith' : 'status.savedOn') : hands ? 'status.savedWith' : 'status.saved', { dur: fmtDur(clip.durationMs), object: objectId });
-    setStatus(quiet ? T('status.savedQuiet', { saved }) : saved, { hold: quiet ? 5000 : opts.via === 'mic' ? 4000 : 2000 });   // the wrist microphone's line is read after the hand comes down
+    setStatus(quiet ? T('status.savedQuiet', { saved }) : saved, { hold: quiet ? 5000 : headNote(opts.via) ? 4000 : 2000 });   // the wrist microphone's line is read after the hand comes down
     log('record:saved', { id: rec.id, source: opts.via, durationMs: clip.durationMs, placementMs: lastPlacementMs, quiet: !!quiet, objectId, hands: handsSummary(rec.hands), reply: !!parentRec, question: q ? qIndex : undefined });
-    if (opts.via === 'mic') learned.note = true;
+    if (headNote(opts.via)) learned.note = true;
     addMarker(rec);                  // local echo; server broadcast is deduped by id (the parent's reply count arrives as annotation:updated)
     bloom(rec.id);
     if (q) stepQuestion(1);
@@ -1666,6 +1675,7 @@ function onChat(m) {
   if (m.role === 'operator') { log('chat:received', { id: m.id }); say('status.chatReceived', {}, { hold: 2500 }); }
 }
 async function beginMessage() {
+  if (listening()) await dropListening();                     // the always-on recording gives the microphone up for a message
   if (messaging || recorder.isRecording || starting) return;
   messaging = { startedAt: performance.now() }; msgQuiet = 0;
   try { await recorder.start(); } catch (e) { messaging = null; say('status.micBlockedShort', { error: e.message }, { hold: 3000 }); return; }
@@ -2092,7 +2102,7 @@ hud.ghostStyle.addEventListener('change', () => { ghost.setStyle(hud.ghostStyle.
 hud.ghostTrail.addEventListener('change', () => { ghost.trail = hud.ghostTrail.checked; ls.set('glossy.ghostTrail', ghost.trail ? '1' : '0'); log('setting', { trail: ghost.trail }); });
 const viewpoint = new Viewpoint(scene);                     // the author's head and gaze, replayed with the clip
 let playStartedAt = 0;
-// voice start: speech above VOICE_START for VOICE_START_MS begins a clip; a pause below VOICE_STOP for VOICE_STOP_MS ends it
+// Voice start: speech above VOICE_START for VOICE_START_MS begins a clip; a pause below VOICE_STOP for VOICE_STOP_MS ends it
 const VOICE_START = 0.1, VOICE_START_MS = 250, VOICE_STOP = 0.06, VOICE_STOP_MS = 1200, VOICE_MIN_MS = 600;
 let voiceAbove = 0, voiceQuiet = 0, voiceArmed = true;   // armed: a quiet moment has passed since the last clip, so speech may start a new one
 function voiceStart(now) {
@@ -2113,6 +2123,76 @@ function voiceStart(now) {
   if (!voiceArmed) { voiceAbove = 0; return; }
   if (lvl > VOICE_START) { if (!voiceAbove) voiceAbove = now; else if (now - voiceAbove > VOICE_START_MS) { voiceAbove = 0; voiceQuiet = 0; voiceArmed = false; beginRecording(camera, { voice: true }); } }
   else voiceAbove = 0;
+}
+
+// Always recording (the default with hands in a headset, 15 Dec 2026). From the moment the headset session starts,
+// two things run on the microphone. The whole session is recorded and sent to the server in pieces (SessionAudio),
+// so nothing that was said is lost. And the page cuts live notes out of what it hears: a clip recorder is always
+// running, a voice makes its clip a note, and a pause of SESSION_PAUSE_MS ends the note and saves it on the thing
+// the head rested on while the person spoke. Nobody has to do anything to record. This replaced the wrist
+// microphone as the default because a raise that the headset missed lost the words for good; here a wrong guess
+// leaves a note on the wrong thing, which can be put right afterwards.
+//
+// While no voice has come, the running clip is only a head start for the next note (so its first word is whole): it
+// is thrown away and begun again every SESSION_ROLL_MS, and the page shows and logs nothing about it. listening()
+// is that state. To the rest of the page a listening recorder is not a recording: hints show, notes can be played,
+// a question can be read aloud. It stands down while a note plays or the page speaks, so those are not taken for
+// the visitor.
+const SESSION_ROLL_MS = 2500, SESSION_PAUSE_MS = 2000, SESSION_MAX_MS = 90_000, SESSION_SILENT = 0.02, SESSION_SILENT_MS = 600, SESSION_VOICED_MS = 180, SESSION_DIP_MS = 350;
+const sessionAudio = new SessionAudio(async (meta, blob) => {
+  const url = `/api/projects/${project?.id}/session-audio/${log.session}?part=${meta.part}&seq=${meta.seq}&t0=${meta.t0}&wall=${meta.wall}&mime=${encodeURIComponent(meta.mime)}`;
+  for (let attempt = 0; ; attempt++) {
+    try { const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: blob }); if (r.ok) return; if (r.status < 500) throw new Error(`refused: ${r.status}`); }
+    catch (e) { if (attempt >= 3 || /refused/.test(e.message)) throw e; }
+    await new Promise((res) => setTimeout(res, 500 * (attempt + 1)));
+  }
+});
+sessionAudio.onpart = (meta) => log('session-audio:start', { part: meta.part, t0: meta.t0, mime: meta.mime });
+/** Stop the listening clip without keeping it. */
+async function dropListening() {
+  if (!listening()) return;
+  recOpts = {}; anchorSource = null;
+  poseStop(); handTrace.stop();
+  await recorder.stop();
+  resetRecordingUi();
+}
+function sessionCapture(now) {
+  const on = renderer.xr.isPresenting && handsPresent() && recordMode() === 'session' && project && hud.author.value.trim() && hud.consent.checked && micState !== 'blocked';
+  if (!on) { if (listening()) dropListening(); if (!renderer.xr.isPresenting || recordMode() !== 'session') sessionAudio.stop(); return; }
+  const others = !!playingId || ('speechSynthesis' in window && speechSynthesis.speaking) || !!messaging;   // sound that is not the visitor telling something
+  if (!recorder.isRecording) {
+    if (starting || recorder.stopping || others) return;
+    sess.spokeAt = sess.above = sess.quiet = sess.silent = sess.voiced = sess.low = sess.last = 0;
+    beginRecording(camera, { via: 'session', anchor: aimPoint(camera) });
+    return;
+  }
+  if (recOpts.via !== 'session') return;
+  sessionAudio.ensure(recorder.stream, recorder.mimeType);
+  const lvl = levelNode ? measureLevel() : 0;
+  if (!sess.spokeAt) {
+    if (others) { dropListening(); return; }
+    // A voice is SESSION_VOICED_MS of sound above VOICE_START, not all of it in one piece: words with stops in them
+    // ("first part here") dip between syllables, and a rule that wanted a quarter second unbroken missed whole
+    // sentences (15 Dec 2026: 3 in about 40). Only SESSION_DIP_MS under VOICE_STOP sets the count back.
+    const dt = Math.min(100, now - (sess.last || now)); sess.last = now;
+    if (lvl > VOICE_START) { if (!sess.above) sess.above = now; sess.voiced += dt; sess.low = 0; }
+    else if (lvl < VOICE_STOP) { if (!sess.low) sess.low = now; else if (now - sess.low > SESSION_DIP_MS) sess.above = sess.voiced = 0; }
+    if (sess.voiced > SESSION_VOICED_MS) {
+      sess.spokeAt = sess.above; sess.quiet = 0;              // a voice: from here this clip is a note
+      log('record:start', { source: 'session', layer: hud.layer.value, presenting: true, hands: handsPresent(), leadMs: Math.round(sess.spokeAt - recorder.startedAt) });
+      cursor.visible = true; hud.rec.classList.add('on');
+      recStatusBase = dwell.lead ? T('status.talkingAbout', { object: dwell.lead }) : T('status.talking'); recSecs = -1;
+    } else if (!sess.above) {
+      // Begin again only out of real silence. A soft first syllable is under VOICE_START, and a clip begun again in
+      // the middle of it lost the first words of the note (15 Dec 2026: "This water pipe came out" kept as "pipe came out").
+      if (lvl < SESSION_SILENT) { if (!sess.silent) sess.silent = now; } else sess.silent = 0;
+      if (sess.silent && now - sess.silent > SESSION_SILENT_MS && now - recorder.startedAt > SESSION_ROLL_MS) dropListening();
+    }
+    return;
+  }
+  if (lvl < VOICE_STOP) { if (!sess.quiet) sess.quiet = now; else if (now - sess.quiet > SESSION_PAUSE_MS) { releaseAt = now; endRecording('pause'); return; } }
+  else sess.quiet = 0;
+  if (now - recorder.startedAt > SESSION_MAX_MS) { releaseAt = now; endRecording('cap'); }
 }
 
 // ---- desktop fallback ------------------------------------------------------
@@ -2240,6 +2320,7 @@ if (import.meta.env.DEV) window.__glossy = {
   get status() { return hud.status.textContent; }, get lang() { return LANG; },
   get consent() { return { checked: hud.consent.checked, stored: ls.get('glossy.consent', '0') }; },
   get captured() { return captured(); },
+  get session() { return { listening: listening(), speaking: !!sess.spokeAt, audio: { on: sessionAudio.on, part: sessionAudio.part, sent: sessionAudio.sent, failed: sessionAudio.failed } }; },
   get lastPlacementMs() { return lastPlacementMs; },
   visibleIds: () => [...markers.values()].filter((m) => m.mesh.visible).map((m) => m.record.id),
   fullIds: () => [...markers.values()].filter((m) => m.mesh.visible && m.mesh.userData.full !== false).map((m) => m.record.id),
@@ -2298,7 +2379,7 @@ renderer.setAnimationLoop(() => {
   handTrace.tick();                                          // hand joints into the clip at HAND_HZ, from the frames they were posed in
   if (recorder.isRecording && anchorSource) {
     const aim = aimPoint(anchorSource); cursor.position.copy(aim.point);
-    if (recOpts.via === 'mic' && !recOpts.parent && dwellSample(aim, levelNode ? measureLevel() : 1, performance.now())) {   // the panel names the thing the note is now about
+    if (headNote(recOpts.via) && !recOpts.parent && dwellSample(aim, levelNode ? measureLevel() : 1, performance.now()) && !listening()) {   // the panel names the thing the note is now about
       recStatusBase = T('status.talkingAbout', { object: dwell.lead }); recSecs = -1;
     }
   }
@@ -2324,6 +2405,7 @@ renderer.setAnimationLoop(() => {
   }
   setNear(bestId);
   voiceStart(performance.now());
+  sessionCapture(performance.now());
   updateMessage(performance.now());
   if (renderer.xr.isPresenting) { let h = false; for (const c of xrControllers) if (aimChat(c)) { h = true; break; } chatPanel.hot = h; }
   if (ghost.visible) ghost.update(performance.now() - playStartedAt);

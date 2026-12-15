@@ -307,6 +307,7 @@ function sanitizeScript(sc) {
 app.delete('/api/projects/:id', projectOr404, async (req, res) => {
   for (const a of db.annotations.list(req.params.id)) await fsp.unlink(path.join(AUDIO_DIR, path.basename(a.audioUrl))).catch(() => {});
   await fsp.rm(path.join(MODEL_DIR, req.params.id), { recursive: true, force: true });
+  await fsp.rm(path.join(DATA_DIR, 'session-audio', req.params.id), { recursive: true, force: true });   // the session recordings are the visitor's voice, like the clips
   db.projects.remove(req.params.id);
   io.emit('project:deleted', { id: req.params.id });
   res.status(204).end();
@@ -478,6 +479,41 @@ app.get('/api/projects/:id/traces/:session', projectOr404, (req, res) => {
   const file = path.join(TRACE_DIR, req.params.id, `${String(req.params.session).replace(/[^a-z0-9-]/gi, '').slice(0, 40)}.ndjson`);
   if (!fs.existsSync(file)) return res.status(404).json({ error: 'no trace for that session' });
   res.type('application/x-ndjson').sendFile(file);
+});
+
+// Session audio: the whole of a headset session's microphone, sent by the page in pieces while it runs and appended
+// to one file per part under <data>/session-audio/<project>/. A part is one microphone stream; `t0` is the page's clock
+// (the `t` of the trace frames and the session log) when the part began, and `wall` the time of day, so speech can be
+// laid beside the trace afterwards. Pieces arrive in order; one that arrives twice is acknowledged and not stored again.
+const SESSION_DIR = path.join(DATA_DIR, 'session-audio');
+const sessionName = (s) => String(s).replace(/[^a-z0-9-]/gi, '').slice(0, 40);
+app.post('/api/projects/:id/session-audio/:session', projectOr404, express.raw({ type: () => true, limit: '8mb' }), (req, res) => {
+  const session = sessionName(req.params.session), part = Number(req.query.part) | 0, seq = Number(req.query.seq) | 0;
+  if (!session || !Buffer.isBuffer(req.body) || !req.body.length || part < 0 || seq < 0) return res.status(400).json({ error: 'a session, a part, a seq and a body are required' });
+  const dir = path.join(SESSION_DIR, req.params.id); fs.mkdirSync(dir, { recursive: true });
+  const mime = String(req.query.mime || 'audio/webm').slice(0, 60);
+  const base = `${session}-${part}`, metaFile = path.join(dir, `${base}.json`);
+  let meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : null;
+  if (!meta) {
+    if (seq !== 0) return res.status(409).json({ error: 'the first piece of this part has not arrived', expected: 0 });
+    meta = { session, part, mime, file: `${base}.${/ogg/.test(mime) ? 'ogg' : /mp4/.test(mime) ? 'm4a' : 'webm'}`, t0: Number(req.query.t0) || 0, wall: Number(req.query.wall) || Date.now(), pieces: 0, bytes: 0 };
+  }
+  if (seq < meta.pieces) return res.status(200).json({ stored: 0, pieces: meta.pieces });   // sent again after a lost reply
+  if (seq > meta.pieces) return res.status(409).json({ error: 'a piece is missing', expected: meta.pieces });
+  fs.appendFileSync(path.join(dir, meta.file), req.body);
+  meta.pieces++; meta.bytes += req.body.length; meta.lastWall = Date.now();
+  fs.writeFileSync(metaFile, JSON.stringify(meta));
+  res.status(202).json({ stored: req.body.length, pieces: meta.pieces });
+});
+app.get('/api/projects/:id/session-audio', projectOr404, (req, res) => {
+  const dir = path.join(SESSION_DIR, req.params.id);
+  if (!fs.existsSync(dir)) return res.json([]);
+  res.json(fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'))).sort((a, b) => a.wall - b.wall));
+});
+app.get('/api/projects/:id/session-audio/:file', projectOr404, (req, res) => {
+  const file = path.join(SESSION_DIR, req.params.id, path.basename(req.params.file));
+  if (!/\.(webm|ogg|m4a)$/.test(file) || !fs.existsSync(file)) return res.status(404).json({ error: 'no such session audio' });
+  res.sendFile(path.resolve(file), { dotfiles: 'allow' });   // the data directory may sit under a dot directory
 });
 
 // Operator chat: a conversation between the person in a headset and someone at

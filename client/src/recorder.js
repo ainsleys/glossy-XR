@@ -17,6 +17,7 @@ export class VoiceRecorder {
     this.rec = null;
     this.chunks = [];
     this.startedAt = 0;
+    this.stopping = false;   // between stop() and the clip being built: a start in that time would empty the clip's chunks
     this.mimeType = PREFERRED.find((t) => window.MediaRecorder?.isTypeSupported(t)) || '';
   }
 
@@ -72,8 +73,9 @@ export class VoiceRecorder {
       const rec = this.rec;
       if (!rec || rec.state !== 'recording') return resolve(null);
       const durationMs = Math.round(performance.now() - this.startedAt);
+      this.stopping = true;
       const done = () => {
-        clearTimeout(guard);
+        clearTimeout(guard); this.stopping = false;
         const blob = new Blob(this.chunks, { type: rec.mimeType || this.mimeType || 'audio/webm' });
         this.chunks = [];
         resolve(durationMs < 300 || !blob.size ? null : { blob, durationMs });
@@ -82,5 +84,35 @@ export class VoiceRecorder {
       rec.onstop = done;
       try { rec.stop(); } catch { done(); }
     });
+  }
+}
+
+// The whole of a headset session, as one recording per microphone stream, sent to the server in pieces while it
+// runs. It is a second MediaRecorder on the stream the clips use, so clips start and stop without a gap in it.
+// A new stream (the browser took the microphone back and gave another) starts a new part. `post(meta, blob)`
+// sends one piece and resolves when the server has it.
+export class SessionAudio {
+  constructor(post) { this.post = post; this.rec = null; this.stream = null; this.part = 0; this.queue = Promise.resolve(); this.sent = 0; this.failed = 0; }
+  get on() { return !!this.rec && this.rec.state === 'recording'; }
+  ensure(stream, mimeType) {
+    if (this.on && this.stream === stream) return;
+    this.stop();
+    if (!stream || !window.MediaRecorder) return;
+    let rec;
+    try { rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined); } catch { return; }
+    const meta = { part: this.part++, t0: Math.round(performance.now()), wall: Date.now(), mime: rec.mimeType || mimeType || 'audio/webm' };
+    let seq = 0;
+    rec.ondataavailable = (e) => {
+      if (!e.data.size) return;
+      const n = seq++;
+      this.queue = this.queue.then(() => this.post({ ...meta, seq: n }, e.data)).then(() => { this.sent++; }, () => { this.failed++; });
+    };
+    try { rec.start(2000); } catch { return; }
+    this.rec = rec; this.stream = stream;
+    this.onpart?.(meta);
+  }
+  stop() {
+    const rec = this.rec; this.rec = null; this.stream = null;
+    if (rec && rec.state !== 'inactive') { try { rec.stop(); } catch { /* the track is gone */ } }
   }
 }

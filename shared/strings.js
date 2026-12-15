@@ -97,6 +97,8 @@ export const STRINGS = {
     'hint.answerTrigger': 'hold the trigger to answer',
     'hint.squeezeThen': 'squeeze: hear the question · {act}',
     'hint.leaveMic': 'look at something, raise the microphone on your left wrist, speak, lower it to save',
+    'hint.leaveSession': 'look at something and talk about it; what you say is kept as a note on it',
+    'hint.answerSession': 'speak to answer',
     'hint.travel': 'to move, slide a thumb forward along your index finger; you go where you look',
     'hint.leaveVoice': 'speak to record where you are looking · or pinch and hold to record',
     'hint.leavePinch': 'pinch and hold to record where you are looking',
@@ -253,6 +255,8 @@ export const STRINGS = {
     'hint.answerTrigger': 'yanıtlamak için tetiği basılı tutun',
     'hint.squeezeThen': 'soruyu dinlemek için kavrama tuşuna basın · {act}',
     'hint.leaveMic': 'bir şeye bakın, sol bileğinizdeki mikrofonu kaldırın, konuşun, kaydetmek için indirin',
+    'hint.leaveSession': 'bir şeye bakın ve onun hakkında konuşun; söyledikleriniz o şeyin üzerine not olarak kaydedilir',
+    'hint.answerSession': 'yanıtlamak için konuşun',
     'hint.travel': 'ilerlemek için başparmağınızı işaret parmağınız boyunca ileri kaydırın; baktığınız yöne gidersiniz',
     'hint.leaveVoice': 'baktığınız yere kayıt bırakmak için konuşun · ya da çimdikleyip tutun',
     'hint.leavePinch': 'baktığınız yere kayıt bırakmak için çimdikleyip tutun',
@@ -416,6 +420,8 @@ export const TR_REVIEWED = {
   'hint.answerTrigger': 'd2d10eab',
   'hint.squeezeThen': '2988448d',
   'hint.leaveMic': '84ff83d7',
+  'hint.leaveSession': '4e9da814',
+  'hint.answerSession': '0ceabfb4',
   'hint.travel': 'e03a71c5',
   'hint.leaveVoice': '014c69c2',
   'hint.leavePinch': '58a80149',
@@ -494,7 +500,7 @@ export const TR_REVIEWED = {
 };
 // Keys in TR_REVIEWED whose current string no person has read yet: a model read them (Claude, asked for by
 // Ainsley Sutherland, 2026-12-14). Take a key out of this list when a person who reads Turkish has read it.
-export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith'];
+export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession'];
 
 
 /** Eight hex digits of FNV-1a over the string's UTF-16 code units: enough to notice an edit, no dependency. */
