@@ -146,11 +146,13 @@ function stepRig(sign) {
     if (hit) dist = Math.max(0, hit.distance - BODY_RADIUS);
     for (let d = 0.1; d <= dist + 1e-6; d += 0.15) if (lowObstacleAhead(_head.x + dir.x * (d + BODY_RADIUS * 0.7), _head.z + dir.z * (d + BODY_RADIUS * 0.7), rig.position.y)) { dist = Math.max(0, d - 0.15); break; }
   }
+  if (dist < 0.05 && sign > 0) learned.blocked = true;   // forward only: the hint for going back follows
   if (dist < 0.05) { say('status.inTheWay', {}, { hold: 1000 }); log('move', { kind: 'step', by: 0, blocked: true }); return; }
   const to = rig.position.clone().addScaledVector(dir, dist);
   const floor = floorBelow(_probe.set(_head.x + dir.x * dist, rig.position.y + EYE_HEIGHT, _head.z + dir.z * dist));
   if (floor !== null) to.y = floor;
   learned.travel = true;
+  if (sign < 0) learned.back = true;
   startGlide(to, rig.rotation.y);
   log('move', { kind: 'step', by: +(sign * dist).toFixed(2), gaze: [+_fwd.x.toFixed(2), +_fwd.z.toFixed(2)], yaw: +((rig.rotation.y * 180) / Math.PI).toFixed(0) });
 }
@@ -162,6 +164,7 @@ function turnRig(deg) {
   const dx = rig.position.x - _head.x, dz = rig.position.z - _head.z;
   const to = new THREE.Vector3(_head.x + dx * c + dz * s, rig.position.y, _head.z - dx * s + dz * c);
   startGlide(to, rig.rotation.y + a);
+  learned.turn = true;
   log('move', { kind: 'turn', by: deg });
 }
 // Vehicle mode (the wearer, 21 Oct: "like riding a horse or a motorcycle, you look where you want to
@@ -201,6 +204,7 @@ function kick(dir) {
   else if (Math.abs(push) > 0.05) { push = 0; stoppedAt = now; }   // moving: brake
   else if (stoppedAt && now - stoppedAt < BACKUP_REST_MS) { log('input:ignored', { intent: 'brake', reason: 'just stopped', afterMs: Math.round(now - stoppedAt) }); return; }   // the recogniser fires brakes in bursts (21 Oct: five in 1.5 s); a burst stops you, it does not bounce you back
   else { headWorld(); _pushDir.copy(_fwd); push = -0.8; stoppedAt = 0; }  // at rest: back up a little, the way you are facing (the wearer, 21 Oct: "I should be able to back up")
+  if (push < 0) learned.back = true;
   log('move', { kind: 'push', by: +push.toFixed(2), dir: [+_pushDir.x.toFixed(2), +_pushDir.z.toFixed(2)] });
 }
 const _vel = new THREE.Vector3();
@@ -216,7 +220,7 @@ function updateCruise(dt) {
     walkRay.set(_probe.set(_head.x, rig.position.y + 1.0, _head.z), _vel.clone().normalize()); walkRay.far = Math.abs(v * dt) + BODY_RADIUS;
     const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
     const lead = BODY_RADIUS * 0.7 / Math.max(1e-6, Math.abs(v * dt));
-    if (hit || lowObstacleAhead(_head.x + _vel.x * (1 + lead), _head.z + _vel.z * (1 + lead), rig.position.y)) { push = 0; say('status.inTheWay', {}, { hold: 1000 }); return; }
+    if (hit || lowObstacleAhead(_head.x + _vel.x * (1 + lead), _head.z + _vel.z * (1 + lead), rig.position.y)) { if (v > 0) learned.blocked = true; push = 0; say('status.inTheWay', {}, { hold: 1000 }); return; }
   }
   rig.position.add(_vel);
   const floor = floorBelow(_probe.set(_head.x + _vel.x, rig.position.y + EYE_HEIGHT, _head.z + _vel.z));

@@ -81,7 +81,7 @@ test.describe('headset', () => {
     await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
     // a visitor with controllers and a question: "squeeze: hear the question · hold the trigger to answer"
     const hint = t('hint.squeezeThen', { act: TR['hint.answerTrigger'] }, 'tr');
-    await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.text), { timeout: 15_000 }).toContain(hint);
-    expect(await page.evaluate(() => window.__glossy.xrPanel.text)).toContain('1/1 · Yazın aile nerede yemek yerdi?');
+    await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.drawn.hint), { timeout: 15_000 }).toBe(hint);   // the rows drawn, not only the text asked for
+    expect(await page.evaluate(() => window.__glossy.xrPanel.drawn.question)).toBe('1/1 · Yazın aile nerede yemek yerdi?');
   });
 });
