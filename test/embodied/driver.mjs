@@ -262,6 +262,17 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS }) => {
 }, { W, H, FOVY, DROPOUTS });
 
 const project = await (await fetch(`http://localhost:${API_PORT}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'embodied' }) })).json();
+// --model <file>: the room the visitor stands in, in place of the page's built-in one. An .obj takes its .mtl from
+// the same folder when there is one.
+const MODEL = arg('model', null);
+if (MODEL) {
+  const form = new FormData(), file = path.resolve(MODEL);
+  form.append('model', new Blob([fs.readFileSync(file)]), path.basename(file));
+  const mtl = file.replace(/\.obj$/i, '.mtl');
+  if (/\.obj$/i.test(file) && fs.existsSync(mtl)) form.append('files', new Blob([fs.readFileSync(mtl)]), path.basename(mtl));
+  const res = await fetch(`http://localhost:${API_PORT}/api/projects/${project.id}/assets`, { method: 'POST', body: form });
+  if (!res.ok) { console.error(`the model was refused: ${res.status} ${await res.text()}`); await shutdown(); process.exit(1); }
+}
 await page.goto(`http://localhost:${VITE_PORT}/?project=${project.id}`);
 await page.waitForFunction((id) => window.__glossy?.project?.id === id, project.id);
 // A name and consent, which a visitor gives on the page before putting the headset on.

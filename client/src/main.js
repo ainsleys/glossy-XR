@@ -1538,23 +1538,31 @@ function aimRay(source) {
   raycaster.ray.origin.setFromMatrixPosition(source.matrixWorld);
   raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tmpMat);
 }
-const PICK_CONE = THREE.MathUtils.degToRad(4), PICK_FAR = 8;
+const PICK_CONE = THREE.MathUtils.degToRad(4), PICK_KEEP = THREE.MathUtils.degToRad(7), PICK_SWITCH = THREE.MathUtils.degToRad(1.5), PICK_FAR = 8;
+const aimKept = new Map();   // per ray source: the mark it last chose
 const _toM = new THREE.Vector3();
 function aimMarker(source) {
   aimRay(source);
   const hit = raycaster.intersectObjects(markerGroup.children, false).find((h) => h.object.visible);   // hidden by the time filter: not a target
-  if (hit) return hit.object.userData.id;
+  const keep = (id) => { if (id) aimKept.set(source, id); else aimKept.delete(source); return id; };
+  if (hit) return keep(hit.object.userData.id);
   // No exact hit: a mark is a pea at arm's length and a hand ray jitters more than that. Take the
   // nearest visible mark within a 4° cone of the ray (an angle, so the tolerance grows with distance).
-  let best = null, bestAng = PICK_CONE;
+  // A mark that is already chosen stays chosen until the ray is well away from it (15 Dec 2026: at 2.5 m a hand's
+  // wobble crossed the edge of the 4° cone, so the label came and went and a pinch often found nothing). It holds
+  // out to PICK_KEEP, and another mark takes over only when it is clearly nearer the ray, by PICK_SWITCH.
+  const kept = aimKept.get(source);
+  let best = null, bestAng = PICK_CONE, keptAng = Infinity, keptMark = null;
   for (const m of markerGroup.children) {
     if (!m.visible) continue;
     _toM.copy(m.position).sub(raycaster.ray.origin);
     const d = _toM.length(); if (d > PICK_FAR || d < 0.2) continue;
     const ang = Math.acos(THREE.MathUtils.clamp(_toM.divideScalar(d).dot(raycaster.ray.direction), -1, 1));
+    if (m.userData.id === kept) { keptAng = ang; keptMark = m; }
     if (ang < bestAng) { bestAng = ang; best = m; }
   }
-  return best?.userData.id || null;
+  if (keptMark && keptAng < PICK_KEEP && (!best || best === keptMark || bestAng > keptAng - PICK_SWITCH)) best = keptMark;
+  return keep(best?.userData.id || null);
 }
 function aimPoint(source) {
   aimRay(source);
@@ -1698,7 +1706,7 @@ function aimChat(source) {
 // microphone sits on the inside of the left wrist. Raise it to your mouth and a clip starts, anchored
 // to what your head rests on while you speak (see dwellSample), and the panel says what that is; lower it and the clip is saved.
 // Deliberate, visible, and it ends the pinch's double life.
-const MIC_ON_M = 0.19, MIC_OFF_M = 0.28, MIC_NEAR_M = 0.38, MIC_DWELL_MS = 150, MIC_RELEASE_MS = 400, MIC_FACE_DROP_M = 0.15, MIC_LOST_PAUSE_MS = 4000, MIC_LOST_WAIT_MS = 8000, MIC_LOST_MAX_MS = 30_000;   // measured from the palm (index metacarpal): in Ainsley's recording the wrist never came within 23 cm of the mouth while the hand did; NEAR shows a 'closer…' hint
+const MIC_ON_M = 0.19, MIC_OFF_M = 0.28, MIC_NEAR_M = 0.38, MIC_DWELL_MS = 150, MIC_RELEASE_MS = 400, MIC_FACE_DROP_M = 0.15, MIC_LOST_START_M = 0.30, MIC_LOST_START_MS = 200, MIC_LOST_PAUSE_MS = 4000, MIC_LOST_WAIT_MS = 8000, MIC_LOST_MAX_MS = 30_000;   // measured from the palm (index metacarpal): in Ainsley's recording the wrist never came within 23 cm of the mouth while the hand did; NEAR shows a 'closer…' hint
 const wristMic = (() => {
   const g = new THREE.Group(); g.name = 'wrist-mic'; g.visible = false;
   const body = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 0.07, 12), new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.5, metalness: 0.3 }));
@@ -1708,7 +1716,7 @@ const wristMic = (() => {
   live.position.y = 0.045; live.visible = false;
   g.add(body, head, live);
   scene.add(g);
-  return { group: g, live, near: 0, far: 0, armed: false, ref: null, rising: 0 };   // armed: the microphone has been away from the mouth since the hand appeared, so a hand that shows up near the face does not record by itself
+  return { group: g, live, near: 0, far: 0, armed: false, ref: null, rising: 0, seen: 0, lastD: Infinity };   // armed: the microphone has been away from the mouth since the hand appeared, so a hand that shows up near the face does not record by itself
 })();
 const _mouth = new THREE.Vector3(), _micPos = new THREE.Vector3(), _palmPos = new THREE.Vector3(), _wq = new THREE.Quaternion();
 function updateWristMic(now) {
@@ -1735,7 +1743,20 @@ function updateWristMic(now) {
       if (quietLong || lowered || now - wristMic.lost > MIC_LOST_MAX_MS) { wristMic.lost = wristMic.quiet = wristMic.far = 0; releaseAt = now; endRecording(lowered ? 'release' : quietLong ? 'pause' : 'cap'); }
       return;
     }
-    wristMic.near = wristMic.far = wristMic.lost = wristMic.quiet = wristMic.rising = 0; wristMic.ref = null; wristMic.armed = false;
+    // A hand last seen coming up, close to the mouth, and then lost has arrived there: the headset loses the hand at
+    // the mouth, and when it did so before the microphone had been held near for MIC_DWELL_MS, nothing started and
+    // nothing showed (15 Dec 2026, emulated Quest 3 with the dropout rates of the worn sessions: 4 raises in 19).
+    // The recording starts once the hand has been gone for MIC_LOST_START_MS, so one missed frame does not start one.
+    // If nobody speaks it ends by the rules above and is thrown away as silent.
+    if (renderer.xr.isPresenting && recordMode() === 'mic' && !recorder.isRecording && !starting && !messaging && wristMic.armed && wristMic.seen
+      && wristMic.lastD < MIC_LOST_START_M && wristMic.rising && wristMic.seen - wristMic.rising < 600) {
+      if (now - wristMic.seen < MIC_LOST_START_MS) return;
+      wristMic.near = wristMic.rising = wristMic.seen = 0; wristMic.ref = null;
+      const aim = aimPoint(camera); beginRecording(camera, { via: 'mic', anchor: aim }); log('record:start-unseen', { d: +wristMic.lastD.toFixed(3) });
+      setStatus(aim.objectId ? T('status.talkingAbout', { object: aim.objectId }) : T('status.talking'));
+      return;
+    }
+    wristMic.near = wristMic.far = wristMic.lost = wristMic.quiet = wristMic.rising = wristMic.seen = 0; wristMic.ref = null; wristMic.armed = false;
     if (statusLine?.key === 'status.closer') { setStatus(''); refreshIdleStatus(); }   // the hand went out of sight, or the headset came off, with the line up
     return;
   }
@@ -1753,6 +1774,7 @@ function updateWristMic(now) {
   _mouth.copy(cam.position).applyQuaternion(rig.quaternion).add(rig.position);
   _mouth.add(_probe.set(0, -0.09, -0.06).applyQuaternion(cam.quaternion).applyQuaternion(rig.quaternion));
   const d = _palmPos.distanceTo(_mouth);
+  wristMic.lastD = d; wristMic.seen = now;
   if (d > MIC_OFF_M) wristMic.armed = true;
   if (!recorder.isRecording && !starting) {
     wristMic.far = wristMic.farFrames = 0;
