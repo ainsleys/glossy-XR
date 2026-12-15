@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { openDb } from './db.js';
 import { createTranscriber } from './transcribe.js';
+import { wordsTarget } from '../shared/name-words.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
 import { fillGaps } from '../shared/hands-fill.js';
@@ -75,12 +76,16 @@ function queueTranscription(record) {
       : unclear
         ? db.annotations.setTranscript(record.project, record.id, { transcript: '', status: 'done', meta: { words: [], language: result.language, detected: !!result.detected, heard: result.heard || null, backend: result.backend, model: result.model, ms: result.ms, ...cloud, unclear, raw: result.text } })
         : db.annotations.setTranscript(record.project, record.id, { transcript: result.text, status: 'done', meta: { words: result.words, language: result.language, detected: !!result.detected, heard: result.heard || null, backend: result.backend, model: result.model, ms: result.ms, ...cloud } });
+    // The words: a note whose transcript names an object that came within 30 degrees of the head ray is moved to it
+    // (shared/name-words.js). The anchor it was saved with stays in the record.
+    const to = !err && !unclear && !updated.parent && !updated.anchor.original && wordsTarget(updated.transcript, updated.anchor.objectId, updated.nearObjects);
+    const moved = to ? db.annotations.moveAnchor(record.project, record.id, to) : null;
     if (result?.cloud) {
       const { from, reason, error } = result.cloud;
       db.events.add(record.project, 'server', [{ t: 0, at: new Date().toISOString(), kind: 'transcribe:fallback',
         data: { id: record.id, from, to: error ? transcriber.info().cloud?.backend : result.backend, reason, ...(error ? { error } : {}) } }]);
     }
-    io.to(record.project).emit('annotation:updated', updated);
+    io.to(record.project).emit('annotation:updated', moved || updated);
   });
 }
 
@@ -177,6 +182,21 @@ function parseLevels(v) {
   return { mean: r3(o.mean), peak: r3(o.peak), floor: o.floor === null || o.floor === undefined ? null : r3(o.floor) };
 }
 
+// Objects that came within 30 degrees of the head ray during the note, as the client measured them (headAim in
+// client/src/playback.js): [{objectId, angle, x, y, z}], at most 20, positions rounded to millimetres and angles to
+// a tenth of a degree. It throws on a malformed value; validateAnnotation then stores none and keeps the note.
+function parseNearObjects(v) {
+  if (v === undefined || v === null || v === '') return [];
+  const a = typeof v === 'string' ? JSON.parse(v) : v;
+  if (!Array.isArray(a) || a.length > 20) throw new Error('nearObjects must be an array of at most 20');
+  const fin = (x) => { const n = Number(x); if (x === null || x === '' || !Number.isFinite(n)) throw new Error('nearObjects: numbers expected'); return n; };
+  return a.map((o) => {
+    if (!o || typeof o !== 'object' || !o.objectId) throw new Error('nearObjects: each needs an objectId');
+    const angle = fin(o.angle); if (angle < 0 || angle > 180) throw new Error('nearObjects: angle from 0 to 180');
+    return { objectId: String(o.objectId).slice(0, 200), angle: Math.round(angle * 10) / 10, x: Math.round(fin(o.x) * 1000) / 1000, y: Math.round(fin(o.y) * 1000) / 1000, z: Math.round(fin(o.z) * 1000) / 1000 };
+  });
+}
+
 function validateAnnotation(body, projectId) {
   const errors = [];
   const num = (v) => (v === undefined || v === null || v === '' ? NaN : Number(v));
@@ -203,11 +223,13 @@ function validateAnnotation(body, projectId) {
   try { hands = parseHands(body.hands); } catch (e) { errors.push('hands: ' + e.message); }
   let levels = null;
   try { levels = parseLevels(body.levels); } catch (e) { console.warn(`annotation in project ${projectId}: levels ignored (${e.message})`); }   // a measurement, not the note: a bad value must not cost the recording
+  let nearObjects = [];
+  try { nearObjects = parseNearObjects(body.nearObjects); } catch (e) { console.warn(`annotation in project ${projectId}: nearObjects ignored (${e.message})`); }
   const prompt = body.prompt ? String(body.prompt).trim().slice(0, 500) : null;
   const mode = body.mode === 'interview' ? 'interview' : 'walk';
   const language = body.language && LANG_RE.test(String(body.language)) ? String(body.language) : null;
   const poseSource = body.poseSource === 'xr' ? 'xr' : 'desktop';
-  return { errors, x, y, z, author, layer, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, levels, prompt, mode, language };
+  return { errors, x, y, z, author, layer, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, levels, nearObjects, prompt, mode, language };
 }
 
 // ---- http ------------------------------------------------------------------
@@ -396,7 +418,7 @@ app.post('/api/projects/:id/annotations', projectOr404, audioUpload.single('audi
     audioUrl: `/audio/${req.file.filename}`, durationMs: Number(req.body.durationMs) || null, consent: true,
     cloudConsent: v.cloudConsent && req.project.cloudFallback === true,   // a project switched on later never applies to this clip
     transcriptStatus: transcriber.enabled ? 'pending' : 'skipped',
-    parent: v.parent, period: v.period, pose: v.pose, poseSource: v.poseSource, hands: v.hands, levels: v.levels, prompt: v.prompt, mode: v.mode, language: v.language,
+    parent: v.parent, period: v.period, pose: v.pose, poseSource: v.poseSource, hands: v.hands, levels: v.levels, nearObjects: v.nearObjects, prompt: v.prompt, mode: v.mode, language: v.language,
   });
   io.to(req.params.id).emit('annotation:new', record);     // the record we just saved, to everyone in the project
   if (record.parent) io.to(req.params.id).emit('annotation:updated', db.annotations.get(req.params.id, record.parent));   // its reply count moved

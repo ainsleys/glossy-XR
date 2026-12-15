@@ -38,12 +38,13 @@ export const annotations = {
   /** body: { language } to set the clip's transcription language ('' = detect) before re-running */
   transcribe: (project, id, body) => fetch(`/api/projects/${project}/annotations/${id}/transcribe`, { method: 'POST', ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) }).then(json),
   update: (project, id, patch) => fetch(`/api/projects/${project}/annotations/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).then(json),
-  /** parent: id of the annotation this one replies to; pose: head samples over the clip; hands: joint trace over the clip; levels: {mean, peak, floor} of the voiced part; prompt/mode: interview question answered; cloudConsent: the label ticked named the cloud transcriber */
-  create: async ({ project, blob, durationMs, anchor, author, layer, consent, objectId, parent, period, pose, poseSource, hands, levels, prompt, mode, language, cloudConsent }) => {
+  /** nearObjects: [{objectId, angle, x, y, z}] objects that came within 30 degrees of the head ray during the note; parent: id of the annotation this one replies to; pose: head samples over the clip; hands: joint trace over the clip; levels: {mean, peak, floor} of the voiced part; prompt/mode: interview question answered; cloudConsent: the label ticked named the cloud transcriber */
+  create: async ({ project, blob, durationMs, anchor, author, layer, consent, objectId, nearObjects, parent, period, pose, poseSource, hands, levels, prompt, mode, language, cloudConsent }) => {
     const fd = new FormData();
     fd.append('audio', blob, 'clip');
     fd.append('x', anchor.x); fd.append('y', anchor.y); fd.append('z', anchor.z);
     if (objectId) fd.append('objectId', objectId);
+    if (nearObjects?.length) fd.append('nearObjects', JSON.stringify(nearObjects));
     fd.append('author', author);
     fd.append('layer', layer);
     fd.append('consent', String(consent));

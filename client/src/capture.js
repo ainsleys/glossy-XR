@@ -14,7 +14,7 @@ import { annotations as annotationsApi, chat as chatApi } from './api.js';
 import { T, say, setStatus, fmtDur, statusLine, chatPanel, learned } from './panel.js';
 import { _from, _probe } from './travel.js';
 import { MARKER_RADIUS, QUIET_PEAK, SILENT_PEAK } from './config.js';
-import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus, headAim } from './playback.js';
+import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus, headAim, nearObjects } from './playback.js';
 import {
   VISITOR, scene, camera, rig, renderer, listener, hud, log, ls, project, xrHands,
   handsPresent, handsSummary, recordMode, cloudOn, currentQuestion, qIndex, stepQuestion, crosshair, cursor,
@@ -137,9 +137,12 @@ let lastPlacementMs = null;          // release -> provisional marker visible, m
 // "Rested" means the head was turning slower than DWELL_MAX_DEG_S: a sweep across a wall is not attention.
 const DWELL_MAX_DEG_S = 40, DWELL_HEAD_START_S = 0.8, DWELL_SILENT_WEIGHT = 0.25, DWELL_LEAD_S = 0.3, DWELL_SETTLE_S = 0.5;
 const dwell = { things: new Map(), lead: undefined, lastDir: null, lastAt: 0 };
+// Objects that came within 30 degrees of the head ray while the person spoke (headAim in playback.js). They go with the
+// note, and the server moves the note to one of them if the transcript names it.
+const near = new Map();
 const _dwDir = new THREE.Vector3();
 function dwellStart(aim) {
-  dwell.things.clear(); dwell.lead = aim?.objectId; dwell.lastDir = null; dwell.lastAt = 0; dwell.cand = null;
+  dwell.things.clear(); dwell.lead = aim?.objectId; dwell.lastDir = null; dwell.lastAt = 0; dwell.cand = null; near.clear();
   if (aim?.objectId) dwell.things.set(aim.objectId, { score: DWELL_HEAD_START_S, points: [aim.point.clone()] });
 }
 function dwellSample(aim, lvl, now) {
@@ -263,6 +266,7 @@ async function endRecording(reason = 'release') {
   const { point: anchor, objectId } = parentRec
     ? { point: new THREE.Vector3(parentRec.anchor.x, parentRec.anchor.y, parentRec.anchor.z), objectId: parentRec.anchor.objectId }
     : (headNote(opts.via) && dwellAnchor()) || opts.anchor || aimPoint(anchorSource);   // the wrist microphone: the thing the head rested on while the person spoke
+  const nearList = headNote(opts.via) && !parentRec ? nearObjects(near) : null;   // now: the next clip clears `near` when it starts
   const provisional = placeProvisional(anchor);
   anchorSource = null; saving = true;                        // from here the clip is ending on purpose: the loop's "track ended" check and voice start both stand down until it is saved
   const samples = poseStop();
@@ -285,7 +289,7 @@ async function endRecording(reason = 'release') {
   const q = currentQuestion();
   try {
     const rec = await annotationsApi.create({
-      project: project.id, ...clip, anchor, objectId, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
+      project: project.id, ...clip, anchor, objectId, nearObjects: nearList, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
       parent: parentRec?.id, pose: samples, poseSource: pose.source, hands,
       levels: levels && { mean: levels.mean, peak: levels.peak, floor: levels.floor },   // how loud the voiced part was, and the room under it
       cloudConsent: ls.get('glossy.consent', '0') === 'cloud' && cloudOn(),   // the server also checks the project
@@ -609,9 +613,9 @@ function trackRecording() {
   handTrace.tick();                                          // hand joints into the clip at HAND_HZ, from the frames they were posed in
   if (recorder.isRecording && anchorSource) {
     // a note from the head: the cursor shows where the head ray hits, and the dwell rule counts what the head is aimed
-    // at, which may be a thin object beside that hit (headAim).
+    // at, which may be a thin object beside that hit (headAim). Objects near the ray are kept once the voice has begun.
     const head = headNote(recOpts.via) && !recOpts.parent;
-    const { plain, about } = head ? headAim(anchorSource) : { plain: aimPoint(anchorSource) };
+    const { plain, about } = head ? headAim(anchorSource, listening() ? null : near) : { plain: aimPoint(anchorSource) };
     cursor.position.copy(plain.point);
     if (head && dwellSample(about, levelNode ? measureLevel() : 1, performance.now()) && !listening()) {   // the panel names the thing the note is now about
       recStatusBase = T('status.talkingAbout', { object: dwell.lead }); recSecs = -1;

@@ -9,6 +9,7 @@
 import * as THREE from 'three';
 import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
 import { plural } from '../../shared/strings.js';
+import { GENERIC_NAME } from '../../shared/name-words.js';   // exporters' names such as mesh_0 and Object_12, which say nothing about the thing
 import { describeHands } from './hands.js';
 import { annotations as annotationsApi } from './api.js';
 import { MARKER_RADIUS, PLAY_DISTANCE, BLOOM_MS, DELETE_ARM_MS, MAX_FULL, OLD_AFTER_DAYS } from './config.js';
@@ -575,8 +576,6 @@ function aimMarker(source) {
   if (keptMark && keptAng < PICK_KEEP && (!best || best === keptMark || bestAng > keptAng - PICK_SWITCH)) best = keptMark;
   return keep(best?.userData.id || null);
 }
-// Exporters name parts mesh_0, Object_12, node3 and the like. Such a name says nothing about the thing.
-const GENERIC_NAME = /^(mesh|object|node|group|geometry|default|scene)[_\-]?\d*$/i;
 /** The models and the stand-in room, as the aim rays test them. */
 function aimTargets() {
   const targets = [];
@@ -634,6 +633,9 @@ function aimPoint(source) {
 // something nearer, is what the head is aimed at. Only the head's aim for a note uses this: hand rays, placement,
 // the cursor and picking use aimPoint as it is.
 const ABOUT_CONE = THREE.MathUtils.degToRad(10);
+// Objects that came within NEAR_CONE of the head ray during a note are sent with it. The server moves the note to one
+// of them when the transcript names it (shared/name-words.js).
+const NEAR_CONE = THREE.MathUtils.degToRad(30);
 // "Background" is decided by size: an object whose box spans more than BACKGROUND_SHARE of the scene's extent on two
 // axes or more (a wall, a floor, a whole scan in one mesh). In the stand-in room these are the floor and the walls.
 const BACKGROUND_SHARE = 0.5;
@@ -691,7 +693,7 @@ function angleTo(ray, e, out) {
   if (d > raycaster.far + e.sphere.radius) return Infinity;
   // the whole box is further off than the cone that matters: skip the nearest-point rounds
   const rough = Math.acos(THREE.MathUtils.clamp(_nd.divideScalar(d || 1).dot(ray.direction), -1, 1)) - Math.asin(Math.min(1, e.sphere.radius / (d || 1)));
-  if (rough > ABOUT_CONE) return Infinity;
+  if (rough > NEAR_CONE) return Infinity;
   nearestOnBox(ray, e.box, out);
   _nd.subVectors(out, ray.origin);
   const len = _nd.length();
@@ -705,22 +707,28 @@ const _cp = new THREE.Vector3(), _hits = [];
 /**
  * What the head is aimed at for deciding what a note is about. `plain` is aimPoint's answer, for the cursor. `about`
  * is the same unless the centre ray hit background or nothing and an object lies within ABOUT_CONE: then it is that
- * object, at the point on it nearest the ray.
+ * object, at the point on it nearest the ray. With `near` (a Map) every candidate object within NEAR_CONE is kept
+ * there with the smallest angle seen and the direction it was seen in.
  */
-function headAim(source) {
+function headAim(source, near) {
   aimRay(source);
   const hit = aimHit();
   const plain = aimResult(hit, source);
   const idx = objectIndex();
   const centre = hit && idx.byNode.get(namedNode(hit.object));
   const open = !hit || !!centre?.background;
-  if (!open) return { plain, about: plain };
+  if (!open && !near) return { plain, about: plain };
   const ray = raycaster.ray;
   _hits.length = 0;
   for (const e of idx.list) {
     if (!e.candidate) continue;
     const ang = angleTo(ray, e, _cp);
-    if (ang <= ABOUT_CONE) _hits.push({ e, ang, p: _cp.clone() });
+    if (ang > NEAR_CONE) continue;
+    if (near) {
+      const k = near.get(e.node);
+      if (!k || ang < k.angle) near.set(e.node, { name: e.name, node: e.node, angle: ang, origin: ray.origin.clone(), dir: _cp.clone().sub(ray.origin).normalize() });
+    }
+    if (open && ang <= ABOUT_CONE) _hits.push({ e, ang, p: _cp.clone() });
   }
   if (!_hits.length) return { plain, about: plain };
   _hits.sort((a, b) => a.ang - b.ang);
@@ -735,6 +743,25 @@ function headAim(source) {
   }
   return { plain, about: plain };
 }
+/**
+ * The objects kept in `near` by headAim, as the note sends them: name, smallest angle in degrees, and the point on the
+ * object in the direction it was nearest, nearest first, at most 20.
+ */
+function nearObjects(near) {
+  const out = [];
+  for (const k of [...near.values()].sort((a, b) => a.angle - b.angle).slice(0, 20)) {
+    // a ray in the direction it was nearest finds the object's surface; for a slanted object whose box corner is
+    // empty space, a ray toward the middle of its box does; failing both, the nearest point of its box
+    coneCaster.ray.origin.copy(k.origin); coneCaster.ray.direction.copy(k.dir);
+    let h = coneCaster.intersectObject(k.node, true)[0];
+    const e = objects.byNode.get(k.node);
+    if (!h && e) { coneCaster.ray.direction.subVectors(e.sphere.center, k.origin).normalize(); h = coneCaster.intersectObject(k.node, true)[0]; }
+    const p = h ? h.point : e ? nearestOnBox(new THREE.Ray(k.origin, k.dir), e.box, new THREE.Vector3()) : k.origin.clone().add(k.dir);
+    out.push({ objectId: k.name, angle: +THREE.MathUtils.radToDeg(k.angle).toFixed(1), x: p.x, y: p.y, z: p.z });
+  }
+  return out;
+}
+
 let playStartedAt = 0;
 
 // main.js clears the hovered marker (an updated record) and the drawn period bands (a new interface language)
@@ -746,5 +773,5 @@ export {
   markers, markerGroup, fullDistance, updateFullDistance, addMarker, removeMarker, clearMarkers, updateCount, recolour,
   applyLayerFilter, inTime, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
   armDelete, pickForPinch, hoverId, updateHover, forgetHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
-  forgetBands, raycaster, aimRay, aimMarker, aimPoint, headAim,
+  forgetBands, raycaster, aimRay, aimMarker, aimPoint, headAim, nearObjects,
 };
