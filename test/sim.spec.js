@@ -108,7 +108,7 @@ test('a simulated visitor moves through the scene with the thumb, in both modes,
   test.setTimeout(15 * 60 * 1000);
   const project = await openProject(page, request, 'sim');
   await prepareRecording(page, 'Sim');
-  await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; document.querySelector('#voiceStart').checked = false; });
+  await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; document.querySelector('#voiceStart').checked = false; document.querySelector('#recordMode').value = 'mic'; });   // no clips during the tasks: the wrist microphone, never raised
   await page.locator('#VRButton').click();
   await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
   await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
