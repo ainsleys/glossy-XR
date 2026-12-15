@@ -51,7 +51,7 @@ import {
   markers, markerGroup, fullDistance, updateFullDistance, addMarker, removeMarker, clearMarkers, updateCount, recolour,
   applyLayerFilter, inTime, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
   armDelete, pickForPinch, hoverId, updateHover, forgetHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
-  forgetBands, raycaster, aimRay, aimMarker, aimPoint,
+  forgetBands, raycaster, aimRay, aimMarker, aimPoint, playsNotes, inView,
 } from './playback.js';
 
 // BVH-accelerated raycasts for every mesh: anchoring, hover, and collision
@@ -418,7 +418,7 @@ async function openProject(id) {
   hud.visitorLink.href = `?project=${id}&mode=visitor${langQ}`;
   hud.reviewLink.href = `/review.html?project=${id}`;
   log.setProject(id); log('project:open', { id, name: project.name, assets: (project.assets || []).length });
-  chatPanel.messages.length = 0; chatApi.list(id).then((rows) => { for (const m of rows.slice(-20)) onChat(m); }).catch(() => {});
+  chatPanel.messages.length = 0; chatApi.list(id).then((rows) => { for (const m of rows.slice(-20)) onChat(m, { history: true }); }).catch(() => {});
   selectedId = null;
   clearMarkers();
   net.join(id);
@@ -584,10 +584,13 @@ for (let i = 0; i < 2; i++) {
     new THREE.LineBasicMaterial({ color: 0x88ccff, transparent: true, opacity: 0.5 }),
   ));
   ctrl.addEventListener('selectstart', () => {
-    if (aimChat(ctrl)) return toggleMessage();              // a pinch on the chat panel talks to the laptop
-    if (xrHands.left === ctrl || ctrl.userData.handedness === 'left') return toggleMessage();   // hands: the left pinch talks, anywhere; the right pinch selects or records (the wearer, 21 Oct: aiming at the box was hard)
+    if (!playsNotes(ctrl)) return toggleMessage();           // hands: the left pinch talks, anywhere; the right pinch selects or records (the wearer, 21 Oct: aiming at the box was hard)
+    // A note under the ray comes before the chat panel. The panel hangs in front of everything, so a ray on a note
+    // behind it used to start a message instead of playing the note.
     const hit = pickForPinch(ctrl);
-    if (hit) { play(hit); if (playingId === hit) learned.play = true; } else if (!handsPresent() || recordMode() === 'pinch') beginRecording(ctrl);   // with hands, the pinch records only when that is the chosen way
+    if (hit) { play(hit); if (playingId === hit) learned.play = true; return; }
+    if (aimChat(ctrl)) return toggleMessage();              // a pinch on the chat panel talks to the laptop
+    if (!handsPresent() || recordMode() === 'pinch') beginRecording(ctrl);   // with hands, the pinch records only when that is the chosen way
   });
   ctrl.addEventListener('connected', (e) => { ctrl.userData.handedness = e.data?.handedness; });
   ctrl.addEventListener('selectend', () => releaseRecording(ctrl));
@@ -802,13 +805,14 @@ renderer.setAnimationLoop(() => {
   renderHint();
 
   // approach: the nearest visible marker within PLAY_DISTANCE is previewed; it
-  // plays only with autoplay on (once per approach, active layer only)
+  // plays only with autoplay on (once per approach, active layer only). Only a marker in front of the head is previewed
+  // (inView); autoplay still plays one on approach from any side.
   camera.getWorldPosition(near);
   let bestId = null, bestD = PLAY_DISTANCE;
   for (const { mesh, sound, record } of markers.values()) {
     if (!mesh.visible) continue;
     const d = mesh.position.distanceTo(near);
-    if (d < bestD) { bestD = d; bestId = record.id; }
+    if (d < bestD && inView(mesh.position, near)) { bestD = d; bestId = record.id; }
     if (hud.autoplay.checked && record.layer === hud.layer.value && sound.buffer) {
       if (d < PLAY_DISTANCE && !sound.isPlaying && !mesh.userData.played) { mesh.userData.played = true; play(record.id); }
       if (d > PLAY_DISTANCE * 1.5) mesh.userData.played = false;

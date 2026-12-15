@@ -6,6 +6,7 @@
 const LAYERS = ['default', 'draft', 'review', 'final'];
 const MARKER_RADIUS = 0.06;
 const PLAY_DISTANCE = 1.2;                        // metres; within this a marker is "near": previewed and lit, played on click (or on approach with autoplay on)
+const NEAR_VIEW_DEG = 60;                         // a marker within PLAY_DISTANCE is "near" only within this angle of the head's forward direction
 const BLOOM_MS = 450;             // the commit cue: a saved marker swells and glows for this long
 const SILENT_PEAK = 0.02;         // below this a wrist-microphone clip holds no voice at all and is not kept; between the two it is kept with the warning
 const QUIET_PEAK = 0.05;          // recording peak (RMS × 4) below which a clip is reported as near-silent
@@ -17,4 +18,4 @@ const MAX_FULL = 40;
 const OLD_AFTER_DAYS = 180;                       // clips older than this are drawn a little dimmer
 const DEFAULT_TRANSFORM = { scale: 1, rotX: 0, rotY: 0, rotZ: 0, x: 0, y: 0, z: 0, pointSize: 0.01 };
 
-export { LAYERS, MARKER_RADIUS, PLAY_DISTANCE, BLOOM_MS, SILENT_PEAK, QUIET_PEAK, DELETE_ARM_MS, MAX_FULL, OLD_AFTER_DAYS, DEFAULT_TRANSFORM };
+export { LAYERS, MARKER_RADIUS, PLAY_DISTANCE, NEAR_VIEW_DEG, BLOOM_MS, SILENT_PEAK, QUIET_PEAK, DELETE_ARM_MS, MAX_FULL, OLD_AFTER_DAYS, DEFAULT_TRANSFORM };

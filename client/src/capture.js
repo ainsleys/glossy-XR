@@ -314,8 +314,9 @@ async function endRecording(reason = 'release') {
 // chat panel. While one records, clips stand down (no voice start, no pinch).
 let messaging = null, msgQuiet = 0;
 const MSG_STOP_MS = 1500, MSG_MIN_MS = 700;
-function onChat(m) {
+function onChat(m, { history = false } = {}) {
   if (m.session && m.session !== log.session) return;          // for another page
+  if (!history) chatPanel.shownAt = performance.now();          // a new message or reply, or a change to one, shows the chat panel again (panel.js)
   const i = chatPanel.messages.findIndex((x) => x.id === m.id);
   if (i >= 0) chatPanel.messages[i] = { ...chatPanel.messages[i], ...m }; else chatPanel.messages.push(m);
   if (chatPanel.messages.length > 40) chatPanel.messages.splice(0, chatPanel.messages.length - 40);
@@ -341,16 +342,18 @@ async function beginMessage() {
 async function endMessage() {
   if (!messaging) return;
   const started = messaging.startedAt; messaging = null;
+  chatPanel.shownAt = performance.now();                        // the panel stays up while the message is stopped and sent
   const clip = await recorder.stop();
   if (!clip) { say('status.nothingHeard', {}, { hold: 2000 }); return; }
   const local = { id: 'local-' + Date.now(), role: 'visitor', text: '', status: 'pending', mine: true };
-  chatPanel.messages.push(local);
+  chatPanel.messages.push(local); chatPanel.shownAt = performance.now();
   say('status.sent', {}, { hold: 1500 });
   try {
     const row = await chatApi.sendAudio(project.id, clip.blob, { session: log.session });
     Object.assign(local, row, { mine: true });
     log('chat:sent', { id: row.id, ms: clip.durationMs });
   } catch (e) { local.status = 'failed'; say('status.messageFailed', { error: e.message }, { hold: 3000 }); }
+  chatPanel.shownAt = performance.now();                        // sent or failed: readable for CHAT_SHOW_MS from here
 }
 const toggleMessage = () => (messaging ? endMessage() : beginMessage());
 function updateMessage(now) {

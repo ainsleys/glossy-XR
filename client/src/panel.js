@@ -141,6 +141,9 @@ const xrPanel = (() => {
 // carrying the conversation with the laptop. A pinch on it starts a
 // spoken message; a pause, or another pinch, sends it. The laptop's lines
 // arrive over the socket (POST /api/projects/:id/chat) and appear here.
+// It hangs at eye level in front of everything, so it is shown only while a message records or is on its way, and for
+// CHAT_SHOW_MS after the last message or reply arrived (shownAt, set in capture.js). Then it hides until the next one.
+const CHAT_SHOW_MS = 8000;
 const chatPanel = (() => {
   const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 716;
   const ctx = canvas.getContext('2d');
@@ -188,7 +191,7 @@ const chatPanel = (() => {
     ctx.fillText(line, 24, canvas.height - 40);
     tex.needsUpdate = true;
   }
-  return { mesh, messages, draw, get hot() { return hot; }, set hot(v) { hot = v; } };
+  return { mesh, messages, draw, shownAt: 0, get hot() { return hot; }, set hot(v) { hot = v; } };
 })();
 
 const SAY_NAME_MS = 30_000;
@@ -198,8 +201,10 @@ const learned = { note: false, travel: false, turn: false, back: false, play: fa
 function forgetLearned() { for (const k of Object.keys(learned)) learned[k] = false; }
 function updateXrPanel() {
   if (!renderer.xr.isPresenting) { if (xrPanel.mesh.visible) xrPanel.draw(''); chatPanel.mesh.visible = false; return; }
-  chatPanel.mesh.visible = chatPanel.messages.length > 0 || !!messaging || chatPanel.hot;
-  if (chatPanel.mesh.visible) chatPanel.draw(messaging ? 'listening' : chatPanel.messages.some((m) => m.role === 'visitor' && m.status === 'pending' && m.mine) ? 'transcribing' : 'idle', chatPanel.hot);
+  const sending = chatPanel.messages.some((m) => m.role === 'visitor' && m.status === 'pending' && m.mine);
+  chatPanel.mesh.visible = !!messaging || sending || (chatPanel.messages.length > 0 && performance.now() - chatPanel.shownAt < CHAT_SHOW_MS);
+  if (!chatPanel.mesh.visible) chatPanel.hot = false;
+  if (chatPanel.mesh.visible) chatPanel.draw(messaging ? 'listening' : sending ? 'transcribing' : 'idle', chatPanel.hot);
   const qs = questions(), q = currentQuestion();
   const question = q ? `${qIndex + 1}/${qs.length} · ${q.text}` : qs.length && qIndex >= qs.length ? T('hint.allAnswered') : '';
   const hands = handsPresent();
