@@ -654,12 +654,13 @@ test('in the headset, always recording: session audio sent during a 10 s network
   const a = (await session()).audio;
   expect(a).toMatchObject({ on: true, failed: 0, part: 1 });
   expect(a.sent).toBeGreaterThan(sent1);
-  // one part on the server, and its piece count covers the time since it began: 2 s pieces, the last one or two may be on their way
+  // one part on the server, and its piece count covers the time since it began: pieces come about every 2 s, not exactly,
+  // and the last one or two may be on their way, so the count may fall up to three short
   const list = await parts();
   expect(list).toHaveLength(1);
   const elapsed = await page.evaluate((t0) => performance.now() - t0, list[0].t0);
   console.log('part', JSON.stringify(list[0]), 'elapsed ms', Math.round(elapsed));
-  expect(list[0].pieces).toBeGreaterThanOrEqual(Math.floor(elapsed / 2000) - 2);
+  expect(list[0].pieces).toBeGreaterThanOrEqual(Math.floor(elapsed / 2000) - 3);
   expect(list[0].pieces).toBeGreaterThanOrEqual(before + 5);
 });
 

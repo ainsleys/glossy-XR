@@ -323,23 +323,31 @@ await page.evaluate(() => {
 // not have still exits 0 with the default voice, so the list is read first; a `say -v` that fails also falls back.
 const hasVoice = (name) => { try { return execFileSync('say', ['-v', '?'], { encoding: 'utf8' }).split('\n').some((l) => l.split(/\s{2,}/)[0] === name); } catch { return false; } };
 const OTHER_SENTENCES = ['The train leaves at half past four.', 'Can you pass me the other folder?', 'I think it will rain later today.', 'We still need to buy some bread.', 'The meeting moved to Thursday morning.'];
-const otherVoice = { voice: SECOND_VOICE > 0 && hasVoice(OTHER_VOICE) ? OTHER_VOICE : null, spoken: [] };
+const otherVoice = { voice: SECOND_VOICE > 0 && hasVoice(OTHER_VOICE) ? OTHER_VOICE : null, spoken: [], clips: [] };
+// The sentences are rendered once, here at startup, so that `say` never holds up the HTTP server during the run.
+if (SECOND_VOICE > 0) {
+  if (!otherVoice.voice) console.error(`macOS has no voice ${OTHER_VOICE}; the second voice uses the default voice`);
+  for (const [i, text] of OTHER_SENTENCES.entries()) {
+    const wav = path.join(DATA, `other-${i}.wav`);
+    const render = (voice) => execFileSync('say', [...(voice ? ['-v', voice] : []), '--file-format=WAVE', '--data-format=LEI16@16000', '-o', wav, '--', text], { stdio: 'ignore' });
+    if (otherVoice.voice) { try { render(otherVoice.voice); } catch { console.error(`say -v ${otherVoice.voice} failed; the second voice uses the default voice`); otherVoice.voice = null; render(null); } }
+    else render(null);
+    otherVoice.clips.push(fs.readFileSync(wav).toString('base64'));
+    fs.rmSync(wav, { force: true });
+  }
+}
 let otherBusy = false;
 async function speakOther() {
   if (otherBusy || stopping) return; otherBusy = true;
   try {
-    const text = OTHER_SENTENCES[otherVoice.spoken.length % OTHER_SENTENCES.length], wav = path.join(DATA, `other-${Date.now()}.wav`);
-    const render = (voice) => execFileSync('say', [...(voice ? ['-v', voice] : []), '--file-format=WAVE', '--data-format=LEI16@16000', '-o', wav, '--', text], { stdio: 'ignore' });
-    if (otherVoice.voice) { try { render(otherVoice.voice); } catch { console.error(`say -v ${otherVoice.voice} failed; the second voice uses the default voice`); otherVoice.voice = null; render(null); } }
-    else render(null);
+    const i = otherVoice.spoken.length % OTHER_SENTENCES.length, text = OTHER_SENTENCES[i];
     const t = await page.evaluate(() => Math.round(performance.now()));
-    const secs = await page.evaluate(([b64, level]) => window.__body.sayOther(b64, level), [fs.readFileSync(wav).toString('base64'), OTHER_LEVEL]);
+    const secs = await page.evaluate(([b64, level]) => window.__body.sayOther(b64, level), [otherVoice.clips[i], OTHER_LEVEL]);
     otherVoice.spoken.push({ t, text, secs: +secs.toFixed(1) });
-    fs.rmSync(wav, { force: true });
   } catch (e) { if (!stopping) console.error(`second voice: ${e.message}`); }
   finally { otherBusy = false; }
 }
-if (SECOND_VOICE > 0) { if (!otherVoice.voice) console.error(`macOS has no voice ${OTHER_VOICE}; the second voice uses the default voice`); setInterval(speakOther, SECOND_VOICE * 1000); }
+if (SECOND_VOICE > 0) setInterval(speakOther, SECOND_VOICE * 1000);
 // Dropped session audio: while a drop lasts, every session-audio post from the page fails as if the network were down.
 // The route is put on the page by the first drop, so a run without one sends its requests untouched.
 const SESSION_AUDIO_POST = /\/api\/projects\/[^/]+\/session-audio\/[^/?]+\?/;
@@ -434,25 +442,30 @@ async function act(cmd, checker = false) {
   }
   return out;
 }
-// For the checker only: what the page and the server hold.
+// For the checker only: what the page and the server hold. page.rig is [x, z, turn in radians, y]; y is last so that
+// readers of the first three are unchanged.
 let lastCount = null;
 async function checkerState() {
-  const pageState0 = await page.evaluate(() => { const g = window.__glossy, B = window.__body; return { lastReplay: B.lastReplay, dropped: B.dropped, frames: B.frames, status: g.status, markers: g.markers.size, pending: g.pending, playingId: g.playingId, handsPresent: g.handsPresent, chatListening: g.chat.listening, session: g.session, rig: [g.rig.position.x, g.rig.position.z, g.rig.rotation.y], head: B.head, hands: { left: { at: B.hands.left.at, pose: B.hands.left.pose, pinch: B.hands.left.pinch }, right: { at: B.hands.right.at, pose: B.hands.right.pose, pinch: B.hands.right.pinch } } }; });
+  const pageState0 = await page.evaluate(() => { const g = window.__glossy, B = window.__body; return { lastReplay: B.lastReplay, dropped: B.dropped, frames: B.frames, status: g.status, markers: g.markers.size, pending: g.pending, playingId: g.playingId, handsPresent: g.handsPresent, chatListening: g.chat.listening, session: g.session, rig: [g.rig.position.x, g.rig.position.z, g.rig.rotation.y, g.rig.position.y], head: B.head, hands: { left: { at: B.hands.left.at, pose: B.hands.left.pose, pinch: B.hands.left.pinch }, right: { at: B.hands.right.at, pose: B.hands.right.pose, pinch: B.hands.right.pinch } } }; });
   // frames a second since the last call here: the page's detectors depend on the rate, and a busy machine lowers it
   const at = Date.now(), pageState = { ...pageState0, hz: lastCount ? +((pageState0.frames - lastCount.frames) / ((at - lastCount.at) / 1000)).toFixed(1) : null }; lastCount = { frames: pageState0.frames, at };
   await page.evaluate(() => window.__glossy.log.flush?.());
   const get = async (p) => (await fetch(`http://localhost:${API_PORT}/api/projects/${project.id}/${p}`)).json();
-  const [annotations, events, sessionAudio] = await Promise.all([get('annotations'), get('events'), get('session-audio')]);
+  // A server from an older checkout (--repo) has no session-audio endpoint: it answers 404 with a page, not a list.
+  const listOrNull = async (p) => { try { const v = await get(p); return Array.isArray(v) ? v : null; } catch { return null; } };
+  const [annotations, events, sessionAudio] = await Promise.all([get('annotations'), get('events'), listOrNull('session-audio')]);
   const kinds = {}; for (const e of events) kinds[e.kind] = (kinds[e.kind] || 0) + 1;
   return { page: pageState, annotations: annotations.map((a) => ({ id: a.id, author: a.author, at: a.anchor && [a.anchor.x, a.anchor.y, a.anchor.z], objectId: a.anchor?.objectId, ms: a.durationMs, transcript: a.transcript, source: a.poseSource })), events: kinds,
     recordStarts: events.filter((e) => e.kind === 'record:start').map((e) => ({ t: e.t, source: e.data.source })), micro: events.filter((e) => e.kind === 'input:microgesture').map((e) => ({ t: e.t, hand: e.data.hand, gesture: e.data.gesture })), moves: events.filter((e) => e.kind === 'move').length, dropped: pageState.dropped,
       thumb: events.filter((e) => e.kind === 'input:thumb').map((e) => ({ t: e.t, hand: e.data.hand, intent: e.data.intent, source: e.data.source })), played: events.filter((e) => e.kind === 'play:start').map((e) => e.data), pageErrors,
-    sessionAudio: { parts: sessionAudio.map((p) => ({ part: p.part, pieces: p.pieces, bytes: p.bytes })), lost: events.filter((e) => e.kind === 'session-audio:lost').map((e) => e.data), dropping: Date.now() < network.dropUntil, droppedRequests: network.dropped },
+    sessionAudio: sessionAudio && { parts: sessionAudio.map((p) => ({ part: p.part, pieces: p.pieces, bytes: p.bytes })), lost: events.filter((e) => e.kind === 'session-audio:lost').map((e) => e.data), dropping: Date.now() < network.dropUntil, droppedRequests: network.dropped },
     secondVoice: SECOND_VOICE > 0 ? { every: SECOND_VOICE, voice: otherVoice.voice || 'default', level: OTHER_LEVEL, spoken: otherVoice.spoken } : null };
 }
 
 const server = http.createServer(async (req, res) => {
   const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+  // While the driver stops, the page is already gone: drop the connection so a client sees that the driver went away.
+  if (stopping) return res.destroy();
   try {
     if (req.headers.origin) return send(403, { error: 'requests from a web page are refused' });
     if (req.url === '/frame') return send(200, { frame: await frame() });
@@ -475,6 +488,6 @@ const server = http.createServer(async (req, res) => {
       return send(200, await act(JSON.parse(body || '{}'), true));
     }
     send(404, { error: 'unknown' });
-  } catch (e) { send(500, { error: String(e.message || e) }); }
+  } catch (e) { if (stopping) res.destroy(); else send(500, { error: String(e.message || e) }); }
 });
 server.listen(PORT, '127.0.0.1', () => console.log(`headset driver ready on 127.0.0.1:${PORT}, frames in ${OUT}`));
