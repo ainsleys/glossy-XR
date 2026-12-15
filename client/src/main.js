@@ -1137,8 +1137,8 @@ function stopAll(reason = 'other') {
 function play(id) {
   const m = markers.get(id);
   if (!m) return;
-  if (recOpts.via === 'session' && noteRunning()) { releaseAt = performance.now(); endRecording('playback'); }   // the always-on note ends here, so the played clip is not recorded into it
   if (!m.sound.buffer) return say('status.audioLoading', {}, { hold: 1000 });
+  if (recOpts.via === 'session' && noteRunning()) { releaseAt = performance.now(); endRecording('playback'); }   // the always-on note ends here, so the played clip is not recorded into it
   if (listener.context.state === 'suspended') listener.context.resume();
   if (playingId === id) { stopAll('click'); say('status.stopped'); return; }   // click the playing marker again to stop
   stopAll('other');
@@ -1347,7 +1347,8 @@ let starting = null;                 // source whose recording is still waiting 
 let releasedEarly = false;           // trigger/button let go before the microphone was ready
 let recOpts = {};                    // { parent } for a reply
 // The always-on recording (see sessionCapture): its state, and what counts as a recording to the rest of the page.
-const sess = { spokeAt: 0, above: 0, quiet: 0, silent: 0, voiced: 0, low: 0, last: 0, hands: false, retryAt: 0, floor: 0, floorAt: 0 };
+const VOICE_STOP_LEVEL = 0.06;   // VOICE_STOP, which is declared further down with the voice-start rule
+const sess = { spokeAt: 0, above: 0, quiet: 0, silent: 0, voiced: 0, low: 0, last: 0, hands: false, retryAt: 0, floor: 0, floorAt: 0, winAt: 0, winMin: 0, winMax: 0, heard: false, hold: false, vStop: VOICE_STOP_LEVEL };
 const headNote = (via) => via === 'mic' || via === 'session';   // a note that lands on what the head rested on
 const listening = () => recorder.isRecording && recOpts.via === 'session' && !sess.spokeAt;
 const noteRunning = () => recorder.isRecording && !listening();
@@ -1378,7 +1379,7 @@ function dwellSample(aim, lvl, now) {
   const turned = dwell.lastDir && dt > 0 ? THREE.MathUtils.radToDeg(_dwDir.angleTo(dwell.lastDir)) / dt : 0;
   (dwell.lastDir ||= new THREE.Vector3()).copy(_dwDir);
   if (!aim.objectId || !dt || turned > DWELL_MAX_DEG_S) { dwell.cand = null; return false; }
-  if (levelNode && recPeak < QUIET_PEAK) {
+  if (recOpts.via === 'session' ? !sess.spokeAt : (levelNode && recPeak < QUIET_PEAK)) {
     // Before the first word nothing has been said about anything: the note is about whatever the head rests on now.
     // Resting on a thing for DWELL_SETTLE_S makes it the subject and gives it the head start.
     if (aim.objectId === dwell.lead) { dwell.cand = null; const th = dwell.things.get(dwell.lead); if (th && th.points.length < 600) th.points.push(aim.point.clone()); return false; }
@@ -1389,7 +1390,7 @@ function dwellSample(aim, lvl, now) {
     return true;
   }
   let th = dwell.things.get(aim.objectId); if (!th) dwell.things.set(aim.objectId, th = { score: 0, points: [] });
-  th.score += dt * (lvl >= VOICE_STOP ? 1 : DWELL_SILENT_WEIGHT);
+  th.score += dt * (lvl >= (recOpts.via === 'session' ? sess.vStop : VOICE_STOP) ? 1 : DWELL_SILENT_WEIGHT);
   if (th.points.length < 600) th.points.push(aim.point.clone()); else th.points[Math.floor(Math.random() * 600)].copy(aim.point);   // a long clip: keep a sample of the whole of it
   const lead = dwell.things.get(dwell.lead);
   if (aim.objectId !== dwell.lead && (!lead || th.score > lead.score + DWELL_LEAD_S)) { dwell.lead = aim.objectId; return true; }
@@ -1426,13 +1427,13 @@ async function beginRecording(source, opts = {}) {
   if (!hud.author.value.trim()) { log('record:blocked', { reason: 'no name', via }); return say('status.noName'); }
   if (!hud.consent.checked) { log('record:blocked', { reason: 'no consent', via }); return say('status.noConsent'); }
   if ('speechSynthesis' in window && opts.via !== 'session') speechSynthesis.cancel();   // never record over our own voice
-  starting = source; releasedEarly = false; recOpts = { ...opts, projectId: project.id, via };
+  starting = source; releasedEarly = false; recOpts = { ...opts, projectId: project.id, via, author: hud.author.value.trim() };
   const silent = via === 'session';   // the always-on recording waits for a voice: it says and shows nothing until one comes
   if (!silent) say('status.micStarting');
   try { await recorder.start(); }
   catch (e) {
     try { recorder.release(); await recorder.start(); }   // a stream the browser ended under us (headset asleep, device gone): ask once more before giving up
-    catch (e2) { starting = null; micState = 'blocked'; log('record:blocked', { reason: 'mic', via, error: e2.message }); return say('status.micBlockedShort', { error: e2.message }); }
+    catch (e2) { starting = null; recOpts = {}; const again = silent && micState === 'blocked'; micState = 'blocked'; if (again) return; log('record:blocked', { reason: 'mic', via, error: e2.message }); return say('status.micBlockedShort', { error: e2.message }); }   // the always-on recording asks again every few seconds: said and logged once
   }
   starting = null;
   if (!silent) log('record:start', { source: via, question: currentQuestion() ? qIndex : undefined, layer: hud.layer.value, presenting: renderer.xr.isPresenting, hands: handsPresent() });
@@ -1510,7 +1511,7 @@ async function endRecording(reason = 'release') {
   const q = currentQuestion();
   try {
     const rec = await annotationsApi.create({
-      project: project.id, ...clip, anchor, objectId, author: hud.author.value.trim(), layer: hud.layer.value, consent: true,
+      project: project.id, ...clip, anchor, objectId, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
       parent: parentRec?.id, pose: samples, poseSource: pose.source, hands,
       cloudConsent: ls.get('glossy.consent', '0') === 'cloud' && cloudOn(),   // the server also checks the project
       prompt: q?.text, mode: q ? 'interview' : 'walk',
@@ -1676,8 +1677,13 @@ function onChat(m) {
   if (m.role === 'operator') { log('chat:received', { id: m.id }); say('status.chatReceived', {}, { hold: 2500 }); }
 }
 async function beginMessage() {
-  if (listening()) await dropListening();                     // the always-on recording gives the microphone up for a message
-  else if (recOpts.via === 'session' && noteRunning()) { releaseAt = performance.now(); await endRecording('message'); }
+  // The always-on recording gives the microphone up for a message. A note that is running is ended and saved first;
+  // sess.hold keeps a fresh listening clip from taking the microphone while that save is on its way.
+  sess.hold = true;
+  try {
+    if (recOpts.via === 'session' && noteRunning()) { releaseAt = performance.now(); await endRecording('message'); }
+    if (listening()) await dropListening();
+  } finally { sess.hold = false; }
   if (messaging || recorder.isRecording || starting) return;
   messaging = { startedAt: performance.now() }; msgQuiet = 0;
   try { await recorder.start(); } catch (e) { messaging = null; say('status.micBlockedShort', { error: e.message }, { hold: 3000 }); return; }
@@ -2127,7 +2133,7 @@ function voiceStart(now) {
   else voiceAbove = 0;
 }
 
-// Always recording (the default with hands in a headset, 15 Dec 2026). From the moment the headset session starts,
+// Always recording (the default with hands in a headset, 15 Dec 2026). Once a headset session has hands tracked,
 // two things run on the microphone. The whole session is recorded and sent to the server in pieces (SessionAudio),
 // so nothing that was said is lost. And the page cuts live notes out of what it hears: a clip recorder is always
 // running, a voice makes its clip a note, and a pause of SESSION_PAUSE_MS ends the note and saves it on the thing
@@ -2136,19 +2142,20 @@ function voiceStart(now) {
 // leaves a note on the wrong thing, which can be put right afterwards.
 //
 // While no voice has come, the running clip is only a head start for the next note (so its first word is whole): it
-// is thrown away and begun again every SESSION_ROLL_MS, and the page shows and logs nothing about it. listening()
+// is thrown away and begun again out of silence (at the latest after SESSION_LISTEN_MAX_MS), and the page shows and logs nothing about it. listening()
 // is that state. To the rest of the page a listening recorder is not a recording: hints show, notes can be played,
 // a question can be read aloud. It stands down while a note plays or the page speaks, so those are not taken for
 // the visitor.
-const SESSION_ROLL_MS = 2500, SESSION_PAUSE_MS = 2000, SESSION_MAX_MS = 90_000, SESSION_SILENT = 0.02, SESSION_SILENT_MS = 600, SESSION_VOICED_MS = 180, SESSION_DIP_MS = 350, SESSION_VOICE_WINDOW_MS = 1500, SESSION_LISTEN_MAX_MS = 8000, MIC_RETRY_MS = 5000, SESSION_FLOOR_RISE_S = 10;
+const SESSION_ROLL_MS = 2500, SESSION_PAUSE_MS = 2000, SESSION_MAX_MS = 90_000, SESSION_SILENT = 0.02, SESSION_SILENT_MS = 600, SESSION_VOICED_MS = 180, SESSION_DIP_MS = 350, SESSION_VOICE_WINDOW_MS = 1500, SESSION_LISTEN_MAX_MS = 8000, MIC_RETRY_MS = 5000, SESSION_FLOOR_RISE_S = 10, SESSION_STEADY_MS = 1200;
 const sessionAudio = new SessionAudio(async (meta, blob) => {
   // The address is the project and session the part began in, not the ones current when a piece is sent.
   const url = `/api/projects/${meta.project}/session-audio/${meta.session}?part=${meta.part}&seq=${meta.seq}&t0=${meta.t0}&wall=${meta.wall}&mime=${encodeURIComponent(meta.mime)}`;
-  // A piece is tried for about a minute (the network of a headset drops for seconds at a time). After that the part
+  // A piece is tried for a minute, 8 s an attempt (the network of a headset drops for seconds at a time). After that the part
   // is given up and SessionAudio starts another, so the gap is one minute and not the rest of the session.
+  const began = performance.now();
   for (let attempt = 0; ; attempt++) {
-    try { const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: blob }); if (r.ok) return; if (r.status < 500) throw new Error(`refused: ${r.status}`); }
-    catch (e) { if (attempt >= 14 || /refused/.test(e.message)) throw e; }
+    try { const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: blob, signal: AbortSignal.timeout(8000) }); if (r.ok) return; if (r.status < 500) throw new Error(`refused: ${r.status}`); }
+    catch (e) { if (performance.now() - began > 60_000 || /refused/.test(e.message)) throw e; }
     await new Promise((res) => setTimeout(res, Math.min(5000, 500 * (attempt + 1))));
   }
 });
@@ -2172,11 +2179,14 @@ function sessionCapture(now) {
     sessionAudio.stop();
     return;
   }
-  // It begins when hands are tracked (controllers keep their trigger) and then goes on for the session: a headset
+  // It begins when hands are tracked and then goes on for the session: a headset
   // that stops reporting the hands for a while must not stop the recording.
+  // Controllers picked up in place of hands take it back: their trigger records, and a listening clip would be in its way.
   if (handsPresent()) sess.hands = true;
-  if (!sess.hands) return;
-  const others = !!playingId || ('speechSynthesis' in window && (speechSynthesis.speaking || speechSynthesis.pending)) || !!messaging;   // sound that is not the visitor telling something
+  else if ([...(renderer.xr.getSession()?.inputSources || [])].some((src) => !src.hand && src.gamepad)) sess.hands = false;
+  if (!sess.hands) { if (listening()) dropListening(); return; }
+  if (listening() && recOpts.projectId !== project.id) { dropListening(); return; }   // a clip begun in another project: its note would be thrown away
+  const others = !!playingId || ('speechSynthesis' in window && (speechSynthesis.speaking || speechSynthesis.pending)) || !!messaging || sess.hold;   // sound that is not the visitor telling something
   if (!recorder.isRecording) {
     if (starting || recorder.stopping || others) return;
     if (micState === 'blocked') { if (now - (sess.retryAt || 0) < MIC_RETRY_MS) return; sess.retryAt = now; }   // a refused microphone is asked for again now and then, not given up for the session
@@ -2193,14 +2203,25 @@ function sessionCapture(now) {
   // hold it down while someone talks; a voice, a pause and silence are then measured above it.
   const fdt = Math.min(0.1, (now - (sess.floorAt || now)) / 1000); sess.floorAt = now;
   sess.floor = lvl < sess.floor ? (sess.floor + lvl) / 2 : sess.floor + (lvl - sess.floor) * Math.min(1, fdt / SESSION_FLOOR_RISE_S);
+  // Steady sound is the room, whatever its level: when the level has stayed within a narrow band for
+  // SESSION_STEADY_MS the floor goes straight to it. Speech is never that even. Without this a loud room took 10 s to
+  // be recognised and made a false note meanwhile (review, 15 Dec 2026). Until the first such look at the room
+  // (sess.heard) nothing counts as a voice.
+  if (!sess.winAt) { sess.winAt = now; sess.winMin = sess.winMax = lvl; }
+  sess.winMin = Math.min(sess.winMin, lvl); sess.winMax = Math.max(sess.winMax, lvl);
+  if (now - sess.winAt > SESSION_STEADY_MS) {
+    if (sess.winMax - sess.winMin < 0.3 * sess.winMax + 0.01) sess.floor = Math.max(sess.floor, sess.winMin);
+    sess.heard = true; sess.winAt = 0;
+  }
   const vStart = Math.max(VOICE_START, sess.floor * 2.5 + 0.02), vStop = Math.max(VOICE_STOP, sess.floor * 1.6 + 0.01), vSilent = Math.max(SESSION_SILENT, sess.floor * 1.3);
+  sess.vStop = vStop;
   if (!sess.spokeAt) {
     if (others) { dropListening(); return; }                   // a note that is already running is ended where the sound is started: play() and beginMessage()
-    // A voice is SESSION_VOICED_MS of sound above VOICE_START, not all of it in one piece: words with stops in them
+    // A voice is SESSION_VOICED_MS of sound above vStart, not all of it in one piece: words with stops in them
     // ("first part here") dip between syllables, and a rule that wanted a quarter second unbroken missed whole
-    // sentences (15 Dec 2026: 3 in about 40). Only SESSION_DIP_MS under VOICE_STOP sets the count back.
+    // sentences (15 Dec 2026: 3 in about 40). Only SESSION_DIP_MS under vStop sets the count back.
     const dt = Math.min(100, now - (sess.last || now)); sess.last = now;
-    if (lvl > vStart) { if (!sess.above) sess.above = now; sess.voiced += dt; sess.low = 0; }
+    if (lvl > vStart && sess.heard) { if (!sess.above) sess.above = now; sess.voiced += dt; sess.low = 0; }
     else if (lvl < vStop) { if (!sess.low) sess.low = now; else if (now - sess.low > SESSION_DIP_MS) sess.above = sess.voiced = 0; }
     if (sess.above && now - sess.above > SESSION_VOICE_WINDOW_MS && sess.voiced <= SESSION_VOICED_MS) sess.above = sess.voiced = 0;   // scattered blips over a long time are not a voice
     if (sess.voiced > SESSION_VOICED_MS) {

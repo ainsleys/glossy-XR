@@ -482,7 +482,7 @@ app.get('/api/projects/:id/traces/:session', projectOr404, (req, res) => {
 });
 
 // Session audio: the whole of a headset session's microphone, sent by the page in pieces while it runs and appended
-// to one file per part under <data>/session-audio/<project>/. A part is one microphone stream; `t0` is the page's clock
+// to one file per part under <data>/session-audio/<project>/. A part is one unbroken stretch of recording; `t0` is the page's clock
 // (the `t` of the trace frames and the session log) when the part began, and `wall` the time of day, so speech can be
 // laid beside the trace afterwards. Pieces arrive in order; one that arrives twice is acknowledged and not stored again.
 const SESSION_DIR = path.join(DATA_DIR, 'session-audio');

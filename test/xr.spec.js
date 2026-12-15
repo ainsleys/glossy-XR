@@ -529,7 +529,7 @@ test('in the headset, always recording: speech becomes a note at the next pause 
   await mic(false);
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(2);
   const notes = await listAnnotations(request, project.id);
-  expect(notes.every((n) => n.anchor.objectId === 'pot')).toBe(true);
+  expect(notes.every((n) => n.anchor.objectId === 'pot' && n.durationMs > 2500)).toBe(true);   // the speech and the pause that ended it
 
   // the whole session is on the server as one part, in order, with the page's clock at its start
   await expect.poll(async () => (await (await request.get(`${API}/api/projects/${project.id}/session-audio`)).json())[0]?.pieces ?? 0, { timeout: 10_000 }).toBeGreaterThan(3);
@@ -545,6 +545,7 @@ test('in the headset, always recording: speech becomes a note at the next pause 
   // the consent box unticked in the middle of a note: the note is ended and kept, and the session recording stops
   await mic(true);
   await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/talking about pot/);
+  await page.waitForTimeout(600);                              // a note long enough to be kept
   const consent = (on) => page.evaluate((on) => { const c = document.querySelector('#consent'); c.checked = on; c.dispatchEvent(new Event('change')); }, on);   // the flat page is not clickable while the headset presents
   await consent(false);
   await expect.poll(() => page.evaluate(() => window.__glossy.recorder.isRecording), { timeout: 10_000 }).toBe(false);
@@ -562,6 +563,7 @@ test('in the headset, always recording: speech becomes a note at the next pause 
   await expect.poll(async () => (await (await request.get(`${API}/api/projects/${project.id}/session-audio`)).json()).length, { timeout: 10_000 }).toBe(2);
 
   // the headset session ends in the middle of a note: the note is ended and kept, and nothing goes on recording
+  await page.waitForTimeout(600);
   await page.evaluate(() => window.__glossy.renderer.xr.getSession().end());
   await page.waitForFunction(() => !window.__glossy.renderer.xr.isPresenting, null, { timeout: 10_000 });
   await expect.poll(() => page.evaluate(() => window.__glossy.recorder.isRecording), { timeout: 10_000 }).toBe(false);
