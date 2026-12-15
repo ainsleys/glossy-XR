@@ -636,6 +636,12 @@ const ABOUT_CONE = THREE.MathUtils.degToRad(10);
 // Objects that came within NEAR_CONE of the head ray during a note are sent with it. The server moves the note to one
 // of them when the transcript names it (shared/name-words.js).
 const NEAR_CONE = THREE.MathUtils.degToRad(30);
+// The cone is for things that are thin as seen from the head, which the centre ray misses easily. A large thing is
+// easy to hit, so the cone leaves it alone: the second-largest side of its box must look narrower than THIN_DEG from
+// the head. In a furnished room (15 Dec 2026) a 1.3 m by 1.15 m piece of furniture 3.2 m away (20 degrees) took
+// notes about the bare wall above it. A frame 0.6 m by 1.3 m at 3.2 m (11 degrees) and a lamp 0.24 m wide stay in.
+// The 30 degree list for the words keeps every object.
+const THIN_DEG = THREE.MathUtils.degToRad(15);
 // "Background" is decided by size: an object whose box spans more than BACKGROUND_SHARE of the scene's extent on two
 // axes or more (a wall, a floor, a whole scan in one mesh). In the stand-in room these are the floor and the walls.
 const BACKGROUND_SHARE = 0.5;
@@ -674,16 +680,31 @@ function objectIndex() {
   return objects;
 }
 
-// The point of a box nearest a ray (a half-line), by projecting onto the ray and the box in turn. For a box beside
-// the ray this settles in two or three rounds; four are done.
-const _np = new THREE.Vector3(), _nd = new THREE.Vector3();
+// The point of a box nearest a ray (a half-line) in angle as seen from the ray's origin. Each point of the ray has a
+// nearest point of the box; the one of those at the smallest angle is found by a ternary search along the part of the
+// ray beside the box, in ROUNDS steps. The point nearest in distance is not enough: for a box that reaches away from
+// the head, such as the top of a cupboard below the ray, it lay 10.2 degrees off where the box's far edge was 8.0.
+const ROUNDS = 12;
+const _np = new THREE.Vector3(), _nd = new THREE.Vector3(), _corner = new THREE.Vector3();
+function boxAngleAt(ray, box, t, out) {
+  box.clampPoint(ray.at(t, _np), out);
+  _nd.subVectors(out, ray.origin);
+  const len = _nd.length();
+  return len < 1e-9 ? 0 : _nd.dot(ray.direction) / len;            // the cosine: larger is nearer in angle
+}
 function nearestOnBox(ray, box, out) {
-  box.getCenter(out);
-  let t = Math.max(0, _nd.subVectors(out, ray.origin).dot(ray.direction));
-  for (let i = 0; i < 4; i++) {
-    box.clampPoint(ray.at(t, _np), out);
-    t = Math.max(0, _nd.subVectors(out, ray.origin).dot(ray.direction));
+  let lo = Infinity, hi = 0;
+  for (let i = 0; i < 8; i++) {
+    _corner.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z);
+    const t = _nd.subVectors(_corner, ray.origin).dot(ray.direction);
+    lo = Math.min(lo, t); hi = Math.max(hi, t);
   }
+  lo = Math.max(0, lo); hi = Math.max(lo, hi);
+  for (let i = 0; i < ROUNDS; i++) {
+    const a = lo + (hi - lo) / 3, b = hi - (hi - lo) / 3;
+    if (boxAngleAt(ray, box, a, out) < boxAngleAt(ray, box, b, out)) lo = a; else hi = b;
+  }
+  boxAngleAt(ray, box, (lo + hi) / 2, out);
   return out;
 }
 /** Angle in radians from the ray to an object's nearest part (its box), and that point; Infinity for a box around the ray's origin. */
@@ -704,6 +725,12 @@ coneCaster.far = raycaster.far; coneCaster.params.Points.threshold = raycaster.p
 const isIn = (o, node) => { for (; o; o = o.parent) if (o === node) return true; return false; };
 const _cp = new THREE.Vector3(), _hits = [], _q = new THREE.Vector3(), _c = new THREE.Vector3();
 const largest = (box) => { box.getSize(_q); return Math.max(_q.x, _q.y, _q.z); };
+/** Whether the object looks thin from `origin`: the second-largest side of its box against its distance, under THIN_DEG. */
+function thinFrom(e, origin) {
+  e.box.getSize(_q);
+  const second = _q.x + _q.y + _q.z - Math.max(_q.x, _q.y, _q.z) - Math.min(_q.x, _q.y, _q.z);
+  return 2 * Math.atan2(second / 2, e.sphere.center.distanceTo(origin)) < THIN_DEG;
+}
 
 // A point of the object itself near the ray, from `origin`, given `p`, the point of its box nearest the ray. A box is
 // often mostly empty: a vase on a wide base, a lamp with a shade, anything slanted. A ray toward `p` then passes the
@@ -750,7 +777,7 @@ function headAim(source, near) {
       const k = near.get(e.node);
       if (!k || ang < k.angle) near.set(e.node, { name: e.name, node: e.node, angle: ang, origin: ray.origin.clone(), ray: ray.direction.clone(), p: _cp.clone() });
     }
-    if (open && ang <= ABOUT_CONE) _hits.push({ e, ang, p: _cp.clone() });
+    if (open && ang <= ABOUT_CONE && thinFrom(e, ray.origin)) _hits.push({ e, ang, p: _cp.clone() });
   }
   if (!_hits.length) return { plain, about: plain };
   _hits.sort((a, b) => a.ang - b.ang);
@@ -762,8 +789,13 @@ function headAim(source, near) {
     if (!on || angleOf(ray, on.point) > ABOUT_CONE) continue;
     coneCaster.ray.origin.copy(ray.origin);
     coneCaster.ray.direction.subVectors(on.point, ray.origin).normalize();
+    // The point may lie on an edge of the object. A ray at the whole scene toward an edge can pass it by a rounding
+    // error where the ray at the object alone hit it (15 Dec 2026: a frame on a wall, aimed 9 degrees off its middle,
+    // its edge 4.2 degrees off the ray, lost to the wall behind it 1 cm further on). So what counts is that nothing
+    // else is nearer than the point.
     const first = coneCaster.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
-    if (first && isIn(first.object, e.node) && (!hit || first.distance < hit.distance)) return { plain, about: { point: first.point.clone(), objectId: e.name, by: 'cone', size: largest(e.box) } };
+    const clear = !first || isIn(first.object, e.node) || first.distance > on.distance - 0.005;
+    if (clear && (!hit || on.distance < hit.distance)) return { plain, about: { point: on.point.clone(), objectId: e.name, by: 'cone', size: largest(e.box) } };
   }
   return { plain, about: plain };
 }

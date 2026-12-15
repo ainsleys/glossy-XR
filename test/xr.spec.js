@@ -920,6 +920,33 @@ test('in the headset: a note about a thin object in front of a wall attaches to 
   expect((await note(wall.id)).anchor).toEqual(wall.anchor);
 });
 
+// Three more cases of the cone (15 Dec 2026, from a furnished room). A frame 0.6 m wide on the north wall, aimed 9
+// degrees off its middle: its edge is 4.2 degrees off the ray, and a ray at the whole scene toward that edge passed it
+// by a rounding error and went on to the wall. A pipe 4 cm wide with its edge 8 degrees off the ray takes the note. A
+// cupboard 1.3 m by 1.15 m by 1 m against the south wall, with the bare wall above it 8 degrees off its top edge,
+// does not: it looks 31 degrees wide from the head, so the cone leaves it to the centre ray.
+test('in the headset: the cone takes a frame by its edge and a thin pipe 8 degrees off, and leaves a large cupboard to the centre ray', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const FRAME = { name: 'frame', centre: [0, 1.9, -2.96], size: [0.6, 1.3, 0.08] };
+  const PIPE = { name: 'pipe', centre: [-1.5, 1.5, -2], size: [0.04, 0.6, 0.04] };
+  const CUPBOARD = { name: 'cupboard', centre: [0, 0.575, 2.4], size: [1.3, 1.15, 1.0] };
+  const { face, speak } = await thinRoom(page, request, 'xr-thin-large', [FRAME, PIPE, CUPBOARD]);
+  const saved = (n) => n.anchor.original || n.anchor;
+  for (const yaw of [9, -9]) {                                 // level with the frame's middle, 4.9 degrees up
+    await face(yaw, 4.87); await page.waitForTimeout(800);
+    const n = await speak();
+    expect(saved(n).objectId, `${yaw} degrees`).toBe('frame');
+    expect(saved(n).by).toBe('cone');
+    expect(onBox(saved(n), FRAME)).toBe(true);
+  }
+  await face(38.4, 0); await page.waitForTimeout(800);         // the pipe's edge 8 degrees right of the ray
+  const pipe = await speak();
+  expect(saved(pipe).objectId).toBe('pipe');
+  await face(180, -3.1); await page.waitForTimeout(800);       // the south wall, 8 degrees above the cupboard's top edge
+  const wall = await speak();
+  expect(saved(wall).objectId).toBe('wall-south');
+});
+
 // A small thing standing on furniture: the centre ray hits the furniture, which is not background, so the cone does not
 // run and the note is saved on the furniture. Its words may then move it to the small thing (half the furniture's size
 // or less, within 10 degrees of the head ray). North: a dresser 1.2 m wide with a lamp 0.4 m tall on it, 6.5 degrees
