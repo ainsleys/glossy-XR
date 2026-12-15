@@ -687,3 +687,25 @@ test('the viewpoint\'s gaze line points where the author faced', async ({ page, 
   const { forward } = await viewpoint(page);
   [-1, 0, 0].forEach((v, i) => expect(Math.abs(forward[i] - v)).toBeLessThan(0.05));
 });
+
+// 15 Dec 2026: at 2.5 m a hand's wobble crossed the edge of the 4° cone, so a note's label came and went.
+test('a note that is aimed at stays chosen until the aim is well away from it', async ({ page, request }) => {
+  await openProject(page, request, 'sticky-aim');
+  await prepareRecording(page);
+  await lockPointer(page);
+  await aimCamera(page, [0, 1.6, 2], [0, 0.94, -1.2]);
+  await recordWithMouse(page);
+  const id = await page.evaluate(() => [...window.__glossy.markers.keys()][0]);
+  // aim past the mark by a given angle, from 3 m away, and ask which mark the camera's ray chooses
+  const aimOff = (deg) => page.evaluate((deg) => {
+    const g = window.__glossy, c = g.camera, m = [...g.markers.values()][0].mesh.position;
+    c.position.set(m.x, m.y, m.z + 3); c.lookAt(m.x + 3 * Math.tan(deg * Math.PI / 180), m.y, m.z); c.updateMatrixWorld(true);
+    return g.aimMarker(c);
+  }, deg);
+  expect(await aimOff(25)).toBeNull();         // look away first: the mark was under the crosshair when it was made
+  expect(await aimOff(6)).toBeNull();          // outside the 4° cone and not chosen before: no catch
+  expect(await aimOff(3)).toBe(id);            // inside the cone: chosen
+  expect(await aimOff(6)).toBe(id);            // drifted to 6°: still chosen
+  expect(await aimOff(8)).toBeNull();          // well away: let go
+  expect(await aimOff(6)).toBeNull();          // and coming back to 6° does not catch it again
+});

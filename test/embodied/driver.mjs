@@ -262,6 +262,22 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS }) => {
 }, { W, H, FOVY, DROPOUTS });
 
 const project = await (await fetch(`http://localhost:${API_PORT}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'embodied' }) })).json();
+// --model <file>: a model the page loads in place of its built-in room. An .obj takes its .mtl from the same
+// folder when there is one, and the image files that .mtl names when they are there too.
+const MODEL = arg('model', null);
+if (process.argv.includes('--model') && !MODEL) { console.error('--model needs a file'); await shutdown(); process.exit(1); }
+if (MODEL) {
+  const form = new FormData(), file = path.resolve(MODEL);
+  form.append('model', new Blob([fs.readFileSync(file)]), path.basename(file));
+  const mtl = file.replace(/\.obj$/i, '.mtl');
+  if (/\.obj$/i.test(file) && fs.existsSync(mtl)) {
+    form.append('files', new Blob([fs.readFileSync(mtl)]), path.basename(mtl));
+    const images = new Set([...fs.readFileSync(mtl, 'utf8').matchAll(/^\s*(?:map_\w+|bump|disp|decal)\s+(?:-\S+\s+\S+\s+)*(.+?)\s*$/gmi)].map((m) => path.basename(m[1].replace(/\\/g, '/'))));
+    for (const name of images) { const f = path.join(path.dirname(file), name); if (fs.existsSync(f)) form.append('files', new Blob([fs.readFileSync(f)]), name); }
+  }
+  const res = await fetch(`http://localhost:${API_PORT}/api/projects/${project.id}/assets`, { method: 'POST', body: form });
+  if (!res.ok) { console.error(`the model was refused: ${res.status} ${await res.text()}`); await shutdown(); process.exit(1); }
+}
 await page.goto(`http://localhost:${VITE_PORT}/?project=${project.id}`);
 await page.waitForFunction((id) => window.__glossy?.project?.id === id, project.id);
 // A name and consent, which a visitor gives on the page before putting the headset on.
