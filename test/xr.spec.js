@@ -841,3 +841,43 @@ test('in the headset, always recording: the hint for playing shows near a saved 
   await page.waitForTimeout(1500);
   expect(await panelText(page)).not.toContain(t('hint.play'));
 });
+
+test('in the headset, always recording: a steady sign says the page is listening, gives way to a note, and shows only when recording is allowed', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { mic, session } = await alwaysRecording(page, request, 'xr-listening-sign');
+  const sign = t('status.alwaysListening');
+  await mic(false);                                            // silence: the page only listens
+  await expect.poll(session, { timeout: 10_000, intervals: [100] }).toMatchObject({ listening: true, speaking: false });
+  await expect.poll(() => status(page), { timeout: 10_000 }).toBe('');   // "saved" of a note begun before the silence has gone
+  await expect.poll(() => panelText(page), { timeout: 5000 }).toContain(sign);
+  // 8 s of silence: the listening clip is begun again every few seconds, and the sign is on every frame drawn
+  await panelLog.start(page);
+  const starts = await page.evaluate(() => new Promise((res) => { const r = window.__glossy.recorder, seen = new Set([r.startedAt]); const id = setInterval(() => seen.add(r.startedAt), 20); setTimeout(() => { clearInterval(id); res(seen.size); }, 8000); }));
+  expect(starts).toBeGreaterThanOrEqual(3);                    // at least two fresh clips in the time
+  const log = await panelLog.read(page);
+  const without = log.panel.filter(([, s]) => !s.includes(sign));
+  expect(without, JSON.stringify(without)).toEqual([]);
+  // a voice: the note's line takes the place of the sign
+  await mic(true);
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/talking about pot/);
+  expect(await panelText(page)).not.toContain(sign);
+  await mic(false);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
+  await expect.poll(() => panelText(page), { timeout: 10_000 }).toContain(sign);
+  // the consent box unticked: no sign
+  const set = (id, value) => page.evaluate(([id, value]) => { const e = document.querySelector('#' + id); if (e.type === 'checkbox') e.checked = value; else e.value = value; e.dispatchEvent(new Event('change')); }, [id, value]);
+  await set('consent', false);
+  await expect.poll(() => panelText(page), { timeout: 5000 }).not.toContain(sign);
+  await set('consent', true);
+  await expect.poll(() => panelText(page), { timeout: 10_000 }).toContain(sign);
+  // no name: no sign
+  await page.evaluate(() => { document.querySelector('#author').value = ''; });
+  await expect.poll(() => panelText(page), { timeout: 5000 }).not.toContain(sign);
+  await page.evaluate(() => { document.querySelector('#author').value = 'Speaker'; });
+  await expect.poll(() => panelText(page), { timeout: 10_000 }).toContain(sign);
+  // another way of recording: no sign
+  await set('recordMode', 'mic');
+  await expect.poll(() => panelText(page), { timeout: 5000 }).not.toContain(sign);
+  await page.waitForTimeout(2000);
+  expect(await panelText(page)).not.toContain(sign);
+});

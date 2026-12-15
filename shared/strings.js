@@ -73,6 +73,7 @@ export const STRINGS = {
     'status.eraseAtDesk': 'recordings are removed at the desk: ask there to have yours removed',
     'status.chatReceived': 'message from the desk',
     'status.listening': 'listening to you…',
+    'status.alwaysListening': '● listening',
     'status.nothingHeard': 'nothing heard',
     'status.sent': 'sent',
     'status.messageFailed': 'message not sent: {error}',
@@ -234,6 +235,7 @@ export const STRINGS = {
     'status.eraseAtDesk': 'kayıtlar danışmada silinir: kaydınızın silinmesi için danışmaya başvurun',
     'status.chatReceived': 'danışmadan mesaj geldi',
     'status.listening': 'sizi dinliyorum…',
+    'status.alwaysListening': '● dinliyorum',
     'status.nothingHeard': 'hiçbir şey duyulmadı',
     'status.sent': 'gönderildi',
     'status.messageFailed': 'mesaj gönderilemedi: {error}',
@@ -403,6 +405,7 @@ export const TR_REVIEWED = {
   'status.eraseAtDesk': '96f3940b',
   'status.chatReceived': '422008ce',
   'status.listening': '7aec1b16',
+  'status.alwaysListening': '64a21d72',
   'status.nothingHeard': '4d5cfa35',
   'status.sent': 'ca046e5f',
   'status.messageFailed': '0fcac898',
@@ -509,7 +512,7 @@ export const TR_REVIEWED = {
 };
 // Keys in TR_REVIEWED whose current string no person has read yet: a model read them (Claude, asked for by
 // Ainsley Sutherland, 2026-12-14). Take a key out of this list when a person who reads Turkish has read it.
-export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.turn', 'hint.back', 'hint.play'];
+export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening'];
 
 
 /** Eight hex digits of FNV-1a over the string's UTF-16 code units: enough to notice an edit, no dependency. */

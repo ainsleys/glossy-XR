@@ -8,10 +8,10 @@
 import * as THREE from 'three';
 import { unclearReason } from '../../shared/text.js';
 import { t, num, plural, LANGS } from '../../shared/strings.js';
-import { recorder, micState, noteRunning, starting, level, messaging } from './capture.js';
+import { recorder, micState, noteRunning, listening, sess, starting, level, messaging } from './capture.js';
 import { hoverId, nearId, refreshIdleStatus } from './playback.js';
 import {
-  hud, renderer, VISITOR, captured, recordMode, handsPresent, questions, currentQuestion, qIndex,
+  hud, renderer, VISITOR, captured, recordMode, handsPresent, questions, currentQuestion, qIndex, project,
 } from './main.js';
 
 // Interface language for what a contributor reads (shared/strings.js): ?lang=
@@ -87,18 +87,21 @@ const xrPanel = (() => {
   let shown = '';
   const wrap = (text, max) => { const lines = []; let cur = ''; for (const w of String(text).split(/\s+/)) { const t = cur ? cur + ' ' + w : w; if (cur && ctx.measureText(t).width > max) { lines.push(cur); cur = w; } else cur = t; } if (cur) lines.push(cur); return lines; };
   // statusText may hold more than one line, separated by '\n': a held line first, then the current status line.
-  function draw(question, statusText, hint, recording, level = 0) {
-    const key = [question, statusText, hint, recording ? 'R' : '', recording ? Math.round(level * 10) : ''].join('\n');
+  // sign: a short line drawn in grey in place of the status when there is no status, such as the listening sign.
+  function draw(question, statusText, hint, recording, level = 0, sign = '') {
+    if (statusText) sign = '';
+    const key = [question, statusText || sign, hint, recording ? 'R' : '', recording ? Math.round(level * 10) : ''].join('\n');
     if (key === shown) return;
     shown = key;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (!question && !statusText && !hint) { mesh.visible = false; tex.needsUpdate = true; return; }
+    if (!question && !statusText && !sign && !hint) { mesh.visible = false; tex.needsUpdate = true; return; }
     // The lines stack from the top and the dark background is drawn only behind them, so one line of status covers one
     // line's worth of the view (14 Dec 2026: the panel hid the thing being talked about). Every text wraps, so no line
     // is cut at the side edge. When there is no room for all of it the hint gives way, a whole line at a time from the end.
     const W = canvas.width - 80, rows = [];
     ctx.font = '600 46px system-ui, sans-serif'; if (question) for (const l of wrap(question, W).slice(0, 3)) rows.push({ l, font: '600 46px system-ui, sans-serif', color: '#fff', h: 56 });
     ctx.font = '40px system-ui, sans-serif'; if (statusText) for (const l of statusText.split('\n').flatMap((part) => wrap(part, W))) rows.push({ l, font: '40px system-ui, sans-serif', color: recording ? '#ff6b6b' : '#9f9', h: 50 });
+    if (sign) rows.push({ l: sign, font: '34px system-ui, sans-serif', color: '#8a9bb0', h: 46 });
     ctx.font = '30px system-ui, sans-serif'; const hintRows = hint ? wrap(hint, W).slice(0, 3).map((l) => ({ l, font: '30px system-ui, sans-serif', color: '#9ab', h: 38 })) : [];
     const high = (list) => list.reduce((n, r) => n + r.h, 0) + 44 + (recording ? 16 : 0);
     while (hintRows.length && high(rows) + high(hintRows) - 44 + 12 > canvas.height) hintRows.pop();
@@ -199,7 +202,19 @@ function updateXrPanel() {
   if (micState !== 'ready' && !noteRunning()) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
   else if (!hud.consent.checked && !noteRunning()) hint = T('hint.consentNeeded');   // an open microphone, but the box was unticked when the label changed
   const status = hud.status.textContent, held = panelHeld && performance.now() < panelHeld.until && panelHeld.text !== status ? panelHeld.text : '';
-  xrPanel.draw(question, [held, status].filter(Boolean).join('\n'), hint, hud.rec.classList.contains('on'), level);
+  xrPanel.draw(question, [held, status].filter(Boolean).join('\n'), hint, hud.rec.classList.contains('on'), level, listeningSign() ? T('status.alwaysListening') : '');
+}
+
+// The sign that the always-on recording is listening: shown while it may record and nobody is speaking. The listening
+// clip is thrown away and begun again every few seconds, and for a moment between the two listening() is false: the sign
+// stays for LISTEN_GRACE_MS after listening() was last true, so it does not go off and on at each new clip.
+const LISTEN_GRACE_MS = 1500;
+let listenSeenAt = 0;
+function listeningSign() {
+  const may = renderer.xr.isPresenting && recordMode() === 'session' && !!project && !!hud.author.value.trim() && hud.consent.checked && micState === 'ready' && sess.hands;   // the conditions sessionCapture records under
+  if (!may || noteRunning() || messaging) { listenSeenAt = 0; return false; }
+  if (listening()) listenSeenAt = performance.now();
+  return !!listenSeenAt && performance.now() - listenSeenAt < LISTEN_GRACE_MS;
 }
 
 // The one-line key hint under the status, changing with state. Empty in the
