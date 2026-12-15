@@ -191,6 +191,12 @@
           <option value="pinch">pinch and hold</option>
           <option value="voice">speak to start</option>
         </select>
+        <label for="micAgc" title="The browser's automatic gain control on the microphone. Browser default asks for nothing and lets the browser decide. On or off asks for it. It applies the next time the microphone opens, at once when nothing is recording.">Microphone gain</label>
+        <select id="micAgc">
+          <option value="default">browser default</option>
+          <option value="on">automatic gain on</option>
+          <option value="off">automatic gain off</option>
+        </select>
         <div class="row" style="margin-top:4px"><input type="checkbox" id="voiceStart" checked /><label for="voiceStart" style="margin:0" title="Headset with hand tracking and no controller: speaking starts a clip anchored where you look, a pause of about a second ends it. Off: pinch and hold to record.">Start a clip when I speak (hands, headset)</label></div>
       </details>
 

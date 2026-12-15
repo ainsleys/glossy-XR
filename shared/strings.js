@@ -100,6 +100,7 @@ export const STRINGS = {
     'hint.leaveMic': 'look at something, raise the microphone on your left wrist, speak, lower it to save',
     'hint.leaveSession': 'look at something and talk about it; what you say is kept as a note on it',
     'hint.answerSession': 'speak to answer',
+    'hint.sayName': 'say your name to begin',
     'hint.travel': 'to move, slide a thumb forward along your index finger; you go where you look',
     'hint.turn': 'to turn, slide your right thumb along your index finger: toward the tip turns you right, toward the knuckle left',
     'hint.back': 'to go back, slide your {hand} thumb back along your index finger, toward the knuckle',
@@ -262,6 +263,7 @@ export const STRINGS = {
     'hint.leaveMic': 'bir şeye bakın, sol bileğinizdeki mikrofonu kaldırın, konuşun, kaydetmek için indirin',
     'hint.leaveSession': 'bir şeye bakın ve onun hakkında konuşun; söyledikleriniz o şeyin üzerine not olarak kaydedilir',
     'hint.answerSession': 'yanıtlamak için konuşun',
+    'hint.sayName': 'başlamak için adınızı söyleyin',
     'hint.travel': 'ilerlemek için başparmağınızı işaret parmağınız boyunca ileri kaydırın; baktığınız yöne gidersiniz',
     'hint.turn': 'dönmek için sağ başparmağınızı işaret parmağınız boyunca kaydırın: uca doğru sağa, boğuma doğru sola dönersiniz',
     'hint.back': 'geri gitmek için {hand} başparmağınızı işaret parmağınız boyunca geriye, boğuma doğru kaydırın',
@@ -431,6 +433,7 @@ export const TR_REVIEWED = {
   'hint.leaveMic': '84ff83d7',
   'hint.leaveSession': '4e9da814',
   'hint.answerSession': '0ceabfb4',
+  'hint.sayName': '05e4e8f5',
   'hint.travel': 'e03a71c5',
   'hint.turn': '441f6dac',
   'hint.back': '322b9983',
@@ -511,8 +514,8 @@ export const TR_REVIEWED = {
   'html.visitorHelp': '458ce999',
 };
 // Keys in TR_REVIEWED whose current string no person has read yet: a model read them (Claude, asked for by
-// Ainsley Sutherland, 2026-12-14; hint.turn, hint.back, hint.play and status.alwaysListening on 2026-12-15). Take a key out of this list when a person who reads Turkish has read it.
-export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening'];
+// Ainsley Sutherland, 2026-12-14; hint.turn, hint.back, hint.play, hint.sayName and status.alwaysListening on 2026-12-15). Take a key out of this list when a person who reads Turkish has read it.
+export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.sayName', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening'];
 
 
 /** Eight hex digits of FNV-1a over the string's UTF-16 code units: enough to notice an edit, no dependency. */

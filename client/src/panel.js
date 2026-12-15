@@ -191,6 +191,7 @@ const chatPanel = (() => {
   return { mesh, messages, draw, get hot() { return hot; }, set hot(v) { hot = v; } };
 })();
 
+const SAY_NAME_MS = 30_000;
 // What this visitor has already done once (turn: a turn; back: a move backward; play: a note played with a pinch), and
 // blocked: travel forward has been stopped by something in the way (set in travel.js). Reset by forgetLearned when the name changes or the headset session starts.
 const learned = { note: false, travel: false, turn: false, back: false, play: false, blocked: false };
@@ -220,6 +221,15 @@ function updateXrPanel() {
     : learned.blocked && !learned.back && backHand ? T('hint.back', { hand: T('status.hand.' + backHand) })
     : learned.travel && !learned.turn && meta && (loco === 'both' || loco === 'right') ? T('hint.turn') : '';
   if (tip) hint = tip;
+  // The name prompt, for the voice sample (capture.js), alone in the hint rows and above a tip: only when the always-on recording may record (the condition
+  // sessionCapture uses) and no question is waiting, so a first answer is not spoken as a name. It shows until the
+  // first voice is logged, or for SAY_NAME_MS, so the travel and note hints come back for someone who stays silent.
+  // The sample is logged whenever the first voice comes, prompt or not.
+  if (!q && hands && recordMode() === 'session' && !sess.sampled && project && hud.author.value.trim() && hud.consent.checked) {
+    const now = performance.now();
+    if (!sess.askedAt) sess.askedAt = now;
+    if (now - sess.askedAt < SAY_NAME_MS) hint = T('hint.sayName');
+  }
   if (noteRunning()) hint = '';
   if (micState !== 'ready' && !noteRunning()) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
   else if (!hud.consent.checked && !noteRunning()) hint = T('hint.consentNeeded');   // an open microphone, but the box was unticked when the label changed
