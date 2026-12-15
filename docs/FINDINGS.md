@@ -24,7 +24,6 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 | Another person talking in the room becomes a note. With a second voice at 0.35 of the wearer's level and no room noise, each of 7 sentences started a note, and each was transcribed and attached to what the head faced. Lower levels have not been measured. | Emulated headset run (`--second-voice 8`) | High |
 | A sentence that names two things attaches the note to one of them. | Emulated headset run | Medium |
 | If the headset is taken off during a note, the frame loop stops. The note does not end until the headset is worn again. | Code review; not yet reproduced | Low |
-| During silence, nothing on the page shows that it is listening. This may be intended, and the design choice needs to be confirmed. | Emulated headset run | Low |
 | The 2 second pause that ends a note has not been tested on a person's speech. | Not yet tested | Unknown |
 | Echo from playback into the microphone has not been tested on a headset. | Not yet tested | Unknown |
 | In the wrist microphone mode, a hand raised to the temple starts a recording. | Emulated headset run | Low |
@@ -35,7 +34,6 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 |---|---|---|
 | The distance travelled for one thumb swipe varies from about 1 m to nearly 2 m. | Emulated headset runs | Medium |
 | The wearer can stand inside a low tray and can enter a narrow gap between chairs. This is partly a property of the model. | Emulated headset run | Low |
-| The wearer can travel backward, but no hint says how. | Not recorded | Low |
 | One run reported that, for one frame after travel, the view still faced the old direction. | Not yet reproduced | Unknown |
 
 ## Playback
@@ -61,10 +59,9 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 
 | Finding | How it was seen | Severity |
 |---|---|---|
-| There is no hint for turning, for going backward, or for playing a note. | Not recorded | Medium |
 | A hint disappears for good after it is used once. | Not recorded | Low |
-| The "talking about … 5s" line covers other messages, such as a "blocked" message. | Not recorded | Medium |
-| The "saved" line is covered by a hover label or by the next note. | Not recorded | Medium |
+| The back hint on a headset that uses the page's own thumb reading, and the colour of a held line while a note records, have no test. | Not yet tested | Low |
+| Two tests failed once under machine load and passed in every later run: the pose-sample count in the trigger test, and the stop distance in the thumb test. | Test runs | Low |
 
 ## Limits of the emulated headset
 
