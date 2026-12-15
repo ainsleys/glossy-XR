@@ -31,7 +31,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pinchStep, PINCH_CONTACT_M, PINCH_RELEASE_M } from './pinch-rule.mjs';
+import { pinchStep, pinchDelay, PINCH_CONTACT_M, PINCH_RELEASE_M, PINCH_DELAY_MS } from './pinch-rule.mjs';
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
 const arg = (name, dflt) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : dflt; };
@@ -95,7 +95,7 @@ await page.addInitScript((hz) => {
 }, HZ);
 await page.addInitScript({ path: path.join(REPO, 'node_modules/iwer/build/iwer.js') });
 // The pinch rule for a replayed hand, from pinch-rule.mjs, so that the page and the unit test run the same code.
-await page.addInitScript({ content: `window.__pinchStep = (() => { const PINCH_CONTACT_M = ${PINCH_CONTACT_M}, PINCH_RELEASE_M = ${PINCH_RELEASE_M}; return ${pinchStep.toString()}; })();` });
+await page.addInitScript({ content: `window.__pinchRule = (() => { const PINCH_CONTACT_M = ${PINCH_CONTACT_M}, PINCH_RELEASE_M = ${PINCH_RELEASE_M}, PINCH_DELAY_MS = ${PINCH_DELAY_MS}; return { step: ${pinchStep.toString()}, delay: ${pinchDelay.toString()} }; })();` });
 await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
   const dev = new IWER.XRDevice(IWER.metaQuest3);
   dev.installRuntime({ forceInstall: true });
@@ -236,13 +236,16 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
     // The trace holds no pinch events. With `pinch` the replay reads the pinch off the gap between the thumb tip and the
     // index tip (pinch-rule.mjs). A gap rule is wrong for thumb slides: in the 21 Oct Quest 3S session an earlier gap rule
     // gave 15 pinches in 27 s where the headset reported 6 in 20 min. So it is off unless asked for.
-    // The emulator starts a select in the frame where the pinch value leaves 0 and ends it in the frame where the value
-    // returns to 0. So the value is 0 or 1 and changes only when the rule starts or ends a pinch: one start and one end per pinch.
-    const pin = Object.fromEntries(hands.map((side) => [side, { state: {}, value: 0, list: [] }]));
+    // The select comes PINCH_DELAY_MS of trace time after the contact, as on the headset; a contact that opens again
+    // before then gives none. The emulator starts a select in the frame where the pinch value leaves 0 and ends it in the
+    // frame where the value returns to 0. So the value is 0 or 1 and changes only at a select's start and end: one
+    // start and one end per pinch.
+    const pin = Object.fromEntries(hands.map((side) => [side, { state: {}, delay: {}, contact: null, value: 0, list: [] }]));
     B.replaying = true; for (const side of hands) { B.hands[side].lostUntil = 0; dev.hands[side].connected = true; dev.hands[side].updatePinchValue(0); }
     const t0 = frames[0].t, tEnd = frames[frames.length - 1].t, began = performance.now();
-    // Each pinch as { start, end }. Each moment has the page time (performance.now(), the clock of the page's trace and
-    // log), the trace time `t`, the index in the replayed frames of the trace frame before it, and the gap in mm.
+    // Each pinch as { contact, start, end }: the contact by the gap rule, and the select's start and end. Each moment has
+    // the page time (performance.now(), the clock of the page's trace and log), the trace time `t`, the index in the
+    // replayed frames of the trace frame before it, and the gap in mm.
     // An end with `replayEnded` is where the replay stopped with the hand still pinched.
     const pinches = pinch ? Object.fromEntries(hands.map((side) => [side, pin[side].list])) : null;
     B.lastReplay = { began, t0, pinches };
@@ -263,9 +266,10 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
         for (let j = 0; j < 25; j++) { const pa = local(a, a[key].slice(3 * j, 3 * j + 3)), pb = local(b, b[key].slice(3 * j, 3 * j + 3)); const p = mv.at(lerp(pa, pb, k)); J[3 * j] = p[0]; J[3 * j + 1] = p[1]; J[3 * j + 2] = p[2]; }
         B.replayJoints[side] = J;
         if (pinch) {   // set here, before the emulator's frame starts, so the select comes in this same frame
-          const gap = Math.hypot(J[12] - J[27], J[13] - J[28], J[14] - J[29]), p = pin[side], e = window.__pinchStep(p.state, gap);
+          const gap = Math.hypot(J[12] - J[27], J[13] - J[28], J[14] - J[29]), p = pin[side], c = window.__pinchRule.step(p.state, gap), e = window.__pinchRule.delay(p.delay, c, t);
           const at = { page: Math.round(now), t: Math.round(t), frame: i, gapMm: Math.round(gap * 10000) / 10 };
-          if (e === 'start') { p.list.push({ start: at, end: null }); p.value = 1; x.updatePinchValue(1); }
+          if (c === 'start') p.contact = at;
+          if (e === 'start') { p.list.push({ contact: p.contact, start: at, end: null }); p.value = 1; x.updatePinchValue(1); }
           if (e === 'end') { p.list[p.list.length - 1].end = at; p.value = 0; x.updatePinchValue(0); }
         }
       }
