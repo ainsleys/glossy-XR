@@ -6,7 +6,8 @@ import * as THREE from 'three';
 import { SlideDetector } from '../../shared/thumb-slide.js';
 import { STRINGS } from '../../shared/strings.js';
 import { JOINTS } from './hands.js';
-import { renderer, camera, rig, room, loaded, xrHands, hud, log, say, T, learned, project, lock, keys, captured } from './main.js';
+import { say, T, learned } from './panel.js';
+import { renderer, camera, rig, room, loaded, xrHands, hud, log, project, lock, keys, captured } from './main.js';
 
 // ---- walking: floor-following and wall collision (desktop) ----------------
 const EYE_HEIGHT = 1.6, BODY_RADIUS = 0.35, STEP_UP = 0.4;
