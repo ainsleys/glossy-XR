@@ -74,7 +74,10 @@ export class VoiceRecorder {
       if (!rec || rec.state !== 'recording') return resolve(null);
       const durationMs = Math.round(performance.now() - this.startedAt);
       this.stopping = true;
+      let finished = false;
       const done = () => {
+        if (finished) return;                                   // the guard fired and the stop event came after it: the chunks are the next clip's by now
+        finished = true;
         clearTimeout(guard); this.stopping = false;
         const blob = new Blob(this.chunks, { type: rec.mimeType || this.mimeType || 'audio/webm' });
         this.chunks = [];
@@ -87,28 +90,36 @@ export class VoiceRecorder {
   }
 }
 
-// The whole of a headset session, as one recording per microphone stream, sent to the server in pieces while it
-// runs. It is a second MediaRecorder on the stream the clips use, so clips start and stop without a gap in it.
-// A new stream (the browser took the microphone back and gave another) starts a new part. `post(meta, blob)`
-// sends one piece and resolves when the server has it.
+// The whole of a headset session's microphone, sent to the server in pieces while it runs. It is a second
+// MediaRecorder on the stream the clips use, so clips start and stop without a gap in it. A part is one unbroken
+// recording: a new one starts when the stream changes (the browser took the microphone back and gave another), when
+// `key` changes (another project), after stop() (the headset session ended), and after a piece could not be sent.
+// `post(meta, blob)` sends one piece and resolves when the server has it; `key` is merged into `meta`.
 export class SessionAudio {
-  constructor(post) { this.post = post; this.rec = null; this.stream = null; this.part = 0; this.queue = Promise.resolve(); this.sent = 0; this.failed = 0; }
+  constructor(post) { this.post = post; this.rec = null; this.stream = null; this.key = ''; this.part = 0; this.queue = Promise.resolve(); this.sent = 0; this.failed = 0; this.waiting = 0; this.broken = new Set(); }
   get on() { return !!this.rec && this.rec.state === 'recording'; }
-  ensure(stream, mimeType) {
-    if (this.on && this.stream === stream) return;
+  ensure(stream, mimeType, key = {}) {
+    const k = JSON.stringify(key);
+    if (this.on && this.stream === stream && this.key === k && !this.broken.has(this.part - 1)) return;
     this.stop();
     if (!stream || !window.MediaRecorder) return;
     let rec;
     try { rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined); } catch { return; }
-    const meta = { part: this.part++, t0: Math.round(performance.now()), wall: Date.now(), mime: rec.mimeType || mimeType || 'audio/webm' };
+    const meta = { ...key, part: this.part++, t0: Math.round(performance.now()), wall: Date.now(), mime: rec.mimeType || mimeType || 'audio/webm' };
     let seq = 0;
     rec.ondataavailable = (e) => {
       if (!e.data.size) return;
-      const n = seq++;
-      this.queue = this.queue.then(() => this.post({ ...meta, seq: n }, e.data)).then(() => { this.sent++; }, () => { this.failed++; });
+      const piece = { ...meta, seq: seq++ };
+      // pieces go in order; once one of a part is lost the server refuses the rest of it, so they are not sent.
+      // More than MAX_WAITING pieces held back (a long outage) also gives the part up, to bound memory.
+      if (this.broken.has(meta.part)) { this.failed++; return; }
+      if (++this.waiting > SessionAudio.MAX_WAITING) { this.waiting--; this.failed++; this.broken.add(meta.part); this.onlost?.(piece, 'too many pieces waiting'); return; }
+      this.queue = this.queue.then(() => (this.broken.has(meta.part) ? Promise.reject(new Error('part given up')) : this.post(piece, e.data)))
+        .then(() => { this.sent++; }, (err) => { this.failed++; if (!this.broken.has(meta.part)) { this.broken.add(meta.part); this.onlost?.(piece, err.message); } })
+        .then(() => { this.waiting--; });
     };
     try { rec.start(2000); } catch { return; }
-    this.rec = rec; this.stream = stream;
+    this.rec = rec; this.stream = stream; this.key = k;
     this.onpart?.(meta);
   }
   stop() {
@@ -116,3 +127,4 @@ export class SessionAudio {
     if (rec && rec.state !== 'inactive') { try { rec.stop(); } catch { /* the track is gone */ } }
   }
 }
+SessionAudio.MAX_WAITING = 150;   // 2 s pieces: five minutes

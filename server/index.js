@@ -487,28 +487,34 @@ app.get('/api/projects/:id/traces/:session', projectOr404, (req, res) => {
 // laid beside the trace afterwards. Pieces arrive in order; one that arrives twice is acknowledged and not stored again.
 const SESSION_DIR = path.join(DATA_DIR, 'session-audio');
 const sessionName = (s) => String(s).replace(/[^a-z0-9-]/gi, '').slice(0, 40);
+const SESSION_PART_MAX = 512 * 1024 * 1024;   // one part: about 24 hours of speech at the usual 48 kbit/s
+const readSessionMeta = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };   // missing or unreadable: as if the part had not begun
 app.post('/api/projects/:id/session-audio/:session', projectOr404, express.raw({ type: () => true, limit: '8mb' }), (req, res) => {
   const session = sessionName(req.params.session), part = Number(req.query.part) | 0, seq = Number(req.query.seq) | 0;
   if (!session || !Buffer.isBuffer(req.body) || !req.body.length || part < 0 || seq < 0) return res.status(400).json({ error: 'a session, a part, a seq and a body are required' });
   const dir = path.join(SESSION_DIR, req.params.id); fs.mkdirSync(dir, { recursive: true });
   const mime = String(req.query.mime || 'audio/webm').slice(0, 60);
   const base = `${session}-${part}`, metaFile = path.join(dir, `${base}.json`);
-  let meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : null;
+  let meta = readSessionMeta(metaFile);
   if (!meta) {
     if (seq !== 0) return res.status(409).json({ error: 'the first piece of this part has not arrived', expected: 0 });
     meta = { session, part, mime, file: `${base}.${/ogg/.test(mime) ? 'ogg' : /mp4/.test(mime) ? 'm4a' : 'webm'}`, t0: Number(req.query.t0) || 0, wall: Number(req.query.wall) || Date.now(), pieces: 0, bytes: 0 };
+    fs.rmSync(path.join(dir, meta.file), { force: true });   // a part that begins again begins empty
   }
   if (seq < meta.pieces) return res.status(200).json({ stored: 0, pieces: meta.pieces });   // sent again after a lost reply
   if (seq > meta.pieces) return res.status(409).json({ error: 'a piece is missing', expected: meta.pieces });
-  fs.appendFileSync(path.join(dir, meta.file), req.body);
+  if (meta.bytes + req.body.length > SESSION_PART_MAX) return res.status(413).json({ error: 'this part is full; start another' });
+  // The record of the part is written before the audio and replaced in one step, so a stop between the two leaves a
+  // piece counted and missing from the file (a short gap) and never a piece stored twice.
   meta.pieces++; meta.bytes += req.body.length; meta.lastWall = Date.now();
-  fs.writeFileSync(metaFile, JSON.stringify(meta));
+  fs.writeFileSync(`${metaFile}.tmp`, JSON.stringify(meta)); fs.renameSync(`${metaFile}.tmp`, metaFile);
+  fs.appendFileSync(path.join(dir, meta.file), req.body);
   res.status(202).json({ stored: req.body.length, pieces: meta.pieces });
 });
 app.get('/api/projects/:id/session-audio', projectOr404, (req, res) => {
   const dir = path.join(SESSION_DIR, req.params.id);
   if (!fs.existsSync(dir)) return res.json([]);
-  res.json(fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'))).sort((a, b) => a.wall - b.wall));
+  res.json(fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => readSessionMeta(path.join(dir, f))).filter(Boolean).sort((a, b) => a.wall - b.wall));
 });
 app.get('/api/projects/:id/session-audio/:file', projectOr404, (req, res) => {
   const file = path.join(SESSION_DIR, req.params.id, path.basename(req.params.file));

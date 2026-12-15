@@ -1137,6 +1137,7 @@ function stopAll(reason = 'other') {
 function play(id) {
   const m = markers.get(id);
   if (!m) return;
+  if (recOpts.via === 'session' && noteRunning()) { releaseAt = performance.now(); endRecording('playback'); }   // the always-on note ends here, so the played clip is not recorded into it
   if (!m.sound.buffer) return say('status.audioLoading', {}, { hold: 1000 });
   if (listener.context.state === 'suspended') listener.context.resume();
   if (playingId === id) { stopAll('click'); say('status.stopped'); return; }   // click the playing marker again to stop
@@ -1346,7 +1347,7 @@ let starting = null;                 // source whose recording is still waiting 
 let releasedEarly = false;           // trigger/button let go before the microphone was ready
 let recOpts = {};                    // { parent } for a reply
 // The always-on recording (see sessionCapture): its state, and what counts as a recording to the rest of the page.
-const sess = { spokeAt: 0, above: 0, quiet: 0, silent: 0, voiced: 0, low: 0, last: 0 };
+const sess = { spokeAt: 0, above: 0, quiet: 0, silent: 0, voiced: 0, low: 0, last: 0, hands: false, retryAt: 0, floor: 0, floorAt: 0 };
 const headNote = (via) => via === 'mic' || via === 'session';   // a note that lands on what the head rested on
 const listening = () => recorder.isRecording && recOpts.via === 'session' && !sess.spokeAt;
 const noteRunning = () => recorder.isRecording && !listening();
@@ -1424,7 +1425,7 @@ async function beginRecording(source, opts = {}) {
   if (!project) { log('record:blocked', { reason: 'no project', via }); return say('status.noProject'); }
   if (!hud.author.value.trim()) { log('record:blocked', { reason: 'no name', via }); return say('status.noName'); }
   if (!hud.consent.checked) { log('record:blocked', { reason: 'no consent', via }); return say('status.noConsent'); }
-  if ('speechSynthesis' in window) speechSynthesis.cancel();   // never record over our own voice
+  if ('speechSynthesis' in window && opts.via !== 'session') speechSynthesis.cancel();   // never record over our own voice
   starting = source; releasedEarly = false; recOpts = { ...opts, projectId: project.id, via };
   const silent = via === 'session';   // the always-on recording waits for a voice: it says and shows nothing until one comes
   if (!silent) say('status.micStarting');
@@ -1676,6 +1677,7 @@ function onChat(m) {
 }
 async function beginMessage() {
   if (listening()) await dropListening();                     // the always-on recording gives the microphone up for a message
+  else if (recOpts.via === 'session' && noteRunning()) { releaseAt = performance.now(); await endRecording('message'); }
   if (messaging || recorder.isRecording || starting) return;
   messaging = { startedAt: performance.now() }; msgQuiet = 0;
   try { await recorder.start(); } catch (e) { messaging = null; say('status.micBlockedShort', { error: e.message }, { hold: 3000 }); return; }
@@ -2138,16 +2140,20 @@ function voiceStart(now) {
 // is that state. To the rest of the page a listening recorder is not a recording: hints show, notes can be played,
 // a question can be read aloud. It stands down while a note plays or the page speaks, so those are not taken for
 // the visitor.
-const SESSION_ROLL_MS = 2500, SESSION_PAUSE_MS = 2000, SESSION_MAX_MS = 90_000, SESSION_SILENT = 0.02, SESSION_SILENT_MS = 600, SESSION_VOICED_MS = 180, SESSION_DIP_MS = 350;
+const SESSION_ROLL_MS = 2500, SESSION_PAUSE_MS = 2000, SESSION_MAX_MS = 90_000, SESSION_SILENT = 0.02, SESSION_SILENT_MS = 600, SESSION_VOICED_MS = 180, SESSION_DIP_MS = 350, SESSION_VOICE_WINDOW_MS = 1500, SESSION_LISTEN_MAX_MS = 8000, MIC_RETRY_MS = 5000, SESSION_FLOOR_RISE_S = 10;
 const sessionAudio = new SessionAudio(async (meta, blob) => {
-  const url = `/api/projects/${project?.id}/session-audio/${log.session}?part=${meta.part}&seq=${meta.seq}&t0=${meta.t0}&wall=${meta.wall}&mime=${encodeURIComponent(meta.mime)}`;
+  // The address is the project and session the part began in, not the ones current when a piece is sent.
+  const url = `/api/projects/${meta.project}/session-audio/${meta.session}?part=${meta.part}&seq=${meta.seq}&t0=${meta.t0}&wall=${meta.wall}&mime=${encodeURIComponent(meta.mime)}`;
+  // A piece is tried for about a minute (the network of a headset drops for seconds at a time). After that the part
+  // is given up and SessionAudio starts another, so the gap is one minute and not the rest of the session.
   for (let attempt = 0; ; attempt++) {
     try { const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: blob }); if (r.ok) return; if (r.status < 500) throw new Error(`refused: ${r.status}`); }
-    catch (e) { if (attempt >= 3 || /refused/.test(e.message)) throw e; }
-    await new Promise((res) => setTimeout(res, 500 * (attempt + 1)));
+    catch (e) { if (attempt >= 14 || /refused/.test(e.message)) throw e; }
+    await new Promise((res) => setTimeout(res, Math.min(5000, 500 * (attempt + 1))));
   }
 });
 sessionAudio.onpart = (meta) => log('session-audio:start', { part: meta.part, t0: meta.t0, mime: meta.mime });
+sessionAudio.onlost = (meta, error) => log('session-audio:lost', { part: meta.part, seq: meta.seq, error });
 /** Stop the listening clip without keeping it. */
 async function dropListening() {
   if (!listening()) return;
@@ -2157,26 +2163,46 @@ async function dropListening() {
   resetRecordingUi();
 }
 function sessionCapture(now) {
-  const on = renderer.xr.isPresenting && handsPresent() && recordMode() === 'session' && project && hud.author.value.trim() && hud.consent.checked && micState !== 'blocked';
-  if (!on) { if (listening()) dropListening(); if (!renderer.xr.isPresenting || recordMode() !== 'session') sessionAudio.stop(); return; }
-  const others = !!playingId || ('speechSynthesis' in window && speechSynthesis.speaking) || !!messaging;   // sound that is not the visitor telling something
+  // May anything be recorded at all: a headset session, this mode, a project, a name and the consent box. Without
+  // them a note that is running is ended and saved, a listening clip is dropped, and the session recording stops.
+  const may = renderer.xr.isPresenting && recordMode() === 'session' && !!project && !!hud.author.value.trim() && hud.consent.checked;
+  if (!may) {
+    sess.hands = false;
+    if (listening()) dropListening(); else if (recOpts.via === 'session' && recorder.isRecording) { releaseAt = now; endRecording('off'); }
+    sessionAudio.stop();
+    return;
+  }
+  // It begins when hands are tracked (controllers keep their trigger) and then goes on for the session: a headset
+  // that stops reporting the hands for a while must not stop the recording.
+  if (handsPresent()) sess.hands = true;
+  if (!sess.hands) return;
+  const others = !!playingId || ('speechSynthesis' in window && (speechSynthesis.speaking || speechSynthesis.pending)) || !!messaging;   // sound that is not the visitor telling something
   if (!recorder.isRecording) {
     if (starting || recorder.stopping || others) return;
+    if (micState === 'blocked') { if (now - (sess.retryAt || 0) < MIC_RETRY_MS) return; sess.retryAt = now; }   // a refused microphone is asked for again now and then, not given up for the session
     sess.spokeAt = sess.above = sess.quiet = sess.silent = sess.voiced = sess.low = sess.last = 0;
     beginRecording(camera, { via: 'session', anchor: aimPoint(camera) });
     return;
   }
   if (recOpts.via !== 'session') return;
-  sessionAudio.ensure(recorder.stream, recorder.mimeType);
+  sessionAudio.ensure(recorder.stream, recorder.mimeType, { project: project.id, session: log.session });
   const lvl = levelNode ? measureLevel() : 0;
+  // The room's own level. A fixed "this loud is a voice" works in a silent room and nowhere else: with steady noise
+  // just under VOICE_START the page heard a voice all the time and made one note of 90 s (emulated headset, 15 Dec
+  // 2026). The floor follows the level down at once and up slowly (SESSION_FLOOR_RISE_S), so the gaps between words
+  // hold it down while someone talks; a voice, a pause and silence are then measured above it.
+  const fdt = Math.min(0.1, (now - (sess.floorAt || now)) / 1000); sess.floorAt = now;
+  sess.floor = lvl < sess.floor ? (sess.floor + lvl) / 2 : sess.floor + (lvl - sess.floor) * Math.min(1, fdt / SESSION_FLOOR_RISE_S);
+  const vStart = Math.max(VOICE_START, sess.floor * 2.5 + 0.02), vStop = Math.max(VOICE_STOP, sess.floor * 1.6 + 0.01), vSilent = Math.max(SESSION_SILENT, sess.floor * 1.3);
   if (!sess.spokeAt) {
-    if (others) { dropListening(); return; }
+    if (others) { dropListening(); return; }                   // a note that is already running is ended where the sound is started: play() and beginMessage()
     // A voice is SESSION_VOICED_MS of sound above VOICE_START, not all of it in one piece: words with stops in them
     // ("first part here") dip between syllables, and a rule that wanted a quarter second unbroken missed whole
     // sentences (15 Dec 2026: 3 in about 40). Only SESSION_DIP_MS under VOICE_STOP sets the count back.
     const dt = Math.min(100, now - (sess.last || now)); sess.last = now;
-    if (lvl > VOICE_START) { if (!sess.above) sess.above = now; sess.voiced += dt; sess.low = 0; }
-    else if (lvl < VOICE_STOP) { if (!sess.low) sess.low = now; else if (now - sess.low > SESSION_DIP_MS) sess.above = sess.voiced = 0; }
+    if (lvl > vStart) { if (!sess.above) sess.above = now; sess.voiced += dt; sess.low = 0; }
+    else if (lvl < vStop) { if (!sess.low) sess.low = now; else if (now - sess.low > SESSION_DIP_MS) sess.above = sess.voiced = 0; }
+    if (sess.above && now - sess.above > SESSION_VOICE_WINDOW_MS && sess.voiced <= SESSION_VOICED_MS) sess.above = sess.voiced = 0;   // scattered blips over a long time are not a voice
     if (sess.voiced > SESSION_VOICED_MS) {
       sess.spokeAt = sess.above; sess.quiet = 0;              // a voice: from here this clip is a note
       log('record:start', { source: 'session', layer: hud.layer.value, presenting: true, hands: handsPresent(), leadMs: Math.round(sess.spokeAt - recorder.startedAt) });
@@ -2184,15 +2210,18 @@ function sessionCapture(now) {
       recStatusBase = dwell.lead ? T('status.talkingAbout', { object: dwell.lead }) : T('status.talking'); recSecs = -1;
     } else if (!sess.above) {
       // Begin again only out of real silence. A soft first syllable is under VOICE_START, and a clip begun again in
-      // the middle of it lost the first words of the note (15 Dec 2026: "This water pipe came out" kept as "pipe came out").
-      if (lvl < SESSION_SILENT) { if (!sess.silent) sess.silent = now; } else sess.silent = 0;
-      if (sess.silent && now - sess.silent > SESSION_SILENT_MS && now - recorder.startedAt > SESSION_ROLL_MS) dropListening();
+      // the middle of it lost the first words of the note (15 Dec 2026).
+      if (lvl < vSilent) { if (!sess.silent) sess.silent = now; } else sess.silent = 0;
+      // A room that is never silent (a fan, a street) would otherwise never begin again, and the next note would carry
+      // minutes of it: with no sign of a voice the clip is begun again at SESSION_LISTEN_MAX_MS whatever the level.
+      const age = now - recorder.startedAt;
+      if ((sess.silent && now - sess.silent > SESSION_SILENT_MS && age > SESSION_ROLL_MS) || age > SESSION_LISTEN_MAX_MS) dropListening();
     }
     return;
   }
-  if (lvl < VOICE_STOP) { if (!sess.quiet) sess.quiet = now; else if (now - sess.quiet > SESSION_PAUSE_MS) { releaseAt = now; endRecording('pause'); return; } }
+  if (lvl < vStop) { if (!sess.quiet) sess.quiet = now; else if (now - sess.quiet > SESSION_PAUSE_MS) { releaseAt = now; endRecording('pause'); return; } }
   else sess.quiet = 0;
-  if (now - recorder.startedAt > SESSION_MAX_MS) { releaseAt = now; endRecording('cap'); }
+  if (now - sess.spokeAt > SESSION_MAX_MS) { releaseAt = now; endRecording('cap'); }
 }
 
 // ---- desktop fallback ------------------------------------------------------
@@ -2320,7 +2349,7 @@ if (import.meta.env.DEV) window.__glossy = {
   get status() { return hud.status.textContent; }, get lang() { return LANG; },
   get consent() { return { checked: hud.consent.checked, stored: ls.get('glossy.consent', '0') }; },
   get captured() { return captured(); },
-  get session() { return { listening: listening(), speaking: !!sess.spokeAt, audio: { on: sessionAudio.on, part: sessionAudio.part, sent: sessionAudio.sent, failed: sessionAudio.failed } }; },
+  get session() { return { listening: listening(), speaking: !!sess.spokeAt, floor: +sess.floor.toFixed(3), audio: { on: sessionAudio.on, part: sessionAudio.part, sent: sessionAudio.sent, failed: sessionAudio.failed } }; },
   get lastPlacementMs() { return lastPlacementMs; },
   visibleIds: () => [...markers.values()].filter((m) => m.mesh.visible).map((m) => m.record.id),
   fullIds: () => [...markers.values()].filter((m) => m.mesh.visible && m.mesh.userData.full !== false).map((m) => m.record.id),
@@ -2383,6 +2412,7 @@ renderer.setAnimationLoop(() => {
       recStatusBase = T('status.talkingAbout', { object: dwell.lead }); recSecs = -1;
     }
   }
+  else if (anchorSource && !starting && !recorder.isRecording && recOpts.via === 'session' && !sess.spokeAt) resetRecordingUi();   // only listening: nothing was lost, and sessionCapture asks for the microphone again
   else if (anchorSource && !starting && !recorder.isRecording) { log('record:end', { reason: 'track-ended', source: recOpts.via }); resetRecordingUi(); say('status.micStoppedNothingSaved', {}, { hold: 3000 }); }   // the track ended under us (a hold, or the hover text replaces it in the same frame)
   updateHover();
   scaleMarkers();
@@ -2420,7 +2450,7 @@ renderer.setAnimationLoop(() => {
   updateSticks(dt, performance.now());
   updateWristMic(performance.now());
   traceTick(performance.now());
-  if (stats.due) { const line = stats.take(); if (renderer.xr.isPresenting || recorder.isRecording) log('stats', { presenting: renderer.xr.isPresenting, recording: recorder.isRecording, ...line, thumb: thumbTrail.left.length ? thumbTrail.left.filter((s, i, a) => i === a.length - 1 || i % Math.max(1, Math.round(a.length / 15)) === 0).map((s) => [Math.round(s[1] * 1000), Math.round(s[2] * 1000)]) : undefined }); }   // thumb: the left thumb tip along / off the index finger, mm, ~15 Hz over the last second, while a hand is seen
+  if (stats.due) { const line = stats.take(); if (renderer.xr.isPresenting || noteRunning()) log('stats', { presenting: renderer.xr.isPresenting, recording: recorder.isRecording, ...line, thumb: thumbTrail.left.length ? thumbTrail.left.filter((s, i, a) => i === a.length - 1 || i % Math.max(1, Math.round(a.length / 15)) === 0).map((s) => [Math.round(s[1] * 1000), Math.round(s[2] * 1000)]) : undefined }); }   // thumb: the left thumb tip along / off the index finger, mm, ~15 Hz over the last second, while a hand is seen
 
   renderer.render(scene, camera);
 });

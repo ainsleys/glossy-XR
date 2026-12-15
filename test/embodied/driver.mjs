@@ -41,6 +41,7 @@ const SERVE = path.resolve(arg('repo', REPO));   // the checkout whose page and 
 // worn. "sharp": true adds a second frame of the middle of the view at about 22 px per degree, close to the headset.
 const W = 1280, H = 996, FOVY = 96, SHARP_FOVY = 44;
 const HZ = Number(arg('hz', 90)), DRAW_EVERY = Number(arg('draw-every', 9));
+const ROOM_NOISE = Number(arg('room-noise', 0));   // --room-noise <rms>: steady noise in the microphone, 0 to 1 (0.008 is a quiet room with a fan; the default is none)
 const DROPOUTS = !process.argv.includes('--steady-hands');   // --steady-hands: the headset never loses a hand (for calibration runs)
 const WHISPER = arg('whisper-model', path.join(os.homedir(), '.cache/whisper-cpp/ggml-large-v3-turbo-q5_0.bin'));
 fs.mkdirSync(OUT, { recursive: true });
@@ -86,7 +87,7 @@ await page.addInitScript((hz) => {
   window.cancelAnimationFrame = (my) => { clearTimeout(waiting.get(my)); waiting.delete(my); };
 }, HZ);
 await page.addInitScript({ path: path.join(REPO, 'node_modules/iwer/build/iwer.js') });
-await page.addInitScript(({ W, H, FOVY, DROPOUTS }) => {
+await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
   const dev = new IWER.XRDevice(IWER.metaQuest3);
   dev.installRuntime({ forceInstall: true });
   dev.fovy = FOVY * Math.PI / 180;
@@ -94,7 +95,7 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS }) => {
 
   // The microphone: a stream this page owns. It carries silence until say() plays a clip into it.
   let ctx, dest;
-  const audio = () => { if (!ctx) { ctx = new AudioContext(); dest = ctx.createMediaStreamDestination(); const g = ctx.createGain(); g.gain.value = 0; const o = ctx.createOscillator(); o.connect(g).connect(dest); o.start(); } return { ctx, dest }; };
+  const audio = () => { if (!ctx) { ctx = new AudioContext(); dest = ctx.createMediaStreamDestination(); const g = ctx.createGain(); g.gain.value = 0; const o = ctx.createOscillator(); o.connect(g).connect(dest); o.start(); if (ROOM_NOISE > 0) { const b = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * ROOM_NOISE * Math.sqrt(3); const n = ctx.createBufferSource(); n.buffer = b; n.loop = true; n.connect(dest); n.start(); } } return { ctx, dest }; };
   const realGUM = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia = async (c) => (c && c.audio ? audio().dest.stream.clone() : realGUM(c));
 
@@ -259,7 +260,7 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS }) => {
     };
   });
   window.__body = B;
-}, { W, H, FOVY, DROPOUTS });
+}, { W, H, FOVY, DROPOUTS, ROOM_NOISE });
 
 const project = await (await fetch(`http://localhost:${API_PORT}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'embodied' }) })).json();
 // --model <file>: a model the page loads in place of its built-in room. An .obj takes its .mtl from the same
