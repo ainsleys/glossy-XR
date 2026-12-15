@@ -127,6 +127,32 @@ export function cubeObj({ centre, size, name } = OBJ_CUBE) {
 }
 export const objMtl = ({ kd } = OBJ_CUBE) => Buffer.from(`newmtl rust\nKd ${kd.join(' ')}\n`);
 
+/**
+ * A 6 m by 3 m by 6 m room as an OBJ: a floor and four walls, each its own named object, and any number of named boxes
+ * inside it. The room is centred on x = 0, z = 0 with its floor at y = 0, so auto-fit leaves it where it is.
+ * boxes: [{ name, centre: [x, y, z], size: [sx, sy, sz] }], or [{ name, parts: [{ centre, size }, …] }] for one object
+ * made of several boxes, such as a thin pole on a wide flat base, whose bounding box is mostly empty.
+ */
+export function roomObj(boxes = []) {
+  const lines = [], v = [];
+  const quad = (name, corners) => { lines.push(`o ${name}`); const k = v.length; v.push(...corners); lines.push(...corners.map((p) => `v ${p.join(' ')}`), `f ${k + 1} ${k + 2} ${k + 3}`, `f ${k + 1} ${k + 3} ${k + 4}`); };
+  quad('floor', [[-3, 0, -3], [-3, 0, 3], [3, 0, 3], [3, 0, -3]]);
+  quad('wall-north', [[-3, 0, -3], [3, 0, -3], [3, 3, -3], [-3, 3, -3]]);
+  quad('wall-south', [[-3, 0, 3], [-3, 3, 3], [3, 3, 3], [3, 0, 3]]);
+  quad('wall-east', [[3, 0, -3], [3, 0, 3], [3, 3, 3], [3, 3, -3]]);
+  quad('wall-west', [[-3, 0, -3], [-3, 3, -3], [-3, 3, 3], [-3, 0, 3]]);
+  for (const { name, parts, centre, size } of boxes) {
+    lines.push(`o ${name}`);
+    for (const { centre: [x, y, z], size: [sx, sy, sz] } of parts || [{ centre, size }]) {
+      const k = v.length;
+      for (const dx of [-1, 1]) for (const dy of [-1, 1]) for (const dz of [-1, 1]) { const p = [x + (dx * sx) / 2, y + (dy * sy) / 2, z + (dz * sz) / 2]; v.push(p); lines.push(`v ${p.join(' ')}`); }
+      // corners are numbered by (dx, dy, dz) bits: 0 = (-,-,-), 1 = (-,-,+), 2 = (-,+,-), 3 = (-,+,+), 4 = (+,-,-) …
+      for (const t of [[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]]) lines.push(`f ${t.map((i) => k + i + 1).join(' ')}`);
+    }
+  }
+  return Buffer.from(lines.join('\n') + '\n');
+}
+
 // ---- PNG -------------------------------------------------------------------
 
 /** An RGB PNG of a horizontal gradient, w×h, encoded by hand. */

@@ -36,11 +36,29 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 |---|---|---|---|---|
 | `audioUrl` | string | never | server | Path of the recording on this server, `/audio/<id>.webm` (or `.ogg`, `.m4a`, by the uploaded container). |
 | `durationMs` | integer | null when the client did not send it | client | Length of the clip in milliseconds. |
-| `anchor` | object | never | client | Where the clip is pinned in the scene. |
-| `anchor.x` | number | never | client | Scene metres. |
-| `anchor.y` | number | never | client | Scene metres, up. |
-| `anchor.z` | number | never | client | Scene metres. |
-| `anchor.objectId` | string | absent when unset | client | The name of the scene object the anchor sits on, up to 200 characters. |
+| `anchor` | object | never | client, server | Where the clip is pinned in the scene. The server moves it once when the transcript names an object in `nearObjects` (see `anchor.by`). |
+| `anchor.x` | number | never | client, server | Scene metres. |
+| `anchor.y` | number | never | client, server | Scene metres, up. |
+| `anchor.z` | number | never | client, server | Scene metres. |
+| `anchor.objectId` | string | absent when unset | client, server | The name of the scene object the anchor sits on, up to 200 characters. |
+| `anchor.by` | string | absent when the centre ray chose the object, or when the note is on no object | client, server | How the object was chosen. `cone` (client): most of the head's samples on the object came from the 10 degree cone around the head ray, not from the ray hitting it. `words` (server): when the transcript arrived it named an object in `nearObjects`, and the server moved the note to it (`shared/name-words.js`); the anchor is then that object's point in `nearObjects`. When the note is transcribed again it is judged again from `anchor.original`: it goes back there when nothing is named, moves when another object is named, and stays when the same one is named. |
+| `anchor.size` | number | absent when unknown | client, server | The largest side of the object's bounding box, metres, as the client measured it for a head note. After a move, the named object's `nearObjects[].size`. |
+| `anchor.background` | boolean | absent unless true | client | `true` when the object counts as background: its box spans more than half of the scene's extent on two axes (a wall, a floor, a scan in one piece). |
+| `anchor.original` | object | absent unless moved | server | The anchor the note was saved with, before the words moved it, with the same keys as `anchor` other than `original`. |
+| `anchor.original.x` | number | never | server | Scene metres. |
+| `anchor.original.y` | number | never | server | Scene metres, up. |
+| `anchor.original.z` | number | never | server | Scene metres. |
+| `anchor.original.objectId` | string | absent when the note was saved on no object | server | The object the note was saved on. |
+| `anchor.original.by` | string | absent when the centre ray chose it | server | `cone` when the cone chose the object the note was saved on. |
+| `anchor.original.size` | number | absent when unknown | server | As `anchor.size`, for the object the note was saved on. |
+| `anchor.original.background` | boolean | absent unless true | server | As `anchor.background`, for the object the note was saved on. |
+| `nearObjects` | array | empty array when none | client | For a note recorded by the head (the always-recording mode or the wrist microphone), the named objects whose nearest part came within 30 degrees of the head ray while the note was recorded, nearest first, at most 20. In the always-recording mode that is from when the voice began; with the wrist microphone it is the whole clip. The server drops an entry with a missing name or a number that is not finite, and keeps the rest. Objects with generic exporter names and objects counted as background (a box spanning more than half of the scene's extent on two axes) are left out. The server keeps them to match against the transcript. Not exported. |
+| `nearObjects[].objectId` | string | never | client | The object's name, as `anchor.objectId` would carry it. Two objects with one name are two entries. |
+| `nearObjects[].angle` | number | never | client | Degrees, to a tenth: at the moment during the note when the object's bounding box came nearest the head ray, the angle between the ray and a point of the object itself near it. The point is found by rays cast at the object alone, from the box's nearest point toward its middle; when none finds the object, the point and angle are the box's. |
+| `nearObjects[].x` | number | never | client | That point of the object, scene metres. |
+| `nearObjects[].y` | number | never | client | As `x`, up. |
+| `nearObjects[].z` | number | never | client | As `x`. |
+| `nearObjects[].size` | number | absent when unknown | client | The largest side of the object's bounding box, metres. The server compares it with `anchor.size`: a note on an object the centre ray hit moves only to a named object under half that size which came within 10 degrees. |
 | `levels` | object | null when the client measured none, or sent a malformed value | client | How loud the clip's voiced part was, from the client's level meter: four times the RMS of the microphone signal over the analyser's last 512 samples, capped at 1, read once a frame. The voiced part is the frames at or above the level that counts as a pause. Numbers are rounded to three decimals. Null when no level meter ran, when the meter ran but no frame reached the pause level, or when the value the client sent was malformed or out of range (the server stores null and keeps the note). |
 | `levels.mean` | number | never | client | Mean level over the voiced frames. |
 | `levels.peak` | number | never | client | Highest level over the voiced frames. |
@@ -184,7 +202,7 @@ An asset is one file in the scene (`GET /api/projects/:id/assets`, or embedded i
 
 `GET /api/export` returns every project in one document: `{exportedAt, schema: "glossy-xr/all/0.4", projects: [{project, contributions}]}`, where each `project` is in its list form and so carries `annotationCount`. The EDM serialisation exists only per project.
 
-A contribution is the annotation record with some fields renamed and the job details left out. Renamed: `author` is `attribution`, `createdAt` is `timestamp`, `audioUrl` is `audio`, and `transcription.words` is `words`. Left out: `project` (the document says which), `replies` (count the `parent` references), and the whole `transcription` object, so `status`, `detected`, `heard`, `backend`, `model`, `ms`, `cloud`, `unclear`, `raw` and `error` are not exported; the EDM serialisation's provenance sentence says which backend transcribed a clip and whether the cloud fallback ran. `language` is the language the clip was transcribed in when there is one, otherwise the requested language.
+A contribution is the annotation record with some fields renamed and the job details left out. Renamed: `author` is `attribution`, `createdAt` is `timestamp`, `audioUrl` is `audio`, and `transcription.words` is `words`. Left out: `project` (the document says which), `replies` (count the `parent` references), `nearObjects` (the measurement the server matches the transcript against; the result is in `anchor`), and the whole `transcription` object, so `status`, `detected`, `heard`, `backend`, `model`, `ms`, `cloud`, `unclear`, `raw` and `error` are not exported; the EDM serialisation's provenance sentence says which backend transcribed a clip and whether the cloud fallback ran. `language` is the language the clip was transcribed in when there is one, otherwise the requested language.
 
 Clips whose consent was withdrawn stay in the native export with `consent: false`; the EDM serialisation leaves them out. Audio is referenced by path (`audio`), never embedded: fetch it from the same server. An erased clip is gone from both.
 
@@ -207,6 +225,17 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 | `anchor.y` | number | never | Scene metres, up. |
 | `anchor.z` | number | never | Scene metres. |
 | `anchor.objectId` | string | absent when unset | As in the record. |
+| `anchor.by` | string | absent unless set | As in the record. |
+| `anchor.size` | number | absent when unknown | As in the record. |
+| `anchor.background` | boolean | absent unless true | As in the record. |
+| `anchor.original` | object | absent unless moved | As in the record. |
+| `anchor.original.x` | number | never | Scene metres. |
+| `anchor.original.y` | number | never | Scene metres, up. |
+| `anchor.original.z` | number | never | Scene metres. |
+| `anchor.original.objectId` | string | absent when the note was saved on no object | As in the record. |
+| `anchor.original.by` | string | absent unless set | As in the record. |
+| `anchor.original.size` | number | absent when unknown | As in the record. |
+| `anchor.original.background` | boolean | absent unless true | As in the record. |
 | `period` | object | null when unspecified | As in the record. |
 | `period.from` | string | absent when unset | As in the record. |
 | `period.to` | string | absent when unset | As in the record. |
@@ -328,6 +357,10 @@ The names this document describes, checked against the code by `test/unit/schema
     "id", "project", "author", "createdAt", "layer", "consent", "cloudConsent",
     "audioUrl", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
+    "anchor.by", "anchor.size", "anchor.background",
+    "anchor.original", "anchor.original.x", "anchor.original.y", "anchor.original.z", "anchor.original.objectId",
+    "anchor.original.by", "anchor.original.size", "anchor.original.background",
+    "nearObjects", "nearObjects[].objectId", "nearObjects[].angle", "nearObjects[].x", "nearObjects[].y", "nearObjects[].z", "nearObjects[].size",
     "period", "period.from", "period.to", "period.label",
     "pose", "pose[].t", "pose[].p", "pose[].q", "poseSource",
     "hands", "hands.joints", "hands.rate", "hands.frames",
@@ -345,6 +378,9 @@ The names this document describes, checked against the code by `test/unit/schema
   "contribution": [
     "id", "attribution", "timestamp", "layer", "consent", "cloudConsent", "audio", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
+    "anchor.by", "anchor.size", "anchor.background",
+    "anchor.original", "anchor.original.x", "anchor.original.y", "anchor.original.z", "anchor.original.objectId",
+    "anchor.original.by", "anchor.original.size", "anchor.original.background",
     "period", "period.from", "period.to", "period.label",
     "parent", "mode", "prompt", "language", "transcript",
     "words", "words[].w", "words[].s", "words[].e",

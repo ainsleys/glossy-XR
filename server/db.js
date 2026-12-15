@@ -91,6 +91,11 @@ export function openDb(dataDir) {
     ['hands', 'TEXT'],              // hand joints over the clip (headset hand tracking): JSON {joints, rate, frames:[{t,l,r}]}
     ['cloud_consent', 'INTEGER NOT NULL DEFAULT 0'],   // the contributor agreed to cloud transcription, and the project allowed it when the clip was saved
     ['levels', 'TEXT'],             // loudness of the clip's voiced part: JSON {mean, peak, floor}; NULL when the client measured none
+    ['near_objects', 'TEXT'],       // objects that came within 30 degrees of the head ray during the note: JSON [{objectId, angle, x, y, z, size}]
+    ['anchor_original', 'TEXT'],    // the anchor the note was saved with, once the transcript's words moved it: JSON {x, y, z, objectId, by, size, background}
+    ['anchor_by', 'TEXT'],          // how the anchor's object was chosen when not by the centre ray: cone (client) | words (server)
+    ['object_size', 'REAL'],        // largest side of the anchor object's box, metres, as the client measured it
+    ['object_background', 'INTEGER NOT NULL DEFAULT 0'],   // the anchor object spans more than half of the scene on two axes
   ]);
   addCols('projects', [
     ['language', 'TEXT'],           // default transcription language for the project; NULL = detect
@@ -125,10 +130,13 @@ export function openDb(dataDir) {
     detachChildren: db.prepare(`UPDATE annotations SET parent_id = NULL WHERE parent_id = ? AND project_id = ?`),
     insertAnnotation: db.prepare(`
       INSERT INTO annotations (id, project_id, author, created_at, x, y, z, object_id, layer, audio_url, duration_ms, transcript, transcript_status, consent,
-                               parent_id, period, pose, pose_source, prompt, mode, language, hands, cloud_consent, levels)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+                               parent_id, period, pose, pose_source, prompt, mode, language, hands, cloud_consent, levels, near_objects,
+                               anchor_by, object_size, object_background)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     updateAnnotation: db.prepare(`UPDATE annotations SET layer = ?, period = ?, consent = ?, links = ?, language = ? WHERE id = ? AND project_id = ?`),
     setTranscript: db.prepare(`UPDATE annotations SET transcript = ?, transcript_status = ?, transcript_meta = ? WHERE id = ? AND project_id = ?`),
+    moveAnchor: db.prepare(`UPDATE annotations SET x = ?, y = ?, z = ?, object_id = ?, anchor_by = 'words', object_size = ?, object_background = 0, anchor_original = ? WHERE id = ? AND project_id = ?`),
+    restoreAnchor: db.prepare(`UPDATE annotations SET x = ?, y = ?, z = ?, object_id = ?, anchor_by = ?, object_size = ?, object_background = ?, anchor_original = NULL WHERE id = ? AND project_id = ?`),
     listByTranscriptStatus: db.prepare(`${ANN} WHERE a.transcript_status = ? ORDER BY a.created_at`),
     deleteAnnotation: db.prepare(`DELETE FROM annotations WHERE id = ? AND project_id = ?`),
     countAnnotations: db.prepare(`SELECT COUNT(*) AS n FROM annotations`),
@@ -166,7 +174,11 @@ export function openDb(dataDir) {
   });
   const annotationRow = (r) => r && ({
     id: r.id, project: r.project_id, author: r.author, createdAt: r.created_at,
-    anchor: { x: r.x, y: r.y, z: r.z, ...(r.object_id ? { objectId: r.object_id } : {}) },
+    anchor: {
+      x: r.x, y: r.y, z: r.z, ...(r.object_id ? { objectId: r.object_id } : {}), ...(r.anchor_by ? { by: r.anchor_by } : {}),
+      ...(r.object_size ? { size: r.object_size } : {}), ...(r.object_background ? { background: true } : {}), ...(r.anchor_original ? { original: safeJson(r.anchor_original) } : {}),
+    },
+    nearObjects: safeJson(r.near_objects, []),
     period: safeJson(r.period, null),
     parent: r.parent_id || null,
     replies: Number(r.reply_count || 0),
@@ -228,7 +240,8 @@ export function openDb(dataDir) {
         q.insertAnnotation.run(id, projectId, a.author, t, a.x, a.y, a.z, a.objectId ?? null, a.layer || 'default',
           a.audioUrl, a.durationMs ?? null, a.transcript ?? null, a.transcriptStatus ?? (a.transcript ? 'done' : 'pending'), a.consent ? 1 : 0,
           a.parent ?? null, a.period ? JSON.stringify(a.period) : null, a.pose?.length ? JSON.stringify(a.pose) : null,
-          a.pose?.length ? (a.poseSource || null) : null, a.prompt ?? null, a.mode ?? null, a.language ?? null, a.hands ? JSON.stringify(a.hands) : null, a.cloudConsent ? 1 : 0, a.levels ? JSON.stringify(a.levels) : null);
+          a.pose?.length ? (a.poseSource || null) : null, a.prompt ?? null, a.mode ?? null, a.language ?? null, a.hands ? JSON.stringify(a.hands) : null, a.cloudConsent ? 1 : 0, a.levels ? JSON.stringify(a.levels) : null,
+          a.nearObjects?.length ? JSON.stringify(a.nearObjects) : null, a.anchorBy ?? null, a.objectSize ?? null, a.objectBackground ? 1 : 0);
         q.touchProject.run(t, projectId);
         return api.annotations.get(projectId, id);
       },
@@ -246,6 +259,22 @@ export function openDb(dataDir) {
       /** status: pending | done | failed | skipped; meta holds words, model, backend, language, ms, or error */
       setTranscript: (projectId, id, { transcript, status, meta = {} }) => {
         q.setTranscript.run(transcript ?? null, status, JSON.stringify(meta), id, projectId);
+        return api.annotations.get(projectId, id);
+      },
+      /** Moves the note to `to` {x, y, z, objectId, size} and keeps the anchor it was saved with in `original`. Returns the record, or null when there is no such note. */
+      moveAnchor: (projectId, id, to) => {
+        const cur = api.annotations.get(projectId, id);
+        if (!cur) return null;
+        const { original, ...was } = cur.anchor;                 // a note moved before keeps the anchor it was saved with
+        const n = q.moveAnchor.run(to.x, to.y, to.z, to.objectId ?? null, to.size ?? null, JSON.stringify(original || was), id, projectId).changes;
+        return n ? api.annotations.get(projectId, id) : null;
+      },
+      /** Puts back the anchor the note was saved with, before the words moved it. Returns the record, or null when it was not moved. */
+      restoreAnchor: (projectId, id) => {
+        const cur = api.annotations.get(projectId, id);
+        const o = cur?.anchor.original;
+        if (!o) return null;
+        q.restoreAnchor.run(o.x, o.y, o.z, o.objectId ?? null, o.by ?? null, o.size ?? null, o.background ? 1 : 0, id, projectId);
         return api.annotations.get(projectId, id);
       },
       listByTranscriptStatus: (status) => q.listByTranscriptStatus.all(status).map(annotationRow),
