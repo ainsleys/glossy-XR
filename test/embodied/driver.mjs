@@ -7,6 +7,7 @@
 //   node test/embodied/driver.mjs [--port 3400] [--api-port 3310] [--vite-port 5384] [--out test-results/embodied]
 //        [--repo <checkout to serve>] [--gestures <library.json>] [--author <name>] [--steady-hands]
 //        [--hz 90] [--draw-every 9] [--whisper-model ~/.cache/whisper-cpp/ggml-large-v3-turbo-q5_0.bin]
+//        [--room-noise <rms>] [--second-voice <seconds>]
 //   curl -s localhost:3400/act -d '{"look":{"yaw":30,"pitch":-10}}'
 //   curl -s localhost:3400/act -d '{"hand":{"side":"right","pose":"point","pointAt":[640,420]}}'
 //   curl -s localhost:3400/act -d '{"say":"The lamp on the table is broken."}'
@@ -14,6 +15,7 @@
 //   curl -s localhost:3400/checker/state
 //   curl -s localhost:3400/checker/act -d '{"replay":{"trace":"<file.ndjson>","from":0,"to":10}}'   (a recorded trace; not for the actor)
 //   curl -s localhost:3400/checker/set -d '{"thumbSource":"meta"}'   (a setting on the page, by the id of its control)
+//   curl -s localhost:3400/checker/act -d '{"network":{"dropSessionAudioFor":10}}'   (session-audio posts fail for 10 s; not for the actor)
 //   curl -s -X POST localhost:3400/quit
 //
 // It listens on 127.0.0.1 only and refuses requests that come from a web page. It reads a trace file named in a
@@ -42,6 +44,9 @@ const SERVE = path.resolve(arg('repo', REPO));   // the checkout whose page and 
 const W = 1280, H = 996, FOVY = 96, SHARP_FOVY = 44;
 const HZ = Number(arg('hz', 90)), DRAW_EVERY = Number(arg('draw-every', 9));
 const ROOM_NOISE = Number(arg('room-noise', 0));   // --room-noise <rms>: steady noise in the microphone, 0 to 1 (0.008 is a quiet room with a fan; the default is none)
+// --second-voice <seconds>: another person in the room. Every that many seconds a second voice speaks a short sentence into
+// the same microphone at OTHER_LEVEL of the wearer's level. The wearer does nothing. The default is none.
+const SECOND_VOICE = Number(arg('second-voice', 0)), OTHER_LEVEL = 0.35, OTHER_VOICE = 'Daniel';
 const DROPOUTS = !process.argv.includes('--steady-hands');   // --steady-hands: the headset never loses a hand (for calibration runs)
 const WHISPER = arg('whisper-model', path.join(os.homedir(), '.cache/whisper-cpp/ggml-large-v3-turbo-q5_0.bin'));
 fs.mkdirSync(OUT, { recursive: true });
@@ -191,6 +196,8 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
     h.wantAim = [yawWorld - B.head.yaw, pitch];
   };
   B.say = async (b64) => { const { ctx, dest } = audio(); const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)); const buf = await ctx.decodeAudioData(bytes.buffer); const src = ctx.createBufferSource(); src.buffer = buf; src.connect(dest); src.start(); B.speakingUntil = performance.now() + buf.duration * 1000; return buf.duration; };
+  // Another person speaking in the room: the same microphone at a lower level. It does not count as the body speaking.
+  B.sayOther = async (b64, level) => { const { ctx, dest } = audio(); const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)); const buf = await ctx.decodeAudioData(bytes.buffer); const src = ctx.createBufferSource(), g = ctx.createGain(); g.gain.value = level; src.buffer = buf; src.connect(g).connect(dest); src.start(); return buf.duration; };
   // Replay of a recorded trace (the page's own 20 Hz trace format: head in the play area's space, hand
   // joints in scene space, the rig's place and turn). The recorded motion is moved rigidly so that it
   // starts from where this body's head is now. A hand the headset lost in the recording is lost here too.
@@ -311,6 +318,38 @@ await page.evaluate(() => {
   };
 });
 
+// ---- conditions in the room and on the network, set by the run and not by the actor ----
+// The second voice. It uses OTHER_VOICE when macOS lists it and the default voice otherwise. `say -v` with a voice it does
+// not have still exits 0 with the default voice, so the list is read first; a `say -v` that fails also falls back.
+const hasVoice = (name) => { try { return execFileSync('say', ['-v', '?'], { encoding: 'utf8' }).split('\n').some((l) => l.split(/\s{2,}/)[0] === name); } catch { return false; } };
+const OTHER_SENTENCES = ['The train leaves at half past four.', 'Can you pass me the other folder?', 'I think it will rain later today.', 'We still need to buy some bread.', 'The meeting moved to Thursday morning.'];
+const otherVoice = { voice: SECOND_VOICE > 0 && hasVoice(OTHER_VOICE) ? OTHER_VOICE : null, spoken: [] };
+let otherBusy = false;
+async function speakOther() {
+  if (otherBusy || stopping) return; otherBusy = true;
+  try {
+    const text = OTHER_SENTENCES[otherVoice.spoken.length % OTHER_SENTENCES.length], wav = path.join(DATA, `other-${Date.now()}.wav`);
+    const render = (voice) => execFileSync('say', [...(voice ? ['-v', voice] : []), '--file-format=WAVE', '--data-format=LEI16@16000', '-o', wav, '--', text], { stdio: 'ignore' });
+    if (otherVoice.voice) { try { render(otherVoice.voice); } catch { console.error(`say -v ${otherVoice.voice} failed; the second voice uses the default voice`); otherVoice.voice = null; render(null); } }
+    else render(null);
+    const t = await page.evaluate(() => Math.round(performance.now()));
+    const secs = await page.evaluate(([b64, level]) => window.__body.sayOther(b64, level), [fs.readFileSync(wav).toString('base64'), OTHER_LEVEL]);
+    otherVoice.spoken.push({ t, text, secs: +secs.toFixed(1) });
+    fs.rmSync(wav, { force: true });
+  } catch (e) { if (!stopping) console.error(`second voice: ${e.message}`); }
+  finally { otherBusy = false; }
+}
+if (SECOND_VOICE > 0) { if (!otherVoice.voice) console.error(`macOS has no voice ${OTHER_VOICE}; the second voice uses the default voice`); setInterval(speakOther, SECOND_VOICE * 1000); }
+// Dropped session audio: while a drop lasts, every session-audio post from the page fails as if the network were down.
+// The route is put on the page by the first drop, so a run without one sends its requests untouched.
+const SESSION_AUDIO_POST = /\/api\/projects\/[^/]+\/session-audio\/[^/?]+\?/;
+const network = { routed: false, dropUntil: 0, dropped: 0 };
+async function dropSessionAudio(seconds) {
+  if (!(seconds > 0 && seconds <= 600)) throw new Error('dropSessionAudioFor takes seconds, more than 0 and at most 600');
+  if (!network.routed) { await page.route(SESSION_AUDIO_POST, (route) => { if (route.request().method() === 'POST' && Date.now() < network.dropUntil) { network.dropped++; return route.abort('internetdisconnected'); } return route.continue(); }); network.routed = true; }
+  network.dropUntil = Date.now() + seconds * 1000;
+}
+
 // ---- commands ------------------------------------------------------------------
 let frameNo = 0, gestureNo = 0;
 const GESTURES = arg('gestures') ? JSON.parse(fs.readFileSync(arg('gestures'), 'utf8')) : {};
@@ -364,6 +403,10 @@ async function act(cmd, checker = false) {
     const secs = await page.evaluate((b64) => window.__body.say(b64), fs.readFileSync(wav).toString('base64'));
     done.push(`say:${secs.toFixed(1)}s`);
   }
+  if (cmd.network) {   // {"dropSessionAudioFor": seconds}: a condition of the run, so the checker's side only
+    if (!checker) throw new Error('unknown command: network');
+    if (cmd.network.dropSessionAudioFor != null) { await dropSessionAudio(Number(cmd.network.dropSessionAudioFor)); done.push(`network:drop-session-audio:${Number(cmd.network.dropSessionAudioFor)}s`); }
+  }
   if (cmd.replay && !checker) throw new Error('unknown command: replay');   // a trace file is named by the checker's side only (/checker/act)
   if (cmd.gesture) {   // a named gesture from the library of real recordings, played on the hand that made it, wherever the head is now
     const name = typeof cmd.gesture === 'string' ? cmd.gesture : cmd.gesture.name;
@@ -394,16 +437,18 @@ async function act(cmd, checker = false) {
 // For the checker only: what the page and the server hold.
 let lastCount = null;
 async function checkerState() {
-  const pageState0 = await page.evaluate(() => { const g = window.__glossy, B = window.__body; return { lastReplay: B.lastReplay, dropped: B.dropped, frames: B.frames, status: g.status, markers: g.markers.size, pending: g.pending, playingId: g.playingId, handsPresent: g.handsPresent, chatListening: g.chat.listening, rig: [g.rig.position.x, g.rig.position.z, g.rig.rotation.y], head: B.head, hands: { left: { at: B.hands.left.at, pose: B.hands.left.pose, pinch: B.hands.left.pinch }, right: { at: B.hands.right.at, pose: B.hands.right.pose, pinch: B.hands.right.pinch } } }; });
+  const pageState0 = await page.evaluate(() => { const g = window.__glossy, B = window.__body; return { lastReplay: B.lastReplay, dropped: B.dropped, frames: B.frames, status: g.status, markers: g.markers.size, pending: g.pending, playingId: g.playingId, handsPresent: g.handsPresent, chatListening: g.chat.listening, session: g.session, rig: [g.rig.position.x, g.rig.position.z, g.rig.rotation.y], head: B.head, hands: { left: { at: B.hands.left.at, pose: B.hands.left.pose, pinch: B.hands.left.pinch }, right: { at: B.hands.right.at, pose: B.hands.right.pose, pinch: B.hands.right.pinch } } }; });
   // frames a second since the last call here: the page's detectors depend on the rate, and a busy machine lowers it
   const at = Date.now(), pageState = { ...pageState0, hz: lastCount ? +((pageState0.frames - lastCount.frames) / ((at - lastCount.at) / 1000)).toFixed(1) : null }; lastCount = { frames: pageState0.frames, at };
   await page.evaluate(() => window.__glossy.log.flush?.());
   const get = async (p) => (await fetch(`http://localhost:${API_PORT}/api/projects/${project.id}/${p}`)).json();
-  const [annotations, events] = await Promise.all([get('annotations'), get('events')]);
+  const [annotations, events, sessionAudio] = await Promise.all([get('annotations'), get('events'), get('session-audio')]);
   const kinds = {}; for (const e of events) kinds[e.kind] = (kinds[e.kind] || 0) + 1;
   return { page: pageState, annotations: annotations.map((a) => ({ id: a.id, author: a.author, at: a.anchor && [a.anchor.x, a.anchor.y, a.anchor.z], objectId: a.anchor?.objectId, ms: a.durationMs, transcript: a.transcript, source: a.poseSource })), events: kinds,
     recordStarts: events.filter((e) => e.kind === 'record:start').map((e) => ({ t: e.t, source: e.data.source })), micro: events.filter((e) => e.kind === 'input:microgesture').map((e) => ({ t: e.t, hand: e.data.hand, gesture: e.data.gesture })), moves: events.filter((e) => e.kind === 'move').length, dropped: pageState.dropped,
-      thumb: events.filter((e) => e.kind === 'input:thumb').map((e) => ({ t: e.t, hand: e.data.hand, intent: e.data.intent, source: e.data.source })), played: events.filter((e) => e.kind === 'play:start').map((e) => e.data), pageErrors };
+      thumb: events.filter((e) => e.kind === 'input:thumb').map((e) => ({ t: e.t, hand: e.data.hand, intent: e.data.intent, source: e.data.source })), played: events.filter((e) => e.kind === 'play:start').map((e) => e.data), pageErrors,
+    sessionAudio: { parts: sessionAudio.map((p) => ({ part: p.part, pieces: p.pieces, bytes: p.bytes })), lost: events.filter((e) => e.kind === 'session-audio:lost').map((e) => e.data), dropping: Date.now() < network.dropUntil, droppedRequests: network.dropped },
+    secondVoice: SECOND_VOICE > 0 ? { every: SECOND_VOICE, voice: otherVoice.voice || 'default', level: OTHER_LEVEL, spoken: otherVoice.spoken } : null };
 }
 
 const server = http.createServer(async (req, res) => {
