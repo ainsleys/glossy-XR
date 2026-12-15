@@ -47,7 +47,7 @@ function updateLevel() {
   if (levelNode) {
     level = measureLevel();
     recPeak = Math.max(recPeak, level);
-    if (!listening() && !messaging) voicedSample(level, performance.now());
+    if (recOpts.via !== 'session' && !messaging) voicedSample(level, performance.now());   // the always-on recording counts its voiced frames in sessionCapture, from where the voice began
   }
   hud.level.classList.add('on');
   hud.levelBar.style.width = `${Math.round(level * 100)}%`;
@@ -56,9 +56,11 @@ function updateLevel() {
   if (secs !== recSecs) { recSecs = secs; say('status.recTimer', { base: recStatusBase, secs }); }
 }
 // The level over the voiced part of the clip being recorded: the frames at or above the level that counts as a pause
-// (sess.vStop in the always-on recording, VOICE_STOP otherwise). It uses the level updateLevel measured, so there is
-// no second meter. t0 and t1 are the page clock (performance.now()), the clock of the trace and the session audio.
-// floor is the room's level when the voice began; only the always-on recording follows it, so it is null elsewhere.
+// (sess.vStop in the always-on recording, VOICE_STOP otherwise). It uses the level the page already measures for the
+// voice detector (measureLevel), so there is no second meter. In the always-on recording sessionCapture counts frames
+// from sess.above, where the voice began, and starts the count again whenever sess.above goes back to 0. t0 is the
+// first voiced frame and t1 the last, on the page clock (performance.now()), the clock of the trace and the session
+// audio. floor is the room's level when the voice began; only the always-on recording follows it, so it is null elsewhere.
 const voiced = { sum: 0, n: 0, peak: 0, t0: 0, t1: 0, floor: null };
 function voicedReset() { voiced.sum = voiced.n = voiced.peak = voiced.t0 = voiced.t1 = 0; voiced.floor = null; }
 function voicedSample(lvl, now) {
@@ -91,9 +93,12 @@ function attachLevel(stream) {
 }
 // What the browser gave for each new microphone stream, since the processing it applies (echo cancellation, noise
 // suppression, automatic gain) changes the levels and the audio that later analysis reads. The device id is left out.
+// The track's label is not kept either: the label of a Bluetooth or USB microphone often contains its owner's name, and
+// the session log goes to the server. Only the kind of device the label names is logged.
+const labelKind = (label = '') => (/bluetooth|airpods|hands-?free/i.test(label) ? 'bluetooth' : /usb/i.test(label) ? 'usb' : /built-?in|internal|integrated/i.test(label) ? 'builtin' : 'other');
 recorder.onstream = (stream) => {
   const track = stream.getAudioTracks()[0], s = track?.getSettings?.() || {};
-  log('mic:settings', { echoCancellation: s.echoCancellation, noiseSuppression: s.noiseSuppression, autoGainControl: s.autoGainControl, channelCount: s.channelCount, sampleRate: s.sampleRate, label: track?.label, agc: recorder.agc });
+  log('mic:settings', { echoCancellation: s.echoCancellation, noiseSuppression: s.noiseSuppression, autoGainControl: s.autoGainControl, channelCount: s.channelCount, sampleRate: s.sampleRate, labelKind: labelKind(track?.label), agc: recorder.agc });
 };
 // The gain setting (main.js) applies to the next stream. With the microphone open and nothing recording, the stream is
 // closed and opened again now, so the change applies at once. Otherwise it applies the next time the microphone opens.
@@ -112,7 +117,7 @@ let releasedEarly = false;           // trigger/button let go before the microph
 let recOpts = {};                    // { parent } for a reply
 // The always-on recording (see sessionCapture): its state, and what counts as a recording to the rest of the page.
 const VOICE_STOP_LEVEL = 0.06;   // VOICE_STOP, which is declared further down with the voice-start rule
-const sess = { spokeAt: 0, above: 0, quiet: 0, silent: 0, voiced: 0, low: 0, last: 0, hands: false, retryAt: 0, floor: 0, floorAt: 0, winAt: 0, winMin: 0, winMax: 0, heard: false, hold: false, vStop: VOICE_STOP_LEVEL, sampled: false };   // sampled: this headset session's voice sample is logged (main.js clears it at the session's start)
+const sess = { spokeAt: 0, above: 0, quiet: 0, silent: 0, voiced: 0, low: 0, last: 0, hands: false, retryAt: 0, floor: 0, floorAt: 0, winAt: 0, winMin: 0, winMax: 0, heard: false, hold: false, vStop: VOICE_STOP_LEVEL, sampled: false, askedAt: 0 };   // sampled: this headset session's voice sample is logged; askedAt: when the panel first asked for the name (panel.js). main.js clears both at the session's start
 const headNote = (via) => via === 'mic' || via === 'session';   // a note that lands on what the head rested on
 const listening = () => recorder.isRecording && recOpts.via === 'session' && !sess.spokeAt;
 const noteRunning = () => recorder.isRecording && !listening();
@@ -268,7 +273,7 @@ async function endRecording(reason = 'release') {
   resetRecordingUi();
   log('record:end', { reason, source: opts.via, durationMs: heldMs, hands: handsSummary(hands), about: headNote(opts.via) && !parentRec ? { object: objectId, first: opts.anchor?.objectId, rested: dwellAnchor()?.scores } : undefined });
   // The first voice of a headset session in the always-on recording is a known sample of the wearer's voice (the panel
-  // asked for their name), so later analysis can tell it from other voices. Whatever was said, it is logged once, and
+  // asks for their name, unless a question is waiting), so later analysis can tell it from other voices. Whatever was said, it is logged once, and
   // the clip goes on to be an ordinary note.
   if (opts.via === 'session' && !sess.sampled && levels) { sess.sampled = true; log('session:voice-sample', levels); }
   if (!clip) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'too short', source: opts.via, durationMs: heldMs }); return setStatus(''); }   // quietly: a slipped pinch is not worth a message (the wearer, 21 Oct)
@@ -574,9 +579,10 @@ function sessionCapture(now) {
     if (lvl > vStart && sess.heard) { if (!sess.above) sess.above = now; sess.voiced += dt; sess.low = 0; }
     else if (lvl < vStop) { if (!sess.low) sess.low = now; else if (now - sess.low > SESSION_DIP_MS) sess.above = sess.voiced = 0; }
     if (sess.above && now - sess.above > SESSION_VOICE_WINDOW_MS && sess.voiced <= SESSION_VOICED_MS) sess.above = sess.voiced = 0;   // scattered blips over a long time are not a voice
+    if (sess.above) voicedSample(lvl, now); else voicedReset();   // the start of a voice is counted before it is known to be one
     if (sess.voiced > SESSION_VOICED_MS) {
       sess.spokeAt = sess.above; sess.quiet = 0;              // a voice: from here this clip is a note
-      voiced.t0 = sess.spokeAt; voiced.floor = sess.floor;      // the voiced part begins where the voice was first heard, over the room's level then
+      voiced.floor = sess.floor;                               // the room's level when the voice began
       log('record:start', { source: 'session', layer: hud.layer.value, presenting: true, hands: handsPresent(), leadMs: Math.round(sess.spokeAt - recorder.startedAt) });
       cursor.visible = true; hud.rec.classList.add('on');
       recStatusBase = dwell.lead ? T('status.talkingAbout', { object: dwell.lead }) : T('status.talking'); recSecs = -1;
@@ -591,6 +597,7 @@ function sessionCapture(now) {
     }
     return;
   }
+  voicedSample(lvl, now);
   if (lvl < vStop) { if (!sess.quiet) sess.quiet = now; else if (now - sess.quiet > SESSION_PAUSE_MS) { releaseAt = now; endRecording('pause'); return; } }
   else sess.quiet = 0;
   if (now - sess.spokeAt > SESSION_MAX_MS) { releaseAt = now; endRecording('cap'); }

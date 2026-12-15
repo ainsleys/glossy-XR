@@ -129,7 +129,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
-renderer.xr.addEventListener('sessionstart', () => { log('xr:start'); learned.note = learned.travel = false; sess.sampled = false; });   // each headset session asks for one voice sample
+renderer.xr.addEventListener('sessionstart', () => { log('xr:start'); learned.note = learned.travel = false; sess.sampled = false; sess.askedAt = 0; });   // each headset session asks for one voice sample
 renderer.xr.addEventListener('sessionend', () => { log('xr:end'); resetPush(); });
 document.body.appendChild(renderer.domElement);
 const vrButton = VRButton.createButton(renderer, { optionalFeatures: ['hand-tracking'] });   // hands, when the headset tracks them, are part of a clip
@@ -771,6 +771,7 @@ if (import.meta.env.DEV) window.__glossy = {
   ghost, viewpoint: { get visible() { return viewpoint.visible; }, get headShown() { return viewpoint.headShown; }, get position() { return viewpoint.position; }, get forward() { return viewpoint.forward; } }, xrHands, get handsPresent() { return handsPresent(); }, log, microgesture: (hand, gesture) => queuedMicro.push([hand, gesture]),
   chat: { begin: beginMessage, end: endMessage, toggle: toggleMessage, get listening() { return !!messaging; }, get messages() { return chatPanel.messages; }, panel: chatPanel },
   wristMic, tracer,
+  handRay: (side) => { const c = xrControllers.find((x) => x.userData.handedness === side && x.visible); if (!c) return null; aimRay(c); return [...raycaster.ray.origin.toArray(), ...raycaster.ray.direction.toArray()]; },   // the ray the page aims with, for comparing with the trace
   debugHead() { headWorld(); const xr = renderer.xr.getCamera(); const d1 = new THREE.Vector3(); xr.getWorldDirection(d1); const d2 = new THREE.Vector3(); camera.getWorldDirection(d2); const d3 = new THREE.Vector3(); camera.updateWorldMatrix(true, false); camera.getWorldDirection(d3); return { fwd: [+_fwd.x.toFixed(3), +_fwd.z.toFixed(3)], xrCam: [+d1.x.toFixed(3), +d1.z.toFixed(3)], userCam: [+d2.x.toFixed(3), +d2.z.toFixed(3)], userCamUpdated: [+d3.x.toFixed(3), +d3.z.toFixed(3)], rigYaw: +((rig.rotation.y * 180) / Math.PI).toFixed(1), xrParent: xr.parent?.type || null, camParent: camera.parent?.type || null }; },
 };
 

@@ -682,29 +682,38 @@ test('in the headset, always recording: a session-audio piece the server refuses
   expect((await session()).audio.on).toBe(true);
 });
 
-test('in the headset, always recording: the panel asks for the name, and the first voice is logged once as the wearer\'s voice sample', async ({ page, request }) => {
-  test.setTimeout(90_000);
-  const project = await openProject(page, request, 'xr-voice-sample');
+// A headset session in the always-recording mode with the fake microphone muted, so the test decides when the first
+// voice comes. `before` runs on the flat page before entering (an interview question, say).
+async function enterMuted(page, request, name, before) {
+  const project = await openProject(page, request, name);
   await prepareRecording(page, 'Speaker');
+  if (before) await before(project);
   await page.waitForFunction(() => window.__glossy.recorder.stream, null, { timeout: 10_000 });   // the consent tick opened the microphone
   const mic = (on) => page.evaluate((on) => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = on; }, on);
-  await mic(false);                                            // silent until the prompt has been seen
+  await mic(false);
   await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; });
   await page.locator('#VRButton').click();
   await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
   await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
   await page.evaluate(() => { const d = window.__xr; d.position.set(0, 1.6, 0.6); const p = -0.35; d.quaternion.set(Math.sin(p / 2), 0, 0, Math.cos(p / 2)); d.hands.left.position.set(-0.3, 1.0, 0.4); });
-  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.text), { timeout: 10_000 }).toContain(t('hint.sayName'));
   const events = async () => { await page.evaluate(() => window.__glossy.log.flush()); return (await request.get(`${API}/api/projects/${project.id}/events`)).json(); };
+  const panel = () => page.evaluate(() => window.__glossy.xrPanel.text);
+  return { project, mic, events, panel };
+}
 
-  // the first voice: an ordinary note, and the sample
+test('in the headset, always recording: the panel asks for the name, and the first voice, one short word, is logged once as the wearer\'s voice sample', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { project, mic, events, panel } = await enterMuted(page, request, 'xr-voice-sample');
+  await expect.poll(panel, { timeout: 10_000 }).toContain(t('hint.sayName'));
+
+  // the first voice is one short word: the microphone goes quiet about half a second after the voice began
   await mic(true);
-  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
-  await page.waitForTimeout(1500);
+  await expect.poll(() => page.evaluate(() => window.__glossy.session.speaking), { timeout: 15_000, intervals: [50] }).toBe(true);
+  await page.waitForTimeout(400);
   await mic(false);
-  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);   // an ordinary note
   await expect.poll(async () => (await events()).filter((e) => e.kind === 'session:voice-sample').length, { timeout: 10_000 }).toBe(1);
-  expect(await page.evaluate(() => window.__glossy.xrPanel.text)).not.toContain(t('hint.sayName'));   // the normal hint is back
+  await expect.poll(panel, { timeout: 5000 }).not.toContain(t('hint.sayName'));   // the normal hint is back
 
   // a second voice is a note and no second sample
   await mic(true);
@@ -717,14 +726,47 @@ test('in the headset, always recording: the panel asks for the name, and the fir
   expect(samples).toHaveLength(1);
   const s = samples[0].data;
   console.log('voice sample', JSON.stringify(s));
-  expect(s.t0).toBeLessThan(s.t1);
-  expect(s.t1 - s.t0).toBeGreaterThan(1000);                  // about the 1.5 s the microphone was on
+  expect(s.t1 - s.t0).toBeGreaterThan(500);
+  for (const k of ['mean', 'peak', 'floor']) expect(typeof s[k]).toBe('number');
   expect(s.peak).toBeGreaterThanOrEqual(s.mean);
   expect(s.mean).toBeGreaterThan(s.floor);
-  expect(s.floor).toBeGreaterThanOrEqual(0);
+  // the sums start where the voice began, before the page knew it was a voice: 180 ms of voice come before record:start
   const firstStart = ev.find((e) => e.kind === 'record:start' && e.data.source === 'session');
-  expect(s.t0).toBeLessThanOrEqual(firstStart.t);              // the page clock: the voice began before the note was logged as started
+  expect(firstStart.t - s.t0).toBeGreaterThanOrEqual(150);
   expect(samples[0].t).toBeGreaterThanOrEqual(s.t1);           // logged when the stretch had ended
+  const [first] = await listAnnotations(request, project.id);
+  expect(first.levels).toMatchObject({ peak: s.peak, mean: s.mean, floor: s.floor });   // the note's levels are the sample's
+});
+
+test('in the headset, always recording: with an interview question waiting the panel does not ask for the name, and the first voice answers question 1', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const question = 'Where did the family eat in summer?';
+  const { project, mic, events, panel } = await enterMuted(page, request, 'xr-voice-sample-question', async (p) => {
+    await request.patch(`${API}/api/projects/${p.id}`, { data: { script: { questions: [{ text: question }, { text: 'What grew in the orchard?' }] } } });
+    await expect(page.locator('#question')).toHaveText(/2 questions/);
+    await page.check('#interview');
+  });
+  await expect.poll(panel, { timeout: 10_000 }).toContain(`1/2 · ${question}`);
+  await expect.poll(panel, { timeout: 5000 }).toContain(t('hint.answerSession'));
+  await page.waitForTimeout(1000);
+  expect(await panel()).not.toContain(t('hint.sayName'));
+  await mic(true);
+  await expect.poll(() => page.evaluate(() => window.__glossy.session.speaking), { timeout: 15_000 }).toBe(true);
+  await page.waitForTimeout(1200);
+  await mic(false);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
+  const [note] = await listAnnotations(request, project.id);
+  expect(note).toMatchObject({ prompt: question, mode: 'interview' });
+  await expect.poll(async () => (await events()).filter((e) => e.kind === 'session:voice-sample').length, { timeout: 10_000 }).toBe(1);   // the sample is logged all the same
+});
+
+test('in the headset, always recording: the name prompt gives way to the usual hints after 30 s without a voice', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { panel } = await enterMuted(page, request, 'xr-voice-sample-timeout');
+  await expect.poll(panel, { timeout: 10_000 }).toContain(t('hint.sayName'));
+  await expect.poll(panel, { timeout: 40_000, intervals: [1000] }).toContain(t('hint.leaveSession'));
+  expect(await panel()).not.toContain(t('hint.sayName'));
+  expect(await panel()).toContain(t('hint.travel'));
 });
 
 test('in the headset, always recording: a saved note carries the mean and peak level of its voiced part and the room\'s level, and so does its export', async ({ page, request }) => {
@@ -745,36 +787,42 @@ test('in the headset, always recording: a saved note carries the mean and peak l
   expect(exported.contributions[0].levels).toEqual(note.levels);
 });
 
-test('in the headset: each trace line carries the target ray of a tracked hand, and null for a hand that is not tracked', async ({ page, request }) => {
+test('in the headset: each trace line carries the target ray of a tracked hand, the ray the page aims with, in scene space, and null for a hand that is not tracked', async ({ page, request }) => {
   test.setTimeout(60_000);
   const project = await openProject(page, request, 'xr-trace-rays');
   await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; });
   await page.locator('#VRButton').click();
   await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
   await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
+  // the play area moved and turned, as travel does (stepRig, turnRig), so scene space and the rig's own space differ
+  await page.evaluate(() => { const r = window.__glossy.rig; r.position.set(1.2, 0, -0.8); r.rotation.y = 0.7; });
   const session = await page.evaluate(() => window.__glossy.log.session);
-  // read from the test server's data directory: GET /api/projects/:id/traces/:session answers 500 when GLOSSY_DATA is a relative path, as it is here (res.sendFile wants an absolute one)
-  const file = `.test-data/traces/${project.id}/${session}.ndjson`;
-  const lines = async () => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
-  await expect.poll(async () => (await lines()).filter((f) => f.l && f.r).length, { timeout: 10_000 }).toBeGreaterThan(5);
+  const lines = async () => { const r = await request.get(`${API}/api/projects/${project.id}/traces/${session}`); expect(r.status()).toBeLessThan(500); return r.ok() ? (await r.text()).trim().split('\n').map((l) => JSON.parse(l)) : []; };
+  const tMoved = await page.evaluate(() => performance.now());
+  await expect.poll(async () => (await lines()).filter((f) => f.t > tMoved + 200 && f.l && f.r).length, { timeout: 10_000 }).toBeGreaterThan(5);
+  // the ray the page aims with, at about the same time as a trace frame (the hands hold still)
+  const aim = await page.evaluate(() => ({ t: performance.now(), l: window.__glossy.handRay('left'), r: window.__glossy.handRay('right') }));
   // the left hand leaves the headset's view
   await page.evaluate(() => { window.__xr.hands.left.connected = false; });
   const tLost = await page.evaluate(() => performance.now());
   await expect.poll(async () => (await lines()).filter((f) => f.t > tLost + 200).length, { timeout: 10_000 }).toBeGreaterThan(5);
   const frames = await lines();
   const unit = (ray) => Math.hypot(ray[3], ray[4], ray[5]);
-  const both = frames.filter((f) => f.l && f.r);
+  const both = frames.filter((f) => f.t > tMoved + 200 && f.t < tLost && f.l && f.r);
   for (const f of both) {
     for (const ray of [f.lray, f.rray]) {
       expect(ray).toHaveLength(6);
-      expect(ray.every(Number.isFinite)).toBe(true);
       expect(Math.abs(unit(ray) - 1)).toBeLessThan(0.01);
       expect(ray.every((x) => Math.round(x * 1000) / 1000 === x)).toBe(true);   // rounded to 3 decimals
     }
   }
-  console.log('a frame with both hands', JSON.stringify({ lray: both[0].lray, rray: both[0].rray, wristL: both[0].l.slice(0, 3), wristR: both[0].r.slice(0, 3) }));
+  const near = both.reduce((a, b) => (Math.abs(b.t - aim.t) < Math.abs(a.t - aim.t) ? b : a));
+  console.log('trace', JSON.stringify({ dt: Math.round(near.t - aim.t), lray: near.lray, rray: near.rray, aimL: aim.l.map((x) => +x.toFixed(3)), aimR: aim.r.map((x) => +x.toFixed(3)) }));
+  for (const [ray, ref] of [[near.lray, aim.l], [near.rray, aim.r]]) {
+    expect(Math.hypot(ray[0] - ref[0], ray[1] - ref[1], ray[2] - ref[2])).toBeLessThan(0.03);   // origin within 3 cm
+    const cos = ray[3] * ref[3] + ray[4] * ref[4] + ray[5] * ref[5];
+    expect(Math.acos(Math.min(1, cos)) * 180 / Math.PI).toBeLessThan(3);                      // direction within 3 degrees
+  }
   const lost = frames.filter((f) => f.t > tLost + 200);
   for (const f of lost) { expect(f.l).toBeNull(); expect(f.lray).toBeNull(); expect(f.rray).toHaveLength(6); }
-  // the ray starts at the hand: within 20 cm of the wrist joint
-  for (const f of both.slice(0, 5)) expect(Math.hypot(f.rray[0] - f.r[0], f.rray[1] - f.r[1], f.rray[2] - f.r[2])).toBeLessThan(0.2);
 });

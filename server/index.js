@@ -167,7 +167,8 @@ function parseHands(v) {
 }
 
 // levels: { mean, peak, floor } over the clip's voiced part, from the client's level meter (0 to 1); floor is null where the
-// client does not follow the room's level. null when the client sent none (no meter ran, or an older client).
+// client does not follow the room's level. null when the client sent none (no meter ran, no frame reached the pause
+// level, or an older client). It throws on a malformed value; validateAnnotation then stores null and keeps the note.
 function parseLevels(v) {
   if (v === undefined || v === null || v === '') return null;
   const o = typeof v === 'string' ? JSON.parse(v) : v;
@@ -201,7 +202,7 @@ function validateAnnotation(body, projectId) {
   let hands = null;
   try { hands = parseHands(body.hands); } catch (e) { errors.push('hands: ' + e.message); }
   let levels = null;
-  try { levels = parseLevels(body.levels); } catch (e) { errors.push('levels: ' + e.message); }
+  try { levels = parseLevels(body.levels); } catch (e) { console.warn(`annotation in project ${projectId}: levels ignored (${e.message})`); }   // a measurement, not the note: a bad value must not cost the recording
   const prompt = body.prompt ? String(body.prompt).trim().slice(0, 500) : null;
   const mode = body.mode === 'interview' ? 'interview' : 'walk';
   const language = body.language && LANG_RE.test(String(body.language)) ? String(body.language) : null;
@@ -491,7 +492,7 @@ app.get('/api/projects/:id/traces', projectOr404, (req, res) => {
 app.get('/api/projects/:id/traces/:session', projectOr404, (req, res) => {
   const file = path.join(TRACE_DIR, req.params.id, `${String(req.params.session).replace(/[^a-z0-9-]/gi, '').slice(0, 40)}.ndjson`);
   if (!fs.existsSync(file)) return res.status(404).json({ error: 'no trace for that session' });
-  res.type('application/x-ndjson').sendFile(file);
+  res.type('application/x-ndjson').sendFile(path.resolve(file), { dotfiles: 'allow' });   // as the session-audio route: GLOSSY_DATA may be relative or under a dot directory
 });
 
 // Session audio: the whole of a headset session's microphone, sent by the page in pieces while it runs and appended

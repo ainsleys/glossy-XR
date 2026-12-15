@@ -41,7 +41,7 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 | `anchor.y` | number | never | client | Scene metres, up. |
 | `anchor.z` | number | never | client | Scene metres. |
 | `anchor.objectId` | string | absent when unset | client | The name of the scene object the anchor sits on, up to 200 characters. |
-| `levels` | object | null when the client measured none | client | How loud the clip's voiced part was, from the client's level meter: four times the RMS of the microphone signal over the analyser's last 512 samples, capped at 1, read once a frame. The voiced part is the frames at or above the level that counts as a pause. Numbers are rounded to three decimals. |
+| `levels` | object | null when the client measured none, or sent a malformed value | client | How loud the clip's voiced part was, from the client's level meter: four times the RMS of the microphone signal over the analyser's last 512 samples, capped at 1, read once a frame. The voiced part is the frames at or above the level that counts as a pause. Numbers are rounded to three decimals. Null when no level meter ran, when the meter ran but no frame reached the pause level, or when the value the client sent was malformed or out of range (the server stores null and keeps the note). |
 | `levels.mean` | number | never | client | Mean level over the voiced frames. |
 | `levels.peak` | number | never | client | Highest level over the voiced frames. |
 | `levels.floor` | number | null outside the always-recording mode | client | The room's level when the voice began, as the always-recording mode follows it. The other record modes do not follow the room's level. |
@@ -198,7 +198,7 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 | `cloudConsent` | boolean | never | As in the record. |
 | `audio` | string | never | The record's `audioUrl`, a path on the exporting server. |
 | `durationMs` | integer | null when unknown | As in the record. |
-| `levels` | object | null when the client measured none | As in the record. |
+| `levels` | object | null when the client measured none, or sent a malformed value | As in the record. |
 | `levels.mean` | number | never | As in the record. |
 | `levels.peak` | number | never | As in the record. |
 | `levels.floor` | number | null outside the always-recording mode | As in the record. |
