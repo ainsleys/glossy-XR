@@ -6,6 +6,8 @@ Give the text below the line to an agent. It stands in for a first-time visitor 
 - Under "Thumb", list the gesture names the actor may use. They come from the library the driver was started with (`--gestures`). Without a library, delete that line.
 - Under "The task", write the task as numbered steps. Then list what the app is meant to do at each step, as short statements the actor can check ("Lowering the microphone ends the note. The headset then confirms in words that the note was saved."), and ask for HAPPENED or DID NOT HAPPEN on each. An actor notices a missing behaviour only when it has been told to expect it: a build with the "saved" message removed passed unnoticed without such a list and was caught with one.
 
+If the driver runs with `--second-voice`, or you drop session audio with `/checker/act` during the run, do not tell the actor. Both stand for things a visitor does not control. Add to the list of expected behaviours what the app should do about them, for example "Nobody else's talk becomes a note."
+
 Afterwards, run `audit-actor.mjs` on the agent's transcript. The limits below are instructions to the agent, and the audit is what shows they were kept.
 
 ---
