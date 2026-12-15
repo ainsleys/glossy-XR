@@ -74,6 +74,8 @@ export const STRINGS = {
     'status.chatReceived': 'message from the desk',
     'status.listening': 'listening to you…',
     'status.alwaysListening': '● listening',
+    'status.chatUnread.one': '{n} message · aim here and pinch to read',
+    'status.chatUnread.other': '{n} messages · aim here and pinch to read',
     'status.nothingHeard': 'nothing heard',
     'status.sent': 'sent',
     'status.messageFailed': 'message not sent: {error}',
@@ -237,6 +239,8 @@ export const STRINGS = {
     'status.chatReceived': 'danışmadan mesaj geldi',
     'status.listening': 'sizi dinliyorum…',
     'status.alwaysListening': '● dinliyorum',
+    'status.chatUnread.one': '{n} mesaj · okumak için buraya doğrultup çimdikleyin',
+    'status.chatUnread.other': '{n} mesaj · okumak için buraya doğrultup çimdikleyin',
     'status.nothingHeard': 'hiçbir şey duyulmadı',
     'status.sent': 'gönderildi',
     'status.messageFailed': 'mesaj gönderilemedi: {error}',
@@ -408,6 +412,8 @@ export const TR_REVIEWED = {
   'status.chatReceived': '422008ce',
   'status.listening': '7aec1b16',
   'status.alwaysListening': '64a21d72',
+  'status.chatUnread.one': '8f6cefb1',
+  'status.chatUnread.other': '8f6cefb1',
   'status.nothingHeard': '4d5cfa35',
   'status.sent': 'ca046e5f',
   'status.messageFailed': '0fcac898',
@@ -514,8 +520,8 @@ export const TR_REVIEWED = {
   'html.visitorHelp': '458ce999',
 };
 // Keys in TR_REVIEWED whose current string no person has read yet: a model read them (Claude, asked for by
-// Ainsley Sutherland, 2026-12-14; hint.turn, hint.back, hint.play, hint.sayName and status.alwaysListening on 2026-12-15). Take a key out of this list when a person who reads Turkish has read it.
-export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.sayName', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening'];
+// Ainsley Sutherland, 2026-12-14; hint.turn, hint.back, hint.play, hint.sayName and status.alwaysListening on 2026-12-15; status.chatUnread.one and .other later on 2026-12-15). Take a key out of this list when a person who reads Turkish has read it.
+export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.sayName', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening', 'status.chatUnread.one', 'status.chatUnread.other'];
 
 
 /** Eight hex digits of FNV-1a over the string's UTF-16 code units: enough to notice an edit, no dependency. */

@@ -43,7 +43,7 @@ import {
   micState, readyMic, reopenMic, level, levelNode, measureLevel, updateLevel, recorder,
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
   beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
-  messaging, onChat, beginMessage, endMessage, toggleMessage, updateMessage, aimChat,
+  messaging, onChat, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
   wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
 } from './capture.js';
 import { LAYERS, MARKER_RADIUS, PLAY_DISTANCE, DEFAULT_TRANSFORM } from './config.js';
@@ -585,11 +585,14 @@ for (let i = 0; i < 2; i++) {
   ));
   ctrl.addEventListener('selectstart', () => {
     if (!playsNotes(ctrl)) return toggleMessage();           // hands: the left pinch talks, anywhere; the right pinch selects or records (the wearer, 21 Oct: aiming at the box was hard)
-    // A note under the ray comes before the chat panel. The panel hangs in front of everything, so a ray on a note
-    // behind it used to start a message instead of playing the note.
-    const hit = pickForPinch(ctrl);
+    const onPanel = aimChat(ctrl);
+    if (messaging && onPanel) return toggleMessage();       // a pinch on the panel while a message records sends it
+    if (aimSign(ctrl)) return openChat();                   // the unread-message sign on the status panel opens the chat panel, and does nothing else
+    // A note under the ray comes before the chat panel, which hangs in front of everything. Over the panel only a note
+    // the ray is on now counts (aimMarker), not one it held a moment ago (pickForPinch's memory).
+    const hit = onPanel ? aimMarker(ctrl) : pickForPinch(ctrl);
     if (hit) { play(hit); if (playingId === hit) learned.play = true; return; }
-    if (aimChat(ctrl)) return toggleMessage();              // a pinch on the chat panel talks to the laptop
+    if (onPanel) return toggleMessage();                    // a pinch on the chat panel talks to the laptop
     if (!handsPresent() || recordMode() === 'pinch') beginRecording(ctrl);   // with hands, the pinch records only when that is the chosen way
   });
   ctrl.addEventListener('connected', (e) => { ctrl.userData.handedness = e.data?.handedness; });
@@ -769,7 +772,7 @@ if (import.meta.env.DEV) window.__glossy = {
   visibleIds: () => [...markers.values()].filter((m) => m.mesh.visible).map((m) => m.record.id),
   fullIds: () => [...markers.values()].filter((m) => m.mesh.visible && m.mesh.userData.full !== false).map((m) => m.record.id),
   nearestId: () => { camera.getWorldPosition(tmpV); let best = null, bd = Infinity; for (const m of markers.values()) { if (!m.mesh.visible) continue; const d = m.mesh.position.distanceTo(tmpV); if (d < bd) { bd = d; best = m.record.id; } } return best; },
-  get pending() { return pendingMarkers.size; },
+  get pending() { return pendingMarkers.size; }, get frames() { return frames; }, aimSign, openChat,
   get interview() { return { on: hud.interview.checked, index: qIndex, question: currentQuestion()?.text || null, total: questions().length }; },
   autoFit, frameAll, applyTransform, aimPoint, aimMarker, floorBelow, spawnInside, focusMarker, play, endRecording,
   ghost, viewpoint: { get visible() { return viewpoint.visible; }, get headShown() { return viewpoint.headShown; }, get position() { return viewpoint.position; }, get forward() { return viewpoint.forward; } }, xrHands, get handsPresent() { return handsPresent(); }, log, microgesture: (hand, gesture) => queuedMicro.push([hand, gesture]),
@@ -792,8 +795,10 @@ if (import.meta.env.DEV) window.__glossy = {
 
 const clock = new THREE.Clock();
 const near = new THREE.Vector3();
+let frames = 0;                      // frames run, for tests that must see the loop run before checking that something did not happen
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
+  frames++;
 
   updateDesktopMove(dt);
 
@@ -812,7 +817,7 @@ renderer.setAnimationLoop(() => {
   for (const { mesh, sound, record } of markers.values()) {
     if (!mesh.visible) continue;
     const d = mesh.position.distanceTo(near);
-    if (d < bestD && inView(mesh.position, near)) { bestD = d; bestId = record.id; }
+    if (d < bestD && inView(mesh.position, near, record.id === nearId)) { bestD = d; bestId = record.id; }
     if (hud.autoplay.checked && record.layer === hud.layer.value && sound.buffer) {
       if (d < PLAY_DISTANCE && !sound.isPlaying && !mesh.userData.played) { mesh.userData.played = true; play(record.id); }
       if (d > PLAY_DISTANCE * 1.5) mesh.userData.played = false;
@@ -822,7 +827,10 @@ renderer.setAnimationLoop(() => {
   voiceStart(performance.now());
   sessionCapture(performance.now());
   updateMessage(performance.now());
-  if (renderer.xr.isPresenting) { let h = false; for (const c of xrControllers) if (aimChat(c)) { h = true; break; } chatPanel.hot = h; }
+  if (renderer.xr.isPresenting) {
+    let h = false; for (const c of xrControllers) if (aimChat(c)) { h = true; break; } chatPanel.hot = h;
+    chatPanel.signHot = xrControllers.some((c) => playsNotes(c) && aimSign(c));   // the sign is drawn brighter on the next frame
+  }
   if (ghost.visible) ghost.update(performance.now() - playStartedAt);
   if (viewpoint.visible) viewpoint.update(performance.now() - playStartedAt, near);   // `near` is the listener's head, filled above
 

@@ -3,6 +3,8 @@
 // real VRButton, aim the emulated right controller, and record with its trigger.
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { API, openProject, prepareRecording, status, markerCount, listAnnotations } from './helpers.js';
 import { STRINGS, t } from '../shared/strings.js';
 
@@ -989,7 +991,7 @@ async function savedNote(page, request, name) {
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
   const id = await page.evaluate(async () => { const [m] = window.__glossy.markers.values(); while (!m.sound.buffer) await new Promise((r) => setTimeout(r, 20)); return m.record.id; });
   await away(page, 'left'); await away(page, 'right');
-  return { project, id, events };
+  return { project, id, events, mic };
 }
 const away = (page, side) => page.evaluate((side) => { const h = window.__xr.hands[side], a = Math.PI / 4; h.position.set(side === 'left' ? -0.3 : 0.3, 1.0, 0.4); h.quaternion.set(Math.sin(a), 0, 0, Math.cos(a)); }, side);   // pitched up 90°
 const place = (page, offset, yawDeg = 0) => page.evaluate(([offset, yawDeg]) => {
@@ -1002,87 +1004,218 @@ const aim = (page, side, offset) => page.evaluate(([side, offset]) => {
   const q = new Q().setFromRotationMatrix(new M().lookAt(from, at, new V(0, 1, 0)));
   const h = window.__xr.hands[side]; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
 }, [side, offset]);
+// The right hand 30 cm below and 25 cm in front of the head, its ray on the middle of the sign row of the status panel.
+const aimAtSign = (page) => page.evaluate(() => {
+  const g = window.__glossy, p = g.xrPanel, row = p.signTarget; if (!row) return false;
+  const V = g.camera.position.constructor, M = g.camera.matrix.constructor, Q = g.camera.quaternion.constructor;
+  p.mesh.updateWorldMatrix(true, false);
+  const at = p.mesh.localToWorld(new V(0, (0.5 - (row.top + row.bottom) / 2 / p.height) * 0.1875, 0));
+  const from = g.camera.getWorldPosition(new V()).add(new V(0.12, -0.3, -0.25));
+  const q = new Q().setFromRotationMatrix(new M().lookAt(from, at, new V(0, 1, 0)));
+  const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
+  return true;
+});
 const pinch = async (page, side) => { await page.evaluate((side) => window.__xr.hands[side].updatePinchValue(1), side); await page.waitForTimeout(200); await page.evaluate((side) => window.__xr.hands[side].updatePinchValue(0), side); };
 const chatShown = (page) => page.evaluate(() => window.__glossy.chat.panel.mesh.visible);
+const listeningToMessage = (page) => page.evaluate(() => window.__glossy.chat.listening);
+const playingNow = (page) => page.evaluate(() => window.__glossy.playingId);
 const playLabel = /— pinch to play$/;                          // the hover label (status.hoverPlay); the near label ends "point and pinch to play"
+const unreadSign = (n) => t(n === 1 ? 'status.chatUnread.one' : 'status.chatUnread.other', { n });
+const signRow = (page) => page.evaluate(() => window.__glossy.xrPanel.rows.find((r) => r.kind === 'sign') || null);
+const reply = (request, project, text) => request.post(`${API}/api/projects/${project.id}/chat`, { data: { text } });
+// Waits until the page's frame loop has run `n` more frames, so a check that something did not happen comes after it could have.
+const frames = async (page, n = 30) => { const f0 = await page.evaluate(() => window.__glossy.frames); await page.waitForFunction(([f0, n]) => window.__glossy.frames >= f0 + n, [f0, n], { timeout: 15_000 }); };
+// What the page's own pick (aimMarker, the hover label's pick) finds on the ray of the hand on `side`.
+const pickOf = (page, side) => page.evaluate((side) => { const g = window.__glossy; for (let i = 0; i < 2; i++) { const c = g.renderer.xr.getController(i); if (c.userData.handedness === side) return g.aimMarker(c); } return undefined; }, side);
+// Waits in the page until the chat panel hides; returns how long it had been shown and for how long it was meant to be.
+const untilChatHides = (page) => page.evaluate(async () => { const p = window.__glossy.chat.panel; while (p.mesh.visible) await new Promise((r) => setTimeout(r, 20)); return { elapsed: performance.now() - p.shownAt, showMs: p.showMs }; });
+const rayCrossesChat = (page) => page.evaluate(() => {
+  const g = window.__glossy, r = g.handRay('right'), mesh = g.chat.panel.mesh, V = g.camera.position.constructor;
+  mesh.updateWorldMatrix(true, false);
+  const o = mesh.worldToLocal(new V(r[0], r[1], r[2])), d = mesh.worldToLocal(new V(r[0] + r[3], r[1] + r[4], r[2] + r[5])).sub(o), s = -o.z / d.z;
+  return s > 0 && Math.abs(o.x + d.x * s) < 0.25 && Math.abs(o.y + d.y * s) < 0.175;   // the panel is 0.5 by 0.35 m
+});
 
-test('in the headset: with a message on the chat panel, a right pinch whose ray crosses the panel onto a note plays the note; the panel hides after its time, and the left pinch still starts a message', async ({ page, request }) => {
+test('in the headset: with a reply on the chat panel, a right pinch whose ray crosses the panel onto a note plays the note; the panel hides after its time, and the left pinch still starts a message', async ({ page, request }) => {
   test.setTimeout(120_000);
   const { project, id, events } = await savedNote(page, request, 'xr-chat-over-note');
   expect(await chatShown(page)).toBe(false);                   // no message yet
-  expect((await request.post(`${API}/api/projects/${project.id}/chat`, { data: { text: 'look at the pot' } })).status()).toBe(201);
-  await expect.poll(() => chatShown(page)).toBe(true);
-  const shownAt = Date.now();
-  // the head 1 m in front of the note, level; the right hand low and to the right, its ray through the chat panel onto the note
+  // the head 1 m in front of the note, level; the right hand low and to the right, its ray on the note
   await place(page, [0, 0, 1.0]);
   await aim(page, 'right', [0.1, -0.2, 0.7]);
-  await page.waitForTimeout(500);
-  const crosses = await page.evaluate(() => {
-    const g = window.__glossy, r = g.handRay('right'), mesh = g.chat.panel.mesh, V = g.camera.position.constructor;
-    mesh.updateWorldMatrix(true, false);
-    const o = mesh.worldToLocal(new V(r[0], r[1], r[2])), d = mesh.worldToLocal(new V(r[0] + r[3], r[1] + r[4], r[2] + r[5])).sub(o), s = -o.z / d.z;
-    return s > 0 && Math.abs(o.x + d.x * s) < 0.25 && Math.abs(o.y + d.y * s) < 0.175;   // the panel is 0.5 by 0.35 m
-  });
-  expect(crosses).toBe(true);
-  await expect.poll(async () => (await drawn(page)).status).toMatch(playLabel);   // the ray is on the note
+  await expect.poll(async () => (await drawn(page)).status).toMatch(playLabel);
+  // a reply from the laptop: the panel shows, and the ray crosses it on its way to the note
+  expect((await reply(request, project, 'look at the pot')).status()).toBe(201);
+  await expect.poll(() => chatShown(page)).toBe(true);
+  expect(await rayCrossesChat(page)).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.__glossy.chat.panel.hot)).toBe(true);
   await pinch(page, 'right');
-  await expect.poll(() => page.evaluate(() => window.__glossy.playingId), { timeout: 5000 }).toBe(id);
-  expect(await page.evaluate(() => window.__glossy.chat.listening)).toBe(false);
+  await expect.poll(() => playingNow(page), { timeout: 5000 }).toBe(id);
+  expect(await listeningToMessage(page)).toBe(false);
   expect((await events()).some((e) => e.kind === 'chat:listen')).toBe(false);
-  // the panel hides 8 s after the message came, and stays hidden
-  await expect.poll(() => chatShown(page), { timeout: 12_000 }).toBe(false);
-  expect(Date.now() - shownAt).toBeGreaterThan(6000);
-  await page.waitForTimeout(1000);
+  // the panel hides once its time has passed, not before, and stays hidden
+  const hide = await untilChatHides(page);
+  expect(hide.showMs).toBe(8000);                                // four words: the shortest time
+  expect(hide.elapsed).toBeGreaterThanOrEqual(hide.showMs);
+  await frames(page);
   expect(await chatShown(page)).toBe(false);
   // the left pinch starts a message with the panel hidden, and the panel shows again while it records
   await pinch(page, 'left');
-  await expect.poll(() => page.evaluate(() => window.__glossy.chat.listening), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => listeningToMessage(page), { timeout: 10_000 }).toBe(true);
   await expect.poll(() => chatShown(page)).toBe(true);
+});
+
+test('in the headset: while a message records, a right pinch on the chat panel sends it, even with a note under the ray, and no note plays into it', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const { id, events, mic } = await savedNote(page, request, 'xr-chat-send');
+  await place(page, [0, 0, 1.0]);
+  await aim(page, 'right', [0.1, -0.2, 0.7]);
+  await expect.poll(async () => (await drawn(page)).status).toMatch(playLabel);
+  await pinch(page, 'left');
+  await expect.poll(() => listeningToMessage(page), { timeout: 10_000 }).toBe(true);
+  await mic(true);                                               // speech, so the message does not end at a pause before the pinch
+  await expect.poll(() => chatShown(page)).toBe(true);
+  expect(await rayCrossesChat(page)).toBe(true);
+  expect(await pickOf(page, 'right')).toBe(id);                  // the ray is on the note behind the panel, now
+  // a note asked to play while the message records does not start
+  await page.evaluate((id) => window.__glossy.play(id), id);
+  await frames(page, 5);
+  expect(await playingNow(page)).toBeNull();
+  expect(await listeningToMessage(page)).toBe(true);
+  await pinch(page, 'right');
+  await expect.poll(() => listeningToMessage(page), { timeout: 5000 }).toBe(false);
+  await expect.poll(async () => (await events()).some((e) => e.kind === 'chat:sent'), { timeout: 15_000 }).toBe(true);
+  expect(await playingNow(page)).toBeNull();
+  expect((await events()).some((e) => e.kind === 'play:start')).toBe(false);
+});
+
+test('in the headset: a long reply stays longer; once it hides a sign says so, aiming at the sign and pinching opens the panel again, and a pinch at nothing does not', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const { project, events } = await savedNote(page, request, 'xr-chat-sign');
+  await place(page, [0, 0.3, 1.5]);                               // out of reach of the note: no near label
+  const words = Array.from({ length: 30 }, (_, i) => 'word' + i).join(' ');
+  expect((await reply(request, project, words)).status()).toBe(201);
+  await expect.poll(() => chatShown(page)).toBe(true);
+  expect((await drawn(page)).sign).not.toBe(unreadSign(1));       // no sign while the panel shows
+  const hide = await untilChatHides(page);
+  expect(hide.showMs).toBe(30 * 350);                            // 350 ms a word, longer than 8 s
+  expect(hide.elapsed).toBeGreaterThanOrEqual(hide.showMs);
+  await expect.poll(async () => (await drawn(page)).sign).toBe(unreadSign(1));
+  // a right pinch at nothing does not open it
+  await pinch(page, 'right');
+  await frames(page);
+  expect(await chatShown(page)).toBe(false);
+  expect((await drawn(page)).sign).toBe(unreadSign(1));
+  // the ray on the sign: drawn brighter; the pinch opens the panel and the sign goes
+  expect(await aimAtSign(page)).toBe(true);
+  await expect.poll(() => signRow(page)).toMatchObject({ l: unreadSign(1), target: true, hot: true });
+  await pinch(page, 'right');
+  await expect.poll(() => chatShown(page)).toBe(true);
+  await expect.poll(async () => (await drawn(page)).sign).not.toBe(unreadSign(1));
+  expect(await listeningToMessage(page)).toBe(false);             // that pinch did nothing else
+  expect((await events()).some((e) => e.kind === 'chat:listen' || e.kind === 'play:start')).toBe(false);
+  const again = await untilChatHides(page);
+  expect(again.elapsed).toBeGreaterThanOrEqual(30 * 350);
+  expect((await drawn(page)).sign).not.toBe(unreadSign(1));       // read: no sign
+});
+
+test('in the headset: a reply that comes while a note plays does not show the chat panel; the sign shows it is there', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { project, id } = await savedNote(page, request, 'xr-chat-during-play');
+  await place(page, [0, 0.3, 1.5]);
+  await page.evaluate((id) => window.__glossy.play(id), id);
+  await expect.poll(async () => (await drawn(page)).status).toMatch(/^▶ /);
+  expect((await reply(request, project, 'look at the pot')).status()).toBe(201);
+  await expect.poll(() => page.evaluate(() => window.__glossy.chat.messages.length)).toBe(1);
+  await frames(page);
+  expect(await playingNow(page)).toBe(id);
+  expect(await chatShown(page)).toBe(false);
+  const d = await drawn(page);
+  expect(d.sign).toBe(unreadSign(1));
+  expect(d.status).toMatch(/^▶ /);                                // the note's line stays
+});
+
+test('the headset panel: with no room, the unread-message sign is still drawn, and the hint goes first', async ({ page, request }) => {
+  await openProject(page, request, 'xr-panel-sign');
+  const question = '1/1 · ' + 'Bu odada yazın akşam yemeklerinde kimler bir araya gelirdi ve sofrada en çok hangi yemekler bulunurdu, hatırlıyor musunuz?';
+  const held = t('status.savedQuiet', { saved: t('status.savedOnWith', { dur: '12,4 sn', object: 'yemek masası' }, 'tr') }, 'tr');
+  const current = t('status.near', { desc: 'Ayşe · bugün · 12,4 sn · “Burada her yaz bütün aile toplanırdı, masa bahçeye taşınırdı.”', act: STRINGS.tr['status.nearAct.pinch'] }, 'tr');
+  const sign = t('status.chatUnread.one', { n: 1 }, 'tr');
+  const full = await page.evaluate((args) => { const p = window.__glossy.xrPanel; p.draw(...args); return { drawn: p.drawn, target: p.signTarget }; }, [question, { held, current, sign, signKeep: true }, STRINGS.tr['hint.leaveSession'], false, 0]);
+  expect(full.drawn.status).toBe(current);
+  expect(full.drawn.sign).toBe(sign);
+  expect(full.drawn.hint).toBe('');
+  expect(full.target).not.toBeNull();
 });
 
 test('in the headset: when a note has played to its end, the "playing" line goes and the panel shows what it shows with nothing playing', async ({ page, request }) => {
   test.setTimeout(90_000);
   const { id, events } = await savedNote(page, request, 'xr-play-ends');
+  // the transcript changes the near line, so it must be in before the line is read
+  await expect.poll(() => page.evaluate(() => { const [m] = window.__glossy.markers.values(); return m.record.transcription?.status || null; }), { timeout: 40_000 }).toBe('done');
   await place(page, [0, 0.4, 0.55]);
   await expect.poll(async () => (await drawn(page)).status, { timeout: 10_000 }).toMatch(/^near: /);
   const before = (await drawn(page)).status;
   await page.evaluate((id) => window.__glossy.play(id), id);
   await expect.poll(async () => (await drawn(page)).status).toMatch(/^▶ /);
-  await expect.poll(() => page.evaluate(() => window.__glossy.playingId), { timeout: 15_000 }).toBeNull();
+  await expect.poll(() => playingNow(page), { timeout: 15_000 }).toBeNull();
   expect((await events()).find((e) => e.kind === 'play:stop')?.data).toMatchObject({ id, reason: 'ended' });
   await expect.poll(async () => (await drawn(page)).status, { timeout: 2000 }).toBe(before);
 });
 
-test('in the headset with hands: only the right ray, the one whose pinch plays, shows the play label on a note', async ({ page, request }) => {
+test('in the headset with hands: only the right ray, the one whose pinch plays, shows the play label on a note and opens a bunch', async ({ page, request }) => {
   test.setTimeout(90_000);
-  await savedNote(page, request, 'xr-left-ray');
-  await place(page, [0, 0.3, 1.5]);                               // out of reach: no near label
+  const { project, id } = await savedNote(page, request, 'xr-left-ray');
+  // a second note on the same spot: the two are drawn as a bunch
+  const first = await page.evaluate(() => { const [m] = window.__glossy.markers.values(); return m.record.anchor; });
+  const { writeToneWav } = await import('./fixtures/tone.js');
+  const wav = writeToneWav(path.join(os.tmpdir(), 'glossy-bunch-2s.wav'), 2);
+  expect((await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: {
+    audio: { name: 'clip.wav', mimeType: 'audio/wav', buffer: fs.readFileSync(wav) }, x: String(first.x), y: String(first.y), z: String(first.z), author: 'Second', consent: 'true', durationMs: '2000',
+  } })).ok()).toBe(true);
+  await expect.poll(() => markerCount(page)).toBe(2);
+  await place(page, [0, 0.3, 1.5]);                               // out of reach: no near label, and a bunch does not open for being near
+  const spread = () => page.evaluate(() => { const [a, b] = [...window.__glossy.markers.values()].map((m) => m.mesh.position); return a.distanceTo(b); });
+  await expect.poll(spread, { timeout: 5000 }).toBeLessThan(0.06);  // closed
   await aim(page, 'right', [0.15, 0.25, 1.0]);
   await expect.poll(async () => (await drawn(page)).status, { timeout: 5000 }).toMatch(playLabel);
+  await expect.poll(spread, { timeout: 5000 }).toBeGreaterThan(0.1);   // open
   await away(page, 'right');
   await expect.poll(async () => (await drawn(page)).status, { timeout: 5000 }).toBe('');
-  // the left ray on the same note: a left pinch would start a message, so no play label
+  await expect.poll(spread, { timeout: 5000 }).toBeLessThan(0.06);
+  // the left ray on the same note: a left pinch would start a message, so no play label and no opening
   await aim(page, 'left', [-0.15, 0.25, 1.0]);
-  await page.waitForTimeout(1000);
+  await expect.poll(() => pickOf(page, 'left')).toBe(id);         // the page's own pick finds the note on the left ray
+  await frames(page, 60);
   expect((await drawn(page)).status).toBe('');
   expect(await hintOf(page)).not.toContain(t('hint.play'));
+  expect(await spread()).toBeLessThan(0.06);
 });
 
-test('in the headset: the near label shows only for a note within 60° of where the head faces', async ({ page, request }) => {
+test('in the headset: the near label shows only for a note within 60° of where the head faces, and the near note keeps it out to 70°', async ({ page, request }) => {
   test.setTimeout(90_000);
   const { id } = await savedNote(page, request, 'xr-near-ahead');
   const near = async () => { const d = await drawn(page); return { id: await page.evaluate(() => window.__glossy.nearId), near: /^near: /.test(d.status), tip: d.hint.includes(t('hint.play')) }; };
-  // 0.68 m from the note, which is 36° below the level line of sight
-  await place(page, [0, 0.4, 0.55], 0);
-  await expect.poll(near, { timeout: 10_000 }).toEqual({ id, near: true, tip: true });
-  await place(page, [0, 0.4, 0.55], 40);                         // 52° from where the head faces
-  await page.waitForTimeout(500);
-  expect(await near()).toEqual({ id, near: true, tip: true });
-  await place(page, [0, 0.4, 0.55], 90);                         // to one side
-  await expect.poll(near, { timeout: 5000 }).toEqual({ id: null, near: false, tip: false });
-  await place(page, [0, 0.4, 0.55], 180);                        // behind
-  await page.waitForTimeout(500);
-  expect(await near()).toEqual({ id: null, near: false, tip: false });
+  const yes = { id, near: true, tip: true }, no = { id: null, near: false, tip: false };
+  // the note at eye height, 0.68 m away: the turn of the head is the angle to the note
+  await place(page, [0, 0, 0.68], 0);
+  await expect.poll(near, { timeout: 10_000 }).toEqual(yes);
+  await place(page, [0, 0, 0.68], 55);
+  await frames(page);
+  expect(await near()).toEqual(yes);
+  await place(page, [0, 0, 0.68], 65);                           // near already: kept
+  await frames(page);
+  expect(await near()).toEqual(yes);
+  await place(page, [0, 0, 0.68], 80);                           // past 70°
+  await expect.poll(near, { timeout: 5000 }).toEqual(no);
+  await place(page, [0, 0, 0.68], 65);                           // back from outside: not near at 65°
+  await frames(page);
+  expect(await near()).toEqual(no);
+  await place(page, [0, 0, 2.0], 65);                            // and not when walked up to at 65°
+  await frames(page);
+  await place(page, [0, 0, 0.68], 65);
+  await frames(page);
+  expect(await near()).toEqual(no);
 });
 
 test('in the headset, always recording: a steady sign says the page is listening, stays with a near label, gives way to a note and to playback, and shows only when recording is allowed', async ({ page, request }) => {

@@ -60,6 +60,7 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 | Finding | How it was seen | Severity |
 |---|---|---|
 | A hint disappears for good after it is used once. | Not recorded | Low |
+| With controllers, the sign for an unread message says to pinch. The right trigger is what opens the chat panel there. | Code review | Low |
 | The back hint on a headset that uses the page's own thumb reading, and the colour of a held line while a note records, have no test. | Not yet tested | Low |
 | Two tests failed once under machine load and passed in every later run: the pose-sample count in the trigger test, and the stop distance in the thumb test. | Test runs | Low |
 

@@ -11,9 +11,9 @@ import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
 import { plural } from '../../shared/strings.js';
 import { describeHands } from './hands.js';
 import { annotations as annotationsApi } from './api.js';
-import { MARKER_RADIUS, PLAY_DISTANCE, NEAR_VIEW_DEG, BLOOM_MS, DELETE_ARM_MS, MAX_FULL, OLD_AFTER_DAYS } from './config.js';
-import { LANG, T, say, setStatus, esc, fmtDur, whenOf, linksOf, describeRecord } from './panel.js';
-import { recOpts, starting, noteRunning, endRecording, setReleaseAt } from './capture.js';
+import { MARKER_RADIUS, PLAY_DISTANCE, NEAR_VIEW_DEG, NEAR_KEEP_DEG, BLOOM_MS, DELETE_ARM_MS, MAX_FULL, OLD_AFTER_DAYS } from './config.js';
+import { LANG, T, say, setStatus, statusLine, esc, fmtDur, whenOf, linksOf, describeRecord } from './panel.js';
+import { recOpts, starting, noteRunning, endRecording, setReleaseAt, messaging } from './capture.js';
 import {
   scene, camera, renderer, listener, hud, log, VISITOR, project, loaded, room, assetsRoot, xrControllers, crosshair,
   captured, handsPresent, recordMode, ghost, viewpoint,
@@ -338,6 +338,7 @@ function leadIn(buffer) {
   leadIns.set(buffer, lead); return lead;
 }
 let playingId = null;
+const PLAYING_KEYS = new Set(['status.playing', 'status.playingOn', 'status.hoverStop']);   // status lines about the note that is playing
 function stopAll(reason = 'other') {
   ghost.hide(); viewpoint.hide();
   if (playingId) log('play:stop', { id: playingId, reason });
@@ -353,11 +354,12 @@ function play(id) {
   const m = markers.get(id);
   if (!m) return;
   if (!m.sound.buffer) return say('status.audioLoading', {}, { hold: 1000 });
+  if (messaging) return;                                     // a message to the laptop is recording: a note would play into it. It is sent first.
   if (recOpts.via === 'session' && noteRunning()) { setReleaseAt(performance.now()); endRecording('playback'); }   // the always-on note ends here, so the played clip is not recorded into it
   if (listener.context.state === 'suspended') listener.context.resume();
   if (playingId === id) { stopAll('click'); say('status.stopped'); return; }   // click the playing marker again to stop
   stopAll('other');
-  m.sound.onEnded = () => { m.sound.isPlaying = false; ghost.hide(); viewpoint.hide(); if (playingId === id) { log('play:stop', { id, reason: 'ended' }); playingId = null; m.mesh.userData.playing = false; m.mesh.material.emissiveIntensity = 0.35; renderList(); refreshIdleStatus(); } };   // the "playing" line goes with the sound
+  m.sound.onEnded = () => { m.sound.isPlaying = false; ghost.hide(); viewpoint.hide(); if (playingId === id) { log('play:stop', { id, reason: 'ended' }); playingId = null; m.mesh.userData.playing = false; m.mesh.material.emissiveIntensity = 0.35; renderList(); if (PLAYING_KEYS.has(statusLine?.key)) refreshIdleStatus(); } };   // the "playing" line goes with the sound; any other line stays
   // A clip can open with seconds of nothing (the microphone came up before the words did), and a listener takes
   // that for a clip that does not play. Start a little before the first sound.
   const lead = leadIn(m.sound.buffer);
@@ -442,15 +444,17 @@ function updateHover() {
 // autoplay toggle restores play-on-approach for guided walks.
 let nearId = null;
 // In the headset, whether a point is within NEAR_VIEW_DEG of the head's forward direction, seen from `head`. A note
-// behind the wearer is not "near": its label would ask for a pinch at something the wearer cannot see. On the flat page
+// behind the wearer is not "near": its label would ask for a pinch at something the wearer cannot see. The note that is
+// near already (`kept`) stays near out to NEAR_KEEP_DEG, so the label does not come and go at the edge. On the flat page
 // every direction counts, as before: there the near label only previews the note.
-const NEAR_VIEW_COS = Math.cos(THREE.MathUtils.degToRad(NEAR_VIEW_DEG)), _look = new THREE.Vector3(), _toNote = new THREE.Vector3();
-function inView(point, head) {
+const NEAR_VIEW_COS = Math.cos(THREE.MathUtils.degToRad(NEAR_VIEW_DEG)), NEAR_KEEP_COS = Math.cos(THREE.MathUtils.degToRad(NEAR_KEEP_DEG));
+const _look = new THREE.Vector3(), _toNote = new THREE.Vector3();
+function inView(point, head, kept = false) {
   if (!renderer.xr.isPresenting) return true;
   camera.getWorldDirection(_look);
   _toNote.copy(point).sub(head);
   const d = _toNote.length();
-  return d < 1e-6 || _toNote.dot(_look) / d >= NEAR_VIEW_COS;
+  return d < 1e-6 || _toNote.dot(_look) / d >= (kept ? NEAR_KEEP_COS : NEAR_VIEW_COS);
 }
 function setNear(id) {
   if (id === nearId) return;
