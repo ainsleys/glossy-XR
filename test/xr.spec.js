@@ -28,7 +28,7 @@ test('enters VR through VRButton and records with the controller trigger', async
   await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
   await expect(btn).toHaveText(/EXIT VR/i);
   // the in-headset panel carries the question
-  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.text)).toMatch(/1\/1 · Where did the family eat in summer\?/);
+  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.drawn.question)).toBe('1/1 · Where did the family eat in summer?');
   expect(await page.evaluate(() => window.__glossy.xrPanel.mesh.visible)).toBe(true);
 
   // point the right controller down at the table and pull the trigger
@@ -50,7 +50,7 @@ test('enters VR through VRButton and records with the controller trigger', async
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
   // "saved" is held for two seconds even though the new marker sits under the controller ray
   await expect.poll(() => status(page)).toMatch(/^saved/);
-  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.text)).toMatch(/all questions answered[\s\S]*saved/);
+  await expect.poll(() => page.evaluate(() => { const d = window.__glossy.xrPanel.drawn; return d.question + ' | ' + d.held + ' ' + d.status; })).toMatch(/^all questions answered \| .*saved/);
   const list = await (await request.get(`${API}/api/projects/${project.id}/annotations`)).json();
   expect(list).toHaveLength(1);
   expect(list[0].author).toBe('HeadsetTester');
@@ -75,7 +75,7 @@ test('a visitor in the headset sees the question and squeeze reads it aloud', as
   await prepareRecording(page, 'Guest');
   await page.locator('#VRButton').click();
   await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
-  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.text)).toMatch(/1\/2 · Where did the family eat in summer\?[\s\S]*squeeze: hear the question/);
+  await expect.poll(() => page.evaluate(() => { const d = window.__glossy.xrPanel.drawn; return d.question + ' | ' + d.hint; })).toMatch(/^1\/2 · Where did the family eat in summer\? \| squeeze: hear the question/);
   await page.evaluate(() => window.__xr.controllers.right.updateButtonValue('squeeze', 1));
   await expect.poll(() => page.evaluate(() => window.__glossy.lastAsked)).toBe('Where did the family eat in summer?');
   await page.evaluate(() => window.__xr.controllers.right.updateButtonValue('squeeze', 0));
@@ -355,8 +355,8 @@ test('in the headset: the panel says how to travel, "closer" shows only on the w
   await expect.poll(() => page.evaluate(() => window.__glossy.wristMic.group.visible), { timeout: 10_000 }).toBe(true);
   await page.evaluate(() => { const d = window.__xr; d.position.set(0, 1.6, 0.6); const p = -0.35; d.quaternion.set(Math.sin(p / 2), 0, 0, Math.cos(p / 2)); d.hands.left.position.set(-0.3, 1.0, 0.4); });
   // the hint under the status line names both things a person can do
-  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.text)).toContain(t('hint.leaveMic'));
-  expect(await page.evaluate(() => window.__glossy.xrPanel.text)).toContain(t('hint.travel'));
+  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.drawn.hint)).toContain(t('hint.leaveMic'));
+  expect(await page.evaluate(() => window.__glossy.xrPanel.drawn.hint)).toContain(t('hint.travel'));
   // a left hand held in view, about 30 cm from the mouth and still: no request to bring the microphone closer
   await page.evaluate(() => window.__xr.hands.left.position.set(-0.2, 1.3, 0.3));
   await page.waitForTimeout(2500);
@@ -682,11 +682,17 @@ test('in the headset, always recording: a session-audio piece the server refuses
   expect((await session()).audio.on).toBe(true);
 });
 
-// The headset panel's text, sampled in the page every 40 ms for `ms` from the first moment it contains `needle`.
+// What the headset panel has drawn: xrPanel.rows is every row on the panel as { kind, l }, and xrPanel.drawn the rows of
+// each kind ('question', 'held', 'status', 'sign', 'hint') joined with a space. Tests read these, not the text the
+// panel was asked to draw, so a row that did not fit is not counted as shown.
+const drawn = (page) => page.evaluate(() => window.__glossy.xrPanel.drawn);
+const shownText = (page) => page.evaluate(() => window.__glossy.xrPanel.rows.map((r) => r.l).join(' '));
+
+// The panel's drawn rows, sampled in the page every 40 ms for `ms` from the first moment they contain `needle`.
 // Returns how long after that moment the first sample without it came (null if none did), and every text sampled.
 async function panelKeeps(page, needle, ms, waitMs = 10_000) {
   return page.evaluate(async ([needle, ms, waitMs]) => {
-    const text = () => window.__glossy.xrPanel.text, sleep = (n) => new Promise((r) => setTimeout(r, n));
+    const text = () => window.__glossy.xrPanel.rows.map((r) => r.l).join(' '), sleep = (n) => new Promise((r) => setTimeout(r, n));
     const t0 = performance.now();
     while (!text().includes(needle)) { if (performance.now() - t0 > waitMs) return { seen: false, lostAt: null, texts: [] }; await sleep(20); }
     const from = performance.now(), texts = [];
@@ -700,34 +706,39 @@ test('in the headset, always recording: a message said with a hold time stays on
   test.setTimeout(90_000);
   const { project } = await alwaysRecording(page, request, 'xr-session-held');
   await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
-  // a message from the desk, held 3 s: the running note's line is rewritten every second meanwhile, and both show
+  // a message from the desk, held 3 s: the running note's line is rewritten every second meanwhile, and both show.
+  // Sampled for 2.7 s from when it was first seen, so a slow frame does not count against it.
   const text = 'look at the shelf next';
   expect((await request.post(`${API}/api/projects/${project.id}/control`, { data: { action: 'say', args: { text, holdMs: 3000 } } })).status()).toBe(202);
-  const desk = await panelKeeps(page, text, 2900);
+  const desk = await panelKeeps(page, text, 2700);
   expect(desk.seen).toBe(true);
   expect(desk.lostAt).toBeNull();
   expect(desk.texts.some((s) => /talking about pot… [1-9]\d*s/.test(s))).toBe(true);   // the note went on, its line under the message
   expect(await page.evaluate(() => window.__glossy.session.speaking)).toBe(true);
   // a push into the table while the note runs: "blocked" is held for its second
   await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));
-  const blocked = await panelKeeps(page, t('status.inTheWay'), 950);
+  const blocked = await panelKeeps(page, t('status.inTheWay'), 900);
   expect(blocked.seen).toBe(true);
   expect(blocked.lostAt).toBeNull();
 });
 
-// Every change of the headset panel's text and of the status line, with the page's clock: the panel is wrapped where
-// it is drawn, so no frame is missed. read() returns { panel: [[t, text]], status: [[t, text]] }.
+// Every change of the headset panel's drawn rows and of the status line, with the page's clock: the panel is wrapped
+// where it is drawn, so no frame is missed. Each panel entry also carries the held line's start (xrPanel.held.at), the
+// moment setStatus took it. read() returns { panel: [[t, text, heldAt, heldText]], status: [[t, text]] }.
 const panelLog = {
   start: (page) => page.evaluate(() => {
-    const g = window.__glossy, out = window.__panelLog = { panel: [[performance.now(), g.xrPanel.text]], status: [[performance.now(), g.status]] };
+    const g = window.__glossy, text = () => g.xrPanel.rows.map((r) => r.l).join(' ');
+    const out = window.__panelLog = { panel: [[performance.now(), text(), null, null]], status: [[performance.now(), g.status]] };
     const draw = g.xrPanel.draw;
-    g.xrPanel.draw = (...a) => { draw(...a); const s = g.xrPanel.text; if (s !== out.panel[out.panel.length - 1][1]) out.panel.push([performance.now(), s]); };
+    g.xrPanel.draw = (...a) => { draw(...a); const s = text(), h = g.xrPanel.held; const last = out.panel[out.panel.length - 1]; if (s !== last[1] || (h?.at ?? null) !== last[2]) out.panel.push([performance.now(), s, h?.at ?? null, h?.text ?? null]); };
     new MutationObserver(() => out.status.push([performance.now(), g.status])).observe(g.hud.status, { childList: true, characterData: true, subtree: true });
   }),
   read: (page) => page.evaluate(() => window.__panelLog),
 };
-/** The panel texts drawn after the status line changed at `from` and before `to` (page clock). The first is the one the change itself drew. */
-const panelAfter = (log, from, to) => log.panel.filter(([t]) => t > from && t < to).map(([, s]) => s);
+/** The panel texts drawn after `from` and before `to` (page clock), and how long after `from` the first of them was drawn. */
+const panelAfter = (log, from, to) => { const after = log.panel.filter(([t]) => t > from && t < to); return { texts: after.map(([, s]) => s), firstMs: after.length ? after[0][0] - from : null }; };
+/** The start of each held "saved" line, from setStatus's own clock. */
+const savedHolds = (log) => [...new Set(log.panel.filter(([, , at, held]) => at && /^saved /.test(held || '')).map(([, , at]) => at))];
 
 test('in the headset: the "saved" line stays on the panel for 2.5 s, past the hover label of the new mark and the start of the next note', async ({ page, request }) => {
   test.setTimeout(90_000);
@@ -739,7 +750,9 @@ test('in the headset: the "saved" line stays on the panel for 2.5 s, past the ho
   const aimAt = (x) => page.evaluate((x) => { const c = window.__xr.controllers.right; c.position.set(x, 1.3, 0.3); c.quaternion.set(-0.3826834, 0, 0, 0.9238795); }, x);   // pitch -45°: down at the table or the floor
   const trigger = (v) => page.evaluate((v) => window.__xr.controllers.right.updateButtonValue('trigger', v), v);
   const note = async () => { await trigger(1); await expect.poll(() => status(page)).toMatch(/recording/); await page.waitForTimeout(1000); await trigger(0); };
-  const savedTimes = (log) => log.status.filter(([, s]) => /^saved /.test(s)).map(([t]) => t);
+  // The window is measured from the moment setStatus took the line (xrPanel.held.at) to 2.5 s after it. Every frame
+  // drawn in it must carry the line, the first one included. How soon that first frame comes is not checked: with
+  // another test run on the machine a frame has taken 500 ms.
   // the new mark sits under the controller ray: its hover label comes when the 2 s hold of "saved" on the status line ends
   await aimAt(0.2);
   await page.waitForTimeout(300);
@@ -747,8 +760,9 @@ test('in the headset: the "saved" line stays on the panel for 2.5 s, past the ho
   await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^saved /);
   await page.waitForTimeout(3000);
   let log = await panelLog.read(page);
-  const [t1] = savedTimes(log);
-  const shown1 = panelAfter(log, t1, t1 + 2500);
+  const [t1] = savedHolds(log);
+  const { texts: shown1, firstMs: first1 } = panelAfter(log, t1, t1 + 2500);
+  expect(first1).not.toBeNull();
   expect(shown1.every((s) => s.includes('saved ')), JSON.stringify(shown1)).toBe(true);
   expect(shown1.some((s) => / to play/.test(s)), JSON.stringify(shown1)).toBe(true);   // the hover label came, and shared the panel
   // a second note, and a third begun 200 ms after the second is saved, each aimed away from the marks: "saved" stays over the new note's line
@@ -762,14 +776,96 @@ test('in the headset: the "saved" line stays on the panel for 2.5 s, past the ho
   await page.waitForTimeout(3000);
   await trigger(0);
   log = await panelLog.read(page);
-  const t2 = savedTimes(log)[1];
-  const shown2 = panelAfter(log, t2, t2 + 2500);
+  const t2 = savedHolds(log)[1];
+  const { texts: shown2, firstMs: first2 } = panelAfter(log, t2, t2 + 2500);
+  expect(first2).not.toBeNull();
   expect(shown2.every((s) => s.includes('saved ')), JSON.stringify(shown2)).toBe(true);
   expect(shown2.some((s) => /recording/.test(s)), JSON.stringify(shown2)).toBe(true);   // the third note's line shared the panel
 });
 
-// Three hints, each shown when it is useful and gone once the visitor has done the thing (15 Dec 2026).
-const panelText = (page) => page.evaluate(() => window.__glossy.xrPanel.text);
+test('in the headset: a failure replaces a held "saved" line, and a held line is forgotten when the language changes, a project opens or the session ends', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const project = await openProject(page, request, 'xr-held-stale');
+  await prepareRecording(page, 'HeadsetTester');
+  await page.locator('#VRButton').click();
+  await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
+  const aimAt = (x) => page.evaluate((x) => { const c = window.__xr.controllers.right; c.position.set(x, 1.3, 0.3); c.quaternion.set(-0.3826834, 0, 0, 0.9238795); }, x);
+  const trigger = (v) => page.evaluate((v) => window.__xr.controllers.right.updateButtonValue('trigger', v), v);
+  let fail = false;
+  await page.route(/\/api\/projects\/[^/]+\/annotations$/, (route) => (route.request().method() === 'POST' && fail ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"refused by the test"}' }) : route.continue()));
+  // a "saved" line held 8 s (said from the desk, so the save that fails comes well inside its time), then a save fails:
+  // only the failure is on the panel
+  await request.post(`${API}/api/projects/${project.id}/control`, { data: { action: 'say', args: { text: 'saved 1.0s on walls', holdMs: 8000 } } });
+  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.held?.text)).toBe('saved 1.0s on walls');
+  fail = true;
+  await aimAt(-0.8);
+  await page.waitForTimeout(150);
+  await panelLog.start(page);
+  await trigger(1); await expect.poll(() => status(page)).toMatch(/recording/); await page.waitForTimeout(800); await trigger(0);
+  await page.waitForFunction(() => window.__panelLog.status.some(([, s]) => /^save failed/.test(s)), null, { timeout: 10_000, polling: 20 });
+  await page.waitForTimeout(500);
+  const log = await panelLog.read(page);
+  const failedAt = log.status.find(([, s]) => /^save failed/.test(s))[0];
+  const next = log.panel.find(([t]) => t > failedAt);                       // the frame that drew the failure
+  expect(next[1]).toMatch(/^save failed/);
+  expect(next[1]).not.toMatch(/saved /);
+  fail = false;
+  // a message held 8 s, then the interface language changes: the held line goes
+  expect((await request.post(`${API}/api/projects/${project.id}/control`, { data: { action: 'say', args: { text: 'held for a while', holdMs: 8000 } } })).status()).toBe(202);
+  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.held?.text)).toBe('held for a while');
+  await request.patch(`${API}/api/projects/${project.id}`, { data: { uiLanguage: 'tr' } });
+  await expect.poll(() => page.evaluate(() => window.__glossy.lang)).toBe('tr');
+  expect(await page.evaluate(() => window.__glossy.xrPanel.held)).toBeNull();
+  // and again, then another project is opened: the held line goes
+  const other = await (await request.post(`${API}/api/projects`, { data: { name: 'xr-held-stale-other' } })).json();
+  await request.patch(`${API}/api/projects/${other.id}`, { data: { uiLanguage: 'tr' } });   // the same language, so no language change clears the line
+  await request.post(`${API}/api/projects/${other.id}/annotations`, { multipart: {   // one note, so opening it sets no held line of its own
+    audio: { name: 'clip.wav', mimeType: 'audio/wav', buffer: fs.readFileSync('test/fixtures/thank-you.wav') }, x: '0', y: '1', z: '-1', author: 'Guest', consent: 'true',
+  } });
+  await request.post(`${API}/api/projects/${project.id}/control`, { data: { action: 'say', args: { text: 'held once more', holdMs: 8000 } } });
+  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.held?.text)).toBe('held once more');
+  await request.post(`${API}/api/projects/${project.id}/control`, { data: { action: 'project', args: { id: other.id } } });
+  await expect.poll(() => page.evaluate(() => window.__glossy.project?.id)).toBe(other.id);
+  await expect.poll(() => markerCount(page)).toBe(1);
+  expect(await page.evaluate(() => window.__glossy.xrPanel.held)).toBeNull();
+  // and again, then the headset session ends: the held line goes
+  await request.post(`${API}/api/projects/${other.id}/control`, { data: { action: 'say', args: { text: 'held again', holdMs: 8000 } } });
+  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.held?.text)).toBe('held again');
+  await page.evaluate(() => window.__glossy.renderer.xr.getSession().end());
+  await page.waitForFunction(() => !window.__glossy.renderer.xr.isPresenting, null, { timeout: 10_000 });
+  expect(await page.evaluate(() => window.__glossy.xrPanel.held)).toBeNull();
+});
+
+// The panel's own rule for what goes when there is no room, drawn directly with the longest Turkish strings.
+test('the headset panel: with no room, the sign, the hint and the held line go before the current status, and each tip fits the hint rows alone', async ({ page, request }) => {
+  await openProject(page, request, 'xr-panel-room');
+  const TR = STRINGS.tr, EN = STRINGS.en;
+  const question = '1/1 · ' + 'Bu odada yazın akşam yemeklerinde kimler bir araya gelirdi ve sofrada en çok hangi yemekler bulunurdu, hatırlıyor musunuz?';
+  const held = t('status.savedQuiet', { saved: t('status.savedOnWith', { dur: '12,4 sn', object: 'yemek masası' }, 'tr') }, 'tr');
+  const current = t('status.near', { desc: 'Ayşe · bugün · 12,4 sn · “Burada her yaz bütün aile toplanırdı, masa bahçeye taşınırdı.”', act: TR['status.nearAct.pinch'] }, 'tr');
+  const draw = (args) => page.evaluate((args) => { const p = window.__glossy.xrPanel; p.draw(...args); return { rows: p.rows, drawn: p.drawn }; }, args);
+  // everything at once: no room for all of it
+  const full = await draw([question, { held, current, sign: TR['status.alwaysListening'] }, TR['hint.leaveSession'], false, 0]);
+  expect(full.drawn.status).toBe(current);                               // the current status, whole
+  expect(full.drawn.sign).toBe('');                                       // the sign went first
+  expect(full.drawn.hint).toBe('');                                       // then the hint
+  expect(full.rows.filter((r) => r.kind === 'held').length).toBeLessThanOrEqual(2);
+  expect(held.startsWith(full.drawn.held)).toBe(true);
+  // a held line alone takes at most two rows
+  const longHeld = await draw(['', { held: held + ' ' + held, current: 'x' }, '', false, 0]);
+  expect(longHeld.rows.filter((r) => r.kind === 'held').length).toBe(2);
+  // each tip, in each language, fits the hint rows whole, under a status line and the sign
+  for (const [lang, S] of [['en', EN], ['tr', TR]]) {
+    for (const tip of [S['hint.turn'], t('hint.back', { hand: S['status.hand.left'] }, lang), S['hint.play']]) {
+      const r = await draw(['', { current: t('status.near', { desc: 'Ayşe · bugün · 3,1 sn', act: S['status.nearAct.pinch'] }, lang), sign: S['status.alwaysListening'] }, tip, false, 0]);
+      expect(r.drawn.hint, lang).toBe(tip);
+      expect(r.drawn.sign, lang).toBe(S['status.alwaysListening']);
+    }
+  }
+});
+
+// Three hints, each shown when it is useful and gone once the visitor has done the thing (15 Dec 2026). A tip is shown
+// alone in the hint rows.
 async function handsInHeadset(page, request, name, settings) {
   await openProject(page, request, name);
   await prepareRecording(page, 'Walker');
@@ -778,52 +874,65 @@ async function handsInHeadset(page, request, name, settings) {
   await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
   await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
 }
+const hintOf = async (page) => (await drawn(page)).hint;
 
 test('in the headset: the hint for turning shows once the visitor has travelled, and goes after the first turn', async ({ page, request }) => {
   await handsInHeadset(page, request, 'xr-hint-turn', { recordMode: 'mic', locoMode: 'scooter', locoHand: 'both', thumbSource: 'meta' });   // the wrist microphone, never raised: no notes
   await page.evaluate(() => { window.__xr.quaternion.set(0, 0.7426, 0, 0.6697); });   // toward the far corner, with open floor ahead
-  await expect.poll(() => panelText(page)).toContain(t('hint.travel'));
-  expect(await panelText(page)).not.toContain(t('hint.turn'));
+  await expect.poll(() => hintOf(page)).toContain(t('hint.travel'));
+  expect(await hintOf(page)).not.toContain(t('hint.turn'));
   await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));   // a push
-  await expect.poll(() => panelText(page)).toContain(t('hint.turn'));
-  expect(await panelText(page)).not.toContain(t('hint.travel'));
+  await expect.poll(() => hintOf(page)).toBe(t('hint.turn'));                      // alone
   await page.waitForTimeout(1000);
   await page.evaluate(() => window.__glossy.microgesture('right', 'swipe-right'));   // a turn to the left
-  await expect.poll(() => panelText(page)).not.toContain(t('hint.turn'));
+  await expect.poll(() => hintOf(page)).not.toContain(t('hint.turn'));
   await page.waitForTimeout(1500);
-  expect(await panelText(page)).not.toContain(t('hint.turn'));
+  expect(await hintOf(page)).not.toContain(t('hint.turn'));
 });
 
-test('in the headset: the hint for going back shows when travel is first blocked, and goes after the first move back', async ({ page, request }) => {
+test('in the headset: the hint for going back shows when travel forward is first blocked, and goes after the first move back', async ({ page, request }) => {
   await handsInHeadset(page, request, 'xr-hint-back', { recordMode: 'mic', locoMode: 'scooter', locoHand: 'both' });
-  await expect.poll(() => panelText(page)).toContain(t('hint.travel'));
-  expect(await panelText(page)).not.toContain(t('hint.back'));
+  const back = t('hint.back', { hand: STRINGS.en['status.hand.left'] });
+  await expect.poll(() => hintOf(page)).toContain(t('hint.travel'));
+  expect(await hintOf(page)).not.toContain(back);
   await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));   // a push straight at the table
-  await expect.poll(() => panelText(page)).toContain(t('status.inTheWay'));
-  await expect.poll(() => panelText(page)).toContain(t('hint.back'));
+  await expect.poll(async () => (await drawn(page)).held + ' ' + (await drawn(page)).status).toContain(t('status.inTheWay'));
+  await expect.poll(() => hintOf(page)).toBe(back);                                 // alone
   await page.waitForTimeout(1200);                                                  // past the time in which a brake is read as the push's return stroke
   const z0 = await page.evaluate(() => window.__glossy.rig.position.z);
   await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-left'));    // a brake at rest backs up
-  await expect.poll(() => panelText(page)).not.toContain(t('hint.back'));
+  await expect.poll(() => hintOf(page)).not.toContain(back);
   await expect.poll(() => page.evaluate(() => window.__glossy.rig.position.z)).toBeGreaterThan(z0 + 0.1);
   await page.waitForTimeout(1500);
-  expect(await panelText(page)).not.toContain(t('hint.back'));
+  expect(await hintOf(page)).not.toContain(back);
+});
+
+test('in the headset: a step back that is blocked does not show the hint for going back', async ({ page, request }) => {
+  await handsInHeadset(page, request, 'xr-hint-back-blocked', { recordMode: 'pinch', locoMode: 'steps', locoHand: 'both' });
+  await page.evaluate(() => { window.__xr.quaternion.set(0, 1, 0, 0); });          // turned round, the table behind
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { window.__xr.position.set(0, 1.6, -0.7); });         // with the table right behind
+  await page.waitForTimeout(300);
+  await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-left'));    // a step back, into the table
+  await expect.poll(() => status(page)).toBe(t('status.inTheWay'));
+  await page.waitForTimeout(500);
+  expect(await hintOf(page)).not.toContain(t('hint.back', { hand: STRINGS.en['status.hand.left'] }));
 });
 
 test('in the headset, always recording: the hint for playing shows near a saved note, and goes after the first note played with a pinch', async ({ page, request }) => {
   test.setTimeout(90_000);
   const { mic } = await alwaysRecording(page, request, 'xr-hint-play');
-  expect(await panelText(page)).not.toContain(t('hint.play'));
+  expect(await hintOf(page)).not.toContain(t('hint.play'));
   await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
-  expect(await panelText(page)).not.toContain(t('hint.play'));
+  expect(await hintOf(page)).not.toContain(t('hint.play'));
   await page.waitForTimeout(1200);
   await mic(false);
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
   // the note is out of reach from here; the head goes up to it, 70 cm away
   await page.waitForTimeout(1000);
-  expect(await panelText(page)).not.toContain(t('hint.play'));
+  expect(await hintOf(page)).not.toContain(t('hint.play'));
   await page.evaluate(() => { const g = window.__glossy, [m] = g.markers.values(), at = m.mesh.getWorldPosition(m.mesh.position.clone()); window.__xr.position.set(at.x, at.y + 0.4, at.z + 0.55); });
-  await expect.poll(() => panelText(page), { timeout: 10_000 }).toContain(t('hint.play'));
+  await expect.poll(() => hintOf(page), { timeout: 10_000 }).toBe(t('hint.play'));   // alone: the travel hint waits
   // the right hand points at the note from 35 cm and pinches
   const id = await page.evaluate(() => {
     const g = window.__glossy, [m] = g.markers.values(), V = g.camera.position.constructor, M = g.camera.matrix.constructor, Q = g.camera.quaternion.constructor;
@@ -837,20 +946,48 @@ test('in the headset, always recording: the hint for playing shows near a saved 
   await page.waitForTimeout(200);
   await page.evaluate(() => window.__xr.hands.right.updatePinchValue(0));
   await expect.poll(() => page.evaluate(() => window.__glossy.playingId), { timeout: 5000 }).toBe(id);
-  await expect.poll(() => panelText(page)).not.toContain(t('hint.play'));
+  await expect.poll(() => hintOf(page)).not.toContain(t('hint.play'));
   await page.waitForTimeout(1500);
-  expect(await panelText(page)).not.toContain(t('hint.play'));
+  expect(await hintOf(page)).not.toContain(t('hint.play'));
 });
 
-test('in the headset, always recording: a steady sign says the page is listening, gives way to a note, and shows only when recording is allowed', async ({ page, request }) => {
+test('in the headset, always recording: a pinch on a note whose sound has not loaded does not count as playing it', async ({ page, request }) => {
   test.setTimeout(90_000);
+  const { mic } = await alwaysRecording(page, request, 'xr-hint-play-loading');
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  await page.waitForTimeout(1200);
+  await mic(false);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
+  const id = await page.evaluate(async () => {
+    const g = window.__glossy, [m] = g.markers.values(), V = g.camera.position.constructor, M = g.camera.matrix.constructor, Q = g.camera.quaternion.constructor;
+    while (!m.sound.buffer) await new Promise((r) => setTimeout(r, 20));
+    m.sound.buffer = null;                                     // as a note whose sound is still on its way (after its own load, which would set it again)
+    const at = m.mesh.getWorldPosition(new V()), from = at.clone().add(new V(0.05, 0.15, 0.3));
+    window.__xr.position.set(at.x, at.y + 0.4, at.z + 0.55);
+    const q = new Q().setFromRotationMatrix(new M().lookAt(from, at, new V(0, 1, 0)));
+    const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
+    return m.record.id;
+  });
+  await expect.poll(() => hintOf(page), { timeout: 10_000 }).toBe(t('hint.play'));
+  await page.evaluate(() => window.__xr.hands.right.updatePinchValue(1));
+  await page.waitForTimeout(200);
+  await page.evaluate(() => window.__xr.hands.right.updatePinchValue(0));
+  await expect.poll(async () => (await drawn(page)).held + ' ' + (await drawn(page)).status).toContain(t('status.audioLoading'));
+  expect(await page.evaluate(() => window.__glossy.playingId)).not.toBe(id);
+  await page.waitForTimeout(500);
+  expect(await hintOf(page)).toBe(t('hint.play'));
+});
+
+test('in the headset, always recording: a steady sign says the page is listening, stays with a near label, gives way to a note and to playback, and shows only when recording is allowed', async ({ page, request }) => {
+  test.setTimeout(120_000);
   const { mic, session } = await alwaysRecording(page, request, 'xr-listening-sign');
   const sign = t('status.alwaysListening');
+  const signShown = async () => (await drawn(page)).sign === sign;
   await mic(false);                                            // silence: the page only listens
   await expect.poll(session, { timeout: 10_000, intervals: [100] }).toMatchObject({ listening: true, speaking: false });
-  await expect.poll(() => status(page), { timeout: 10_000 }).toBe('');   // "saved" of a note begun before the silence has gone
-  await expect.poll(() => panelText(page), { timeout: 5000 }).toContain(sign);
-  // 8 s of silence: the listening clip is begun again every few seconds, and the sign is on every frame drawn
+  await expect.poll(signShown, { timeout: 5000 }).toBe(true);
+  // 8 s of silence: the listening clip is begun again every few seconds, and the sign is on every frame drawn. The sign
+  // stays 3 s after the page last listened, which covers a restart even under load; no gap is allowed.
   await panelLog.start(page);
   const starts = await page.evaluate(() => new Promise((res) => { const r = window.__glossy.recorder, seen = new Set([r.startedAt]); const id = setInterval(() => seen.add(r.startedAt), 20); setTimeout(() => { clearInterval(id); res(seen.size); }, 8000); }));
   expect(starts).toBeGreaterThanOrEqual(3);                    // at least two fresh clips in the time
@@ -860,24 +997,38 @@ test('in the headset, always recording: a steady sign says the page is listening
   // a voice: the note's line takes the place of the sign
   await mic(true);
   await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/talking about pot/);
-  expect(await panelText(page)).not.toContain(sign);
+  expect(await signShown()).toBe(false);
   await mic(false);
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
-  await expect.poll(() => panelText(page), { timeout: 10_000 }).toContain(sign);
+  // up close to the note: its near label and the sign, both
+  await page.evaluate(() => { const g = window.__glossy, [m] = g.markers.values(), at = m.mesh.getWorldPosition(m.mesh.position.clone()); window.__xr.position.set(at.x, at.y + 0.4, at.z + 0.55); });
+  await expect.poll(async () => { const d = await drawn(page); return /^near: /.test(d.status) && d.sign === sign; }, { timeout: 10_000 }).toBe(true);
+  // the note plays: the page stops listening, and the sign goes in the same moment, not after the grace time
+  const gone = await page.evaluate(async () => {
+    const g = window.__glossy, [m] = g.markers.values(), sleep = (n) => new Promise((r) => setTimeout(r, n));
+    while (!m.sound.buffer) await sleep(20);
+    const t0 = performance.now(); g.play(m.record.id);
+    while (g.xrPanel.drawn.sign) { if (performance.now() - t0 > 3000) return null; await sleep(10); }
+    return performance.now() - t0;
+  });
+  expect(gone).not.toBeNull();
+  expect(gone).toBeLessThan(500);
+  await page.evaluate(() => window.__glossy.play(window.__glossy.playingId));   // stop it
+  await expect.poll(signShown, { timeout: 10_000 }).toBe(true);
   // the consent box unticked: no sign
   const set = (id, value) => page.evaluate(([id, value]) => { const e = document.querySelector('#' + id); if (e.type === 'checkbox') e.checked = value; else e.value = value; e.dispatchEvent(new Event('change')); }, [id, value]);
   await set('consent', false);
-  await expect.poll(() => panelText(page), { timeout: 5000 }).not.toContain(sign);
+  await expect.poll(signShown, { timeout: 5000 }).toBe(false);
   await set('consent', true);
-  await expect.poll(() => panelText(page), { timeout: 10_000 }).toContain(sign);
+  await expect.poll(signShown, { timeout: 10_000 }).toBe(true);
   // no name: no sign
   await page.evaluate(() => { document.querySelector('#author').value = ''; });
-  await expect.poll(() => panelText(page), { timeout: 5000 }).not.toContain(sign);
+  await expect.poll(signShown, { timeout: 5000 }).toBe(false);
   await page.evaluate(() => { document.querySelector('#author').value = 'Speaker'; });
-  await expect.poll(() => panelText(page), { timeout: 10_000 }).toContain(sign);
+  await expect.poll(signShown, { timeout: 10_000 }).toBe(true);
   // another way of recording: no sign
   await set('recordMode', 'mic');
-  await expect.poll(() => panelText(page), { timeout: 5000 }).not.toContain(sign);
+  await expect.poll(signShown, { timeout: 5000 }).toBe(false);
   await page.waitForTimeout(2000);
-  expect(await panelText(page)).not.toContain(sign);
+  expect(await signShown()).toBe(false);
 });

@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { unclearReason } from '../../shared/text.js';
 import { t, num, plural, LANGS } from '../../shared/strings.js';
 import { recorder, micState, noteRunning, listening, sess, starting, level, messaging } from './capture.js';
-import { hoverId, nearId, refreshIdleStatus } from './playback.js';
+import { hoverId, nearId, playingId, refreshIdleStatus } from './playback.js';
 import {
   hud, renderer, VISITOR, captured, recordMode, handsPresent, questions, currentQuestion, qIndex, project,
 } from './main.js';
@@ -45,17 +45,23 @@ const fill = (vars = {}) => Object.fromEntries(Object.entries(vars).map(([k, v])
 // microphone error before it could be read (15 Dec 2026).
 // A held line stays there for at least PANEL_READ_MS: a pinch or trigger note's "saved" line is held 2 s, and the hover
 // label of the new mark under the ray then replaced it before it could be read in a headset.
-let panelHeld = null;   // { text, until }
+// A line that reports a failure (ERROR_KEYS) clears the held line, so a "saved" line does not stay above "save failed" or
+// "microphone stopped; nothing saved". The held line is also forgotten when the language changes, a project opens or the
+// headset session ends (forgetHeld).
+let panelHeld = null;   // { text, at, until }
 const PANEL_READ_MS = 2500;
+// The keys whose line says that something failed, was refused or was not kept.
+const ERROR_KEYS = new Set(['status.disconnected', 'status.micBlocked', 'status.micBlockedShort', 'status.micEnded', 'status.micStoppedNothingSaved', 'status.noProject', 'status.noName', 'status.noConsent', 'status.saveFailed', 'status.projectChanged', 'status.nothingHeard', 'status.messageFailed']);
+function forgetHeld() { panelHeld = null; }
 const setStatus = (t, { hold = 0, idle = false } = {}) => {
   if (idle && performance.now() < statusHeldUntil) return false;
   hud.status.textContent = t; statusLine = null;
   statusHeldUntil = hold ? performance.now() + hold : 0;
-  if (hold && t) panelHeld = { text: t, until: performance.now() + Math.max(hold, PANEL_READ_MS) };
+  if (hold && t) panelHeld = { text: t, at: performance.now(), until: performance.now() + Math.max(hold, PANEL_READ_MS) };
   if (hold) setTimeout(refreshIdleStatus, hold + 20);   // then let hover or approach text take over
   return true;
 };
-const say = (key, vars, opts) => { if (key === 'status.inTheWay') learned.blocked = true; if (setStatus(T(key, fill(vars)), opts)) statusLine = { key, vars }; };   // blocked: the hint for going back follows
+const say = (key, vars, opts) => { if (ERROR_KEYS.has(key)) panelHeld = null; if (setStatus(T(key, fill(vars)), opts)) statusLine = { key, vars }; };
 
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmtDur = (ms) => (ms ? T('list.seconds', { n: num(ms / 1000, 1, LANG) }) : '');
@@ -86,28 +92,40 @@ const xrPanel = (() => {
   mesh.position.set(0, -0.22, -0.9); mesh.rotation.x = -0.25; mesh.renderOrder = 999; mesh.visible = false;
   let shown = '';
   const wrap = (text, max) => { const lines = []; let cur = ''; for (const w of String(text).split(/\s+/)) { const t = cur ? cur + ' ' + w : w; if (cur && ctx.measureText(t).width > max) { lines.push(cur); cur = w; } else cur = t; } if (cur) lines.push(cur); return lines; };
-  // statusText may hold more than one line, separated by '\n': a held line first, then the current status line.
-  // sign: a short line drawn in grey in place of the status when there is no status, such as the listening sign.
-  function draw(question, statusText, hint, recording, level = 0, sign = '') {
-    if (statusText) sign = '';
-    const key = [question, statusText || sign, hint, recording ? 'R' : '', recording ? Math.round(level * 10) : ''].join('\n');
+  // status: { held, current, sign }. held is a line said with a hold time that the current line has replaced; it is drawn
+  // first, in the status colour even while a note records, and takes at most HELD_ROWS rows. sign is a small grey row
+  // after the status, such as the listening sign. When there is no room for everything, rows go in this order: the sign,
+  // the hint (a whole line at a time from the end), the held line, the question. The current status line never goes.
+  // drawn: the rows last drawn, as { kind, l }, so a test reads what is on the panel and not only what was asked for.
+  const HELD_ROWS = 2;
+  let drawn = [];
+  function draw(question, { held = '', current = '', sign = '' } = {}, hint = '', recording = false, level = 0) {
+    const key = [question, held, current, sign, hint, recording ? 'R' : '', recording ? Math.round(level * 10) : ''].join('\n');
     if (key === shown) return;
     shown = key;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (!question && !statusText && !sign && !hint) { mesh.visible = false; tex.needsUpdate = true; return; }
+    if (!question && !held && !current && !sign && !hint) { drawn = []; mesh.visible = false; tex.needsUpdate = true; return; }
     // The lines stack from the top and the dark background is drawn only behind them, so one line of status covers one
     // line's worth of the view (14 Dec 2026: the panel hid the thing being talked about). Every text wraps, so no line
-    // is cut at the side edge. When there is no room for all of it the hint gives way, a whole line at a time from the end.
-    const W = canvas.width - 80, rows = [];
-    ctx.font = '600 46px system-ui, sans-serif'; if (question) for (const l of wrap(question, W).slice(0, 3)) rows.push({ l, font: '600 46px system-ui, sans-serif', color: '#fff', h: 56 });
-    ctx.font = '40px system-ui, sans-serif'; if (statusText) for (const l of statusText.split('\n').flatMap((part) => wrap(part, W))) rows.push({ l, font: '40px system-ui, sans-serif', color: recording ? '#ff6b6b' : '#9f9', h: 50 });
-    if (sign) rows.push({ l: sign, font: '34px system-ui, sans-serif', color: '#8a9bb0', h: 46 });
-    ctx.font = '30px system-ui, sans-serif'; const hintRows = hint ? wrap(hint, W).slice(0, 3).map((l) => ({ l, font: '30px system-ui, sans-serif', color: '#9ab', h: 38 })) : [];
-    const high = (list) => list.reduce((n, r) => n + r.h, 0) + 44 + (recording ? 16 : 0);
-    while (hintRows.length && high(rows) + high(hintRows) - 44 + 12 > canvas.height) hintRows.pop();
-    while (rows.length > 1 && high(rows) > canvas.height) rows.pop();
-    const all = hintRows.length ? [...rows, { gap: 12 }, ...hintRows] : rows;
-    const height = Math.min(canvas.height, all.reduce((n, r) => n + (r.h || r.gap), 0) + 44 + (recording ? 16 : 0));
+    // is cut at the side edge.
+    const W = canvas.width - 80;
+    const lines = (text, font, max = Infinity) => { ctx.font = font; return text ? wrap(text, W).slice(0, max) : []; };
+    const Q = '600 46px system-ui, sans-serif', S = '40px system-ui, sans-serif', G = '34px system-ui, sans-serif', H = '30px system-ui, sans-serif';
+    const parts = {
+      question: lines(question, Q, 3).map((l) => ({ kind: 'question', l, font: Q, color: '#fff', h: 56 })),
+      held: lines(held, S, HELD_ROWS).map((l) => ({ kind: 'held', l, font: S, color: '#9f9', h: 50 })),
+      current: lines(current, S).map((l) => ({ kind: 'status', l, font: S, color: recording ? '#ff6b6b' : '#9f9', h: 50 })),
+      sign: lines(sign, G, 1).map((l) => ({ kind: 'sign', l, font: G, color: '#8a9bb0', h: 46 })),
+      hint: lines(hint, H, 3).map((l) => ({ kind: 'hint', l, font: H, color: '#9ab', h: 38 })),
+    };
+    const pad = 44 + (recording ? 16 : 0);
+    const high = () => Object.values(parts).flat().reduce((n, r) => n + r.h, 0) + (parts.hint.length ? 12 : 0) + pad;
+    for (const k of ['sign', 'hint', 'held', 'question']) while (parts[k].length && high() > canvas.height) parts[k].pop();
+    while (parts.current.length > 1 && high() > canvas.height) parts.current.pop();   // a status line taller than the whole panel: its end goes
+    const rows = [...parts.question, ...parts.held, ...parts.current, ...parts.sign];
+    const all = parts.hint.length ? [...rows, { gap: 12 }, ...parts.hint] : rows;
+    drawn = all.filter((r) => !r.gap).map(({ kind, l }) => ({ kind, l }));
+    const height = Math.min(canvas.height, all.reduce((n, r) => n + (r.h || r.gap), 0) + pad);
     ctx.fillStyle = recording ? 'rgba(70,0,0,0.7)' : 'rgba(0,0,0,0.62)';
     ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(0, 0, canvas.width, height, 28); else ctx.rect(0, 0, canvas.width, height); ctx.fill();
     let y = 22;
@@ -115,7 +133,9 @@ const xrPanel = (() => {
     if (recording) { ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(40, height - 22, W, 6); ctx.fillStyle = '#ff6b6b'; ctx.fillRect(40, height - 22, W * Math.min(1, level), 6); }
     tex.needsUpdate = true; mesh.visible = true;
   }
-  return { mesh, draw, get text() { return shown; } };
+  // rows: what is drawn, by kind, each kind's rows joined with a space (the text as wrapped back together).
+  const byKind = () => Object.fromEntries(['question', 'held', 'status', 'sign', 'hint'].map((k) => [k, drawn.filter((r) => r.kind === k).map((r) => r.l).join(' ')]));
+  return { mesh, draw, get text() { return shown; }, get rows() { return drawn.map((r) => ({ ...r })); }, get drawn() { return byKind(); }, get held() { return panelHeld && { ...panelHeld }; } };
 })();
 // The chat panel: a second board in the headset, above the status panel,
 // carrying the conversation with the laptop. A pinch on it starts a
@@ -172,11 +192,11 @@ const chatPanel = (() => {
 })();
 
 // What this visitor has already done once (turn: a turn; back: a move backward; play: a note played with a pinch), and
-// blocked: travel has been stopped by something in the way. Reset by forgetLearned when the name changes or the headset session starts.
+// blocked: travel forward has been stopped by something in the way (set in travel.js). Reset by forgetLearned when the name changes or the headset session starts.
 const learned = { note: false, travel: false, turn: false, back: false, play: false, blocked: false };
 function forgetLearned() { for (const k of Object.keys(learned)) learned[k] = false; }
 function updateXrPanel() {
-  if (!renderer.xr.isPresenting) { if (xrPanel.mesh.visible) xrPanel.draw('', '', '', false); chatPanel.mesh.visible = false; return; }
+  if (!renderer.xr.isPresenting) { if (xrPanel.mesh.visible) xrPanel.draw(''); chatPanel.mesh.visible = false; return; }
   chatPanel.mesh.visible = chatPanel.messages.length > 0 || !!messaging || chatPanel.hot;
   if (chatPanel.mesh.visible) chatPanel.draw(messaging ? 'listening' : chatPanel.messages.some((m) => m.role === 'visitor' && m.status === 'pending' && m.mine) ? 'transcribing' : 'idle', chatPanel.hot);
   const qs = questions(), q = currentQuestion();
@@ -189,30 +209,35 @@ function updateXrPanel() {
   if (!q && hands && (recordMode() === 'mic' || recordMode() === 'session') && learned.note) hint = '';
   if (!q && hands && hud.locoHand.value !== 'off' && !learned.travel) hint += (hint ? ' · ' : '') + T('hint.travel');   // nothing else in the headset says how to go further than the play area
   // One tip at a time, at the moment it is useful, until the visitor has done the thing once: playing when a note is
-  // near or aimed at, going back once travel has been blocked, turning once the visitor has travelled. It comes before
-  // the other hints, because the panel keeps three lines of hint and drops the rest. Only the headset's own thumb
-  // reading turns with the right thumb (thumbSource 'meta'); the page's own reading takes either thumb for going and braking.
-  const loco = hud.locoHand.value;
+  // near or aimed at, going back once travel forward has been blocked, turning once the visitor has travelled. A tip is
+  // shown alone in the hint rows, so no other hint is cut off in the middle by it. Which thumb does what depends on who
+  // reads the thumb (travel.js): the headset's reading (thumbSource 'meta') goes and backs up with the left thumb only
+  // and turns with the right; the page's own reading ('ours') goes and backs up with either thumb and does not turn.
+  const loco = hud.locoHand.value, meta = hud.thumbSource.value === 'meta';
+  const backHand = loco === 'both' || loco === 'left' ? 'left' : loco === 'right' && !meta ? 'right' : '';
   const tip = q || !hands ? ''
-    : !learned.play && (hoverId || nearId) ? 'hint.play'
-    : learned.blocked && !learned.back && (loco === 'both' || loco === 'left') ? 'hint.back'
-    : learned.travel && !learned.turn && hud.thumbSource.value === 'meta' && (loco === 'both' || loco === 'right') ? 'hint.turn' : '';
-  if (tip) hint = T(tip) + (hint ? ' · ' + hint : '');
+    : !learned.play && (hoverId || nearId) ? T('hint.play')
+    : learned.blocked && !learned.back && backHand ? T('hint.back', { hand: T('status.hand.' + backHand) })
+    : learned.travel && !learned.turn && meta && (loco === 'both' || loco === 'right') ? T('hint.turn') : '';
+  if (tip) hint = tip;
   if (noteRunning()) hint = '';
   if (micState !== 'ready' && !noteRunning()) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
   else if (!hud.consent.checked && !noteRunning()) hint = T('hint.consentNeeded');   // an open microphone, but the box was unticked when the label changed
-  const status = hud.status.textContent, held = panelHeld && performance.now() < panelHeld.until && panelHeld.text !== status ? panelHeld.text : '';
-  xrPanel.draw(question, [held, status].filter(Boolean).join('\n'), hint, hud.rec.classList.contains('on'), level, listeningSign() ? T('status.alwaysListening') : '');
+  const current = hud.status.textContent, held = panelHeld && performance.now() < panelHeld.until && panelHeld.text !== current ? panelHeld.text : '';
+  xrPanel.draw(question, { held, current, sign: listeningSign() ? T('status.alwaysListening') : '' }, hint, hud.rec.classList.contains('on'), level);
 }
 
-// The sign that the always-on recording is listening: shown while it may record and nobody is speaking. The listening
-// clip is thrown away and begun again every few seconds, and for a moment between the two listening() is false: the sign
-// stays for LISTEN_GRACE_MS after listening() was last true, so it does not go off and on at each new clip.
-const LISTEN_GRACE_MS = 1500;
+// The sign that the always-on recording is listening: shown while it may record and nobody is speaking, on its own row
+// under the status (a hover or near label does not remove it). The listening clip is thrown away and begun again every few
+// seconds, and for a moment between the two listening() is false: the sign stays for LISTEN_GRACE_MS after listening() was
+// last true, so it does not go off and on at each new clip. 3 s, because under load a restart has taken longer than 1.5 s.
+// When the page stops listening on purpose (a note plays, the page speaks, a message records) the sign goes at once.
+const LISTEN_GRACE_MS = 3000;
 let listenSeenAt = 0;
 function listeningSign() {
   const may = renderer.xr.isPresenting && recordMode() === 'session' && !!project && !!hud.author.value.trim() && hud.consent.checked && micState === 'ready' && sess.hands;   // the conditions sessionCapture records under
-  if (!may || noteRunning() || messaging) { listenSeenAt = 0; return false; }
+  const others = !!playingId || ('speechSynthesis' in window && (speechSynthesis.speaking || speechSynthesis.pending)) || !!messaging || sess.hold;   // as in sessionCapture
+  if (!may || noteRunning() || others) { listenSeenAt = 0; return false; }
   if (listening()) listenSeenAt = performance.now();
   return !!listenSeenAt && performance.now() - listenSeenAt < LISTEN_GRACE_MS;
 }
@@ -231,11 +256,11 @@ function renderHint() {
 }
 
 // setLang() in main.js switches the interface language and clears the drawn hint through these (main.js cannot assign them).
-function setLANG(lang) { LANG = lang; }
+function setLANG(lang) { LANG = lang; panelHeld = null; }   // a held line in the old language goes
 function forgetHint() { shownHint = null; }
 
 export {
   LANG_OVERRIDE, LANG, T, applyHtmlStrings, setLANG, forgetHint,
   statusLine, fill, setStatus, say, esc, fmtDur, whenOf, linksOf, describeRecord,
-  xrPanel, chatPanel, learned, forgetLearned, updateXrPanel, renderHint,
+  xrPanel, chatPanel, learned, forgetLearned, forgetHeld, updateXrPanel, renderHint,
 };

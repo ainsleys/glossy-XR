@@ -37,7 +37,7 @@ import {
 import {
   LANG_OVERRIDE, LANG, T, applyHtmlStrings, setLANG, forgetHint,
   statusLine, fill, setStatus, say, esc, fmtDur, whenOf, linksOf, describeRecord,
-  xrPanel, chatPanel, learned, forgetLearned, updateXrPanel, renderHint,
+  xrPanel, chatPanel, learned, forgetLearned, forgetHeld, updateXrPanel, renderHint,
 } from './panel.js';
 import {
   micState, readyMic, level, levelNode, measureLevel, updateLevel, recorder,
@@ -127,7 +127,7 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
 renderer.xr.addEventListener('sessionstart', () => { log('xr:start'); forgetLearned(); });
-renderer.xr.addEventListener('sessionend', () => { log('xr:end'); resetPush(); });
+renderer.xr.addEventListener('sessionend', () => { log('xr:end'); resetPush(); forgetHeld(); });
 document.body.appendChild(renderer.domElement);
 const vrButton = VRButton.createButton(renderer, { optionalFeatures: ['hand-tracking'] });   // hands, when the headset tracks them, are part of a clip
 document.body.appendChild(vrButton);
@@ -406,6 +406,7 @@ async function refreshProjectList() {
 
 async function openProject(id) {
   project = await projectsApi.get(id);
+  forgetHeld();                                             // a held line about the project that was open
   hud.project.value = id;
   hud.exportLink.href = `/api/projects/${id}/export`;
   hud.edmLink.href = `/api/projects/${id}/export?format=edm`;
@@ -583,7 +584,7 @@ for (let i = 0; i < 2; i++) {
     if (aimChat(ctrl)) return toggleMessage();              // a pinch on the chat panel talks to the laptop
     if (xrHands.left === ctrl || ctrl.userData.handedness === 'left') return toggleMessage();   // hands: the left pinch talks, anywhere; the right pinch selects or records (the wearer, 21 Oct: aiming at the box was hard)
     const hit = pickForPinch(ctrl);
-    if (hit) { learned.play = true; play(hit); } else if (!handsPresent() || recordMode() === 'pinch') beginRecording(ctrl);   // with hands, the pinch records only when that is the chosen way
+    if (hit) { play(hit); if (playingId === hit) learned.play = true; } else if (!handsPresent() || recordMode() === 'pinch') beginRecording(ctrl);   // with hands, the pinch records only when that is the chosen way
   });
   ctrl.addEventListener('connected', (e) => { ctrl.userData.handedness = e.data?.handedness; });
   ctrl.addEventListener('selectend', () => releaseRecording(ctrl));

@@ -146,6 +146,7 @@ function stepRig(sign) {
     if (hit) dist = Math.max(0, hit.distance - BODY_RADIUS);
     for (let d = 0.1; d <= dist + 1e-6; d += 0.15) if (lowObstacleAhead(_head.x + dir.x * (d + BODY_RADIUS * 0.7), _head.z + dir.z * (d + BODY_RADIUS * 0.7), rig.position.y)) { dist = Math.max(0, d - 0.15); break; }
   }
+  if (dist < 0.05 && sign > 0) learned.blocked = true;   // forward only: the hint for going back follows
   if (dist < 0.05) { say('status.inTheWay', {}, { hold: 1000 }); log('move', { kind: 'step', by: 0, blocked: true }); return; }
   const to = rig.position.clone().addScaledVector(dir, dist);
   const floor = floorBelow(_probe.set(_head.x + dir.x * dist, rig.position.y + EYE_HEIGHT, _head.z + dir.z * dist));
@@ -219,7 +220,7 @@ function updateCruise(dt) {
     walkRay.set(_probe.set(_head.x, rig.position.y + 1.0, _head.z), _vel.clone().normalize()); walkRay.far = Math.abs(v * dt) + BODY_RADIUS;
     const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
     const lead = BODY_RADIUS * 0.7 / Math.max(1e-6, Math.abs(v * dt));
-    if (hit || lowObstacleAhead(_head.x + _vel.x * (1 + lead), _head.z + _vel.z * (1 + lead), rig.position.y)) { push = 0; say('status.inTheWay', {}, { hold: 1000 }); return; }
+    if (hit || lowObstacleAhead(_head.x + _vel.x * (1 + lead), _head.z + _vel.z * (1 + lead), rig.position.y)) { if (v > 0) learned.blocked = true; push = 0; say('status.inTheWay', {}, { hold: 1000 }); return; }
   }
   rig.position.add(_vel);
   const floor = floorBelow(_probe.set(_head.x + _vel.x, rig.position.y + EYE_HEIGHT, _head.z + _vel.z));

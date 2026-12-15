@@ -456,7 +456,7 @@ function voiceStart(now) {
 // leaves a note on the wrong thing, which can be put right afterwards.
 //
 // While no voice has come, the running clip is only a head start for the next note (so its first word is whole): it
-// is thrown away and begun again out of silence (at the latest after SESSION_LISTEN_MAX_MS), and the page shows and logs nothing about it. listening()
+// is thrown away and begun again out of silence (at the latest after SESSION_LISTEN_MAX_MS); the page logs nothing about it and the panel shows only a listening sign. listening()
 // is that state. To the rest of the page a listening recorder is not a recording: hints show, notes can be played,
 // a question can be read aloud. It stands down while a note plays or the page speaks, so those are not taken for
 // the visitor.
