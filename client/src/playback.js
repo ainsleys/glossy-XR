@@ -702,13 +702,34 @@ function angleTo(ray, e, out) {
 const coneCaster = new THREE.Raycaster();
 coneCaster.far = raycaster.far; coneCaster.params.Points.threshold = raycaster.params.Points.threshold;
 const isIn = (o, node) => { for (; o; o = o.parent) if (o === node) return true; return false; };
-const _cp = new THREE.Vector3(), _hits = [];
+const _cp = new THREE.Vector3(), _hits = [], _q = new THREE.Vector3(), _c = new THREE.Vector3();
+const largest = (box) => { box.getSize(_q); return Math.max(_q.x, _q.y, _q.z); };
+
+// A point of the object itself near the ray, from `origin`, given `p`, the point of its box nearest the ray. A box is
+// often mostly empty: a vase on a wide base, a lamp with a shade, anything slanted. A ray toward `p` then passes the
+// object (15 Dec 2026: in a furnished room the cone took the object in 1 of 24 aims, because these rays went on to
+// the wall). So rays are cast at the object alone, toward points from `p` to the middle of its box in TRIES steps; at
+// the first that hits, BISECT halvings between it and the step before bring the point back toward `p`. Each such ray
+// tests one object, not the scene.
+const TRIES = 8, BISECT = 3;
+function pointOn(e, origin, p) {
+  e.box.getCenter(_c);
+  const at = (f) => { _q.lerpVectors(p, _c, f); coneCaster.ray.origin.copy(origin); coneCaster.ray.direction.subVectors(_q, origin).normalize(); return coneCaster.intersectObject(e.node, true)[0] || null; };
+  let lo = 0, hit = null;
+  for (let i = 0; i <= TRIES && !hit; i++) { hit = at(i / TRIES); if (!hit) lo = i / TRIES; else if (i === 0) return hit; }
+  if (!hit) return null;
+  let hi = lo + 1 / TRIES;
+  for (let i = 0; i < BISECT; i++) { const mid = (lo + hi) / 2, h = at(mid); if (h) { hit = h; hi = mid; } else lo = mid; }
+  return hit;
+}
+const angleOf = (ray, point) => _q.subVectors(point, ray.origin).angleTo(ray.direction);
 
 /**
  * What the head is aimed at for deciding what a note is about. `plain` is aimPoint's answer, for the cursor. `about`
  * is the same unless the centre ray hit background or nothing and an object lies within ABOUT_CONE: then it is that
- * object, at the point on it nearest the ray. With `near` (a Map) every candidate object within NEAR_CONE is kept
- * there with the smallest angle seen and the direction it was seen in.
+ * object, at a point of it near the ray, with `by: 'cone'`. Both carry `size` (the largest side of the object's box,
+ * metres) and `background` when the object is known. With `near` (a Map) every candidate object within NEAR_CONE is
+ * kept there with the smallest angle seen, the head ray then and the direction to the object's box.
  */
 function headAim(source, near) {
   aimRay(source);
@@ -716,6 +737,7 @@ function headAim(source, near) {
   const plain = aimResult(hit, source);
   const idx = objectIndex();
   const centre = hit && idx.byNode.get(namedNode(hit.object));
+  if (centre) { plain.size = largest(centre.box); if (centre.background) plain.background = true; }
   const open = !hit || !!centre?.background;
   if (!open && !near) return { plain, about: plain };
   const ray = raycaster.ray;
@@ -726,38 +748,37 @@ function headAim(source, near) {
     if (ang > NEAR_CONE) continue;
     if (near) {
       const k = near.get(e.node);
-      if (!k || ang < k.angle) near.set(e.node, { name: e.name, node: e.node, angle: ang, origin: ray.origin.clone(), dir: _cp.clone().sub(ray.origin).normalize() });
+      if (!k || ang < k.angle) near.set(e.node, { name: e.name, node: e.node, angle: ang, origin: ray.origin.clone(), ray: ray.direction.clone(), p: _cp.clone() });
     }
     if (open && ang <= ABOUT_CONE) _hits.push({ e, ang, p: _cp.clone() });
   }
   if (!_hits.length) return { plain, about: plain };
   _hits.sort((a, b) => a.ang - b.ang);
-  // the nearest in angle first; each is checked with one ray toward its nearest point, which must reach it before
-  // anything else and before the centre ray's own hit
+  // The nearest in angle first, at most three. Each needs a point of the object itself within the cone, and one ray
+  // toward that point must reach this object before anything else and before the centre ray's own hit.
   const targets = aimTargets();
   for (const { e, p } of _hits.slice(0, 3)) {
+    const on = pointOn(e, ray.origin, p);
+    if (!on || angleOf(ray, on.point) > ABOUT_CONE) continue;
     coneCaster.ray.origin.copy(ray.origin);
-    coneCaster.ray.direction.subVectors(p, ray.origin).normalize();
+    coneCaster.ray.direction.subVectors(on.point, ray.origin).normalize();
     const first = coneCaster.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
-    if (first && isIn(first.object, e.node) && (!hit || first.distance < hit.distance)) return { plain, about: { point: first.point.clone(), objectId: e.name } };
+    if (first && isIn(first.object, e.node) && (!hit || first.distance < hit.distance)) return { plain, about: { point: first.point.clone(), objectId: e.name, by: 'cone', size: largest(e.box) } };
   }
   return { plain, about: plain };
 }
 /**
- * The objects kept in `near` by headAim, as the note sends them: name, smallest angle in degrees, and the point on the
- * object in the direction it was nearest, nearest first, at most 20.
+ * The objects kept in `near` by headAim, as the note sends them, nearest first, at most 20: name; the angle in degrees
+ * between the head ray and a point of the object, at the moment its box was nearest the ray; that point; and the
+ * largest side of its box in metres. When no ray finds the object, the point and angle are its box's.
  */
 function nearObjects(near) {
   const out = [];
   for (const k of [...near.values()].sort((a, b) => a.angle - b.angle).slice(0, 20)) {
-    // a ray in the direction it was nearest finds the object's surface; for a slanted object whose box corner is
-    // empty space, a ray toward the middle of its box does; failing both, the nearest point of its box
-    coneCaster.ray.origin.copy(k.origin); coneCaster.ray.direction.copy(k.dir);
-    let h = coneCaster.intersectObject(k.node, true)[0];
     const e = objects.byNode.get(k.node);
-    if (!h && e) { coneCaster.ray.direction.subVectors(e.sphere.center, k.origin).normalize(); h = coneCaster.intersectObject(k.node, true)[0]; }
-    const p = h ? h.point : e ? nearestOnBox(new THREE.Ray(k.origin, k.dir), e.box, new THREE.Vector3()) : k.origin.clone().add(k.dir);
-    out.push({ objectId: k.name, angle: +THREE.MathUtils.radToDeg(k.angle).toFixed(1), x: p.x, y: p.y, z: p.z });
+    const on = e ? pointOn(e, k.origin, k.p) : null;
+    const p = on ? on.point : k.p, ray = new THREE.Ray(k.origin, k.ray);
+    out.push({ objectId: k.name, angle: +THREE.MathUtils.radToDeg(on ? angleOf(ray, p) : k.angle).toFixed(1), x: p.x, y: p.y, z: p.z, size: e ? +largest(e.box).toFixed(3) : undefined });
   }
   return out;
 }

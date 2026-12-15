@@ -307,7 +307,7 @@ test('the wrist microphone: raise it to the mouth and a clip starts on what you 
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
   await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^saved .* on pot/);
   const [a] = await (await request.get(`${API}/api/projects/${project.id}/annotations`)).json();
-  expect((a.anchor.original || a.anchor).objectId).toBe('pot');   // as saved: the fake microphone says "table", and after transcription the words may move the note there
+  expect(a.anchor.objectId).toBe('pot');
   await page.evaluate(() => window.__glossy.log.flush());
   const events = await (await request.get(`${API}/api/projects/${project.id}/events`)).json();
   expect(events.find((e) => e.kind === 'record:start').data.source).toBe('mic');
@@ -414,9 +414,7 @@ test('in the headset: a note attaches to the thing the head rests on while the p
     await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(n);
   }
   const notes = await listAnnotations(request, project.id);
-  // as saved: the fake microphone says "The lamp on the table is broken", and once transcribed the words move a note on
-  // the pot to the table, which is within 30 degrees of the head ray (the words rule, tested further down)
-  expect(notes.map((a) => (a.anchor.original || a.anchor).objectId)).toEqual(['pot', 'pot', 'pot']);
+  expect(notes.map((a) => a.anchor.objectId)).toEqual(['pot', 'pot', 'pot']);
   // the three were left within a few centimetres of each other; they are drawn as one bunch, apart, and each keeps its place in the record
   await expect.poll(() => page.evaluate(() => { const ms = [...window.__glossy.markers.values()]; const far = (a, b) => a.mesh.position.distanceTo(b.mesh.position); return { bunch: new Set(ms.map((m) => m.mesh.userData.bunch)).size === 1 && !!ms[0].mesh.userData.bunch, apart: Math.min(far(ms[0], ms[1]), far(ms[1], ms[2]), far(ms[0], ms[2])) > 0.015 }; }), { timeout: 5000 }).toEqual({ bunch: true, apart: true });
   // a push toward the chest, which is lower than the wall check at 1 m: the body stops short of it (its near face is at
@@ -430,6 +428,15 @@ test('in the headset: a note attaches to the thing the head rests on while the p
   const x = await page.evaluate(() => { const c = window.__glossy.renderer.xr.getCamera(), p = c.position.clone(); c.getWorldPosition(p); return p.x; });
   expect(x).toBeGreaterThan(-1.5);
   expect(x).toBeLessThan(-0.6);
+  // The fake microphone says "The lamp on the table is broken", and the table was within 30 degrees of the head ray.
+  // The notes were on the pot by the centre ray, and the table is not smaller than the pot: after transcription they
+  // are still on the pot.
+  if (!process.env.GLOSSY_TEST_SPEECH) return;
+  await expect.poll(async () => (await listAnnotations(request, project.id)).every((a) => a.transcription.status === 'done'), { timeout: 120_000 }).toBe(true);
+  const after = await listAnnotations(request, project.id);
+  expect(after.some((a) => /table/i.test(a.transcript))).toBe(true);   // a short note may hold only part of the sentence
+  expect(after.map((a) => a.anchor.objectId)).toEqual(['pot', 'pot', 'pot']);
+  expect(after.every((a) => !a.anchor.original)).toBe(true);
 });
 
 // 15 Dec 2026, emulated Quest 3 with the hand-loss rates of the worn sessions: about one raise in five started
@@ -532,7 +539,7 @@ test('in the headset, always recording: speech becomes a note at the next pause 
   await mic(false);
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(2);
   const notes = await listAnnotations(request, project.id);
-  expect(notes.every((n) => (n.anchor.original || n.anchor).objectId === 'pot' && n.durationMs > 2500)).toBe(true);   // as saved; the words may move a note to the table (see above)   // the speech and the pause that ended it
+  expect(notes.every((n) => n.anchor.objectId === 'pot' && n.durationMs > 2500)).toBe(true);   // the speech and the pause that ended it
 
   // the whole session is on the server as one part, in order, with the page's clock at its start
   await expect.poll(async () => (await (await request.get(`${API}/api/projects/${project.id}/session-audio`)).json())[0]?.pieces ?? 0, { timeout: 10_000 }).toBeGreaterThan(3);
@@ -733,9 +740,10 @@ test('in the headset, always recording: the panel asks for the name, and the fir
   for (const k of ['mean', 'peak', 'floor']) expect(typeof s[k]).toBe('number');
   expect(s.peak).toBeGreaterThanOrEqual(s.mean);
   expect(s.mean).toBeGreaterThan(s.floor);
-  // the sums start where the voice began, before the page knew it was a voice: 180 ms of voice come before record:start
+  // the sums start where the voice began, before the page knew it was a voice: 180 ms of voice come before record:start.
+  // The bound is 100 ms because a loaded machine measured 136 ms once.
   const firstStart = ev.find((e) => e.kind === 'record:start' && e.data.source === 'session');
-  expect(firstStart.t - s.t0).toBeGreaterThanOrEqual(150);
+  expect(firstStart.t - s.t0).toBeGreaterThanOrEqual(100);
   expect(samples[0].t).toBeGreaterThanOrEqual(s.t1);           // logged when the stretch had ended
   const [first] = await listAnnotations(request, project.id);
   expect(first.levels).toMatchObject({ peak: s.peak, mean: s.mean, floor: s.floor });   // the note's levels are the sample's
@@ -831,9 +839,13 @@ test('in the headset: each trace line carries the target ray of a tracked hand, 
 });
 
 // A note about a thin object in front of a wall (docs/FINDINGS.md, 15 Dec 2026). The scene is a 6 m room written as an
-// OBJ (test/fixtures/scenes.mjs) with named walls and a lamp 4 cm wide, 1 m in front of the north wall. The head stands
-// at (0, 1.6, 0.6), 2.6 m from the lamp, so the lamp is 0.9 degrees wide as seen from there.
+// OBJ (test/fixtures/scenes.mjs) with named walls. The head stands at (0, 1.6, 0.6), 2.6 m from x = 0, z = -2.
+// The vase is a pole 4 cm wide and 60 cm tall on a flat base 24 cm square, 1 m in front of the north wall: its bounding
+// box is 24 cm wide at the height of the head ray, but only the middle 4 cm of that is the object. Seen from the head,
+// the pole is 0.9 degrees wide and the box 5.3 degrees.
 const LAMP = { name: 'lamp', centre: [0, 1.5, -2], size: [0.04, 0.6, 0.04] };
+const POLE = { centre: [0, 1.5, -2], size: [0.04, 0.6, 0.04] };
+const VASE = { name: 'vase', parts: [POLE, { centre: [0, 1.19, -2], size: [0.24, 0.02, 0.24] }] };
 const onBox = (p, { centre, size }) => [p.x, p.y, p.z].every((v, i) => Math.abs(v - centre[i]) <= size[i] / 2 + 0.002);
 async function thinRoom(page, request, name, boxes, { hands = true } = {}) {
   const project = await openProject(page, request, name);
@@ -849,8 +861,8 @@ async function thinRoom(page, request, name, boxes, { hands = true } = {}) {
   await page.locator('#VRButton').click();
   await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
   if (hands) await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
-  // yaw in degrees, positive to the left (towards -x), at (0, 1.6, 0.6), level
-  const face = (deg) => page.evaluate((deg) => { const d = window.__xr, a = (deg * Math.PI) / 360; d.position.set(0, 1.6, 0.6); d.quaternion.set(0, Math.sin(a), 0, Math.cos(a)); d.hands.left.position.set(-0.3, 1.0, 0.4); }, deg);
+  // yaw in degrees, positive to the left (towards -x), then pitch in degrees, positive up, at (0, 1.6, 0.6)
+  const face = (yaw, pitch = 0) => page.evaluate(([yaw, pitch]) => { const d = window.__xr, y = (yaw * Math.PI) / 360, p = (pitch * Math.PI) / 360, cy = Math.cos(y), sy = Math.sin(y), cp = Math.cos(p), sp = Math.sin(p); d.position.set(0, 1.6, 0.6); d.quaternion.set(cy * sp, sy * cp, -sy * sp, cy * cp); d.hands.left.position.set(-0.3, 1.0, 0.4); }, [yaw, pitch]);
   // one note: the voice comes, goes on for `ms`, stops, and the note is saved
   const speak = async (ms = 1500) => {
     const n = await markerCount(page);
@@ -867,26 +879,76 @@ async function thinRoom(page, request, name, boxes, { hands = true } = {}) {
   return { project, mic, face, speak, transcribed, note };
 }
 
-test('in the headset: a note about a thin object in front of a wall attaches to the object when the head is within 10 degrees of it, and to the wall beyond that', async ({ page, request }) => {
-  test.setTimeout(120_000);
-  const { face, speak } = await thinRoom(page, request, 'xr-thin', [LAMP]);
-  // aimed at the lamp: on the lamp, as before
+test('in the headset: a note about a thin object in front of a wall attaches to the object when the head is within 10 degrees of it, and to the wall beyond that; its words then move a note the cone placed, not one the ray placed', async ({ page, request }) => {
+  test.setTimeout(240_000);
+  const LAMP_LEFT = { name: 'lamp', centre: [-1, 1.5, -2], size: [0.1, 0.4, 0.1] };   // 20 degrees left of the vase, 0.4 m tall
+  const { face, speak, transcribed, note } = await thinRoom(page, request, 'xr-thin', [VASE, LAMP_LEFT]);
+  const saved = (n) => n.anchor.original || n.anchor;          // as saved; once transcribed, the words may have moved it
+  // aimed at the vase: on the vase, by the centre ray
   await face(0); await page.waitForTimeout(800);
   const direct = await speak();
-  expect(direct.anchor.objectId).toBe('lamp');
-  // 5 degrees beside it: the centre ray hits the wall 3.6 m away; the lamp's nearest part is 4.6 degrees off the ray
-  await face(5); await page.waitForTimeout(800);
-  const beside = await speak();
-  expect(beside.anchor.objectId).toBe('lamp');
-  expect(beside.anchor.attachedBy).toBeUndefined();          // the cone put it there, not the words
-  expect(onBox(beside.anchor, LAMP)).toBe(true);
-  // 20 degrees beside it: the wall
-  await face(20); await page.waitForTimeout(800);
+  expect(saved(direct).objectId).toBe('vase');
+  expect(saved(direct).by).toBeUndefined();
+  // 5 degrees beside it, on each side: the centre ray hits the wall 3.6 m away and passes through the vase's box, where
+  // the box is empty; the pole is 4.6 degrees off the ray. The note is on the vase, at a point of the pole.
+  const beside = [];
+  for (const yaw of [5, -5]) {
+    await face(yaw); await page.waitForTimeout(800);
+    const n = await speak();
+    expect(saved(n).objectId, `${yaw} degrees`).toBe('vase');
+    expect(saved(n).by).toBe('cone');
+    expect(onBox(saved(n), POLE), `${yaw} degrees: ${JSON.stringify(saved(n))}`).toBe(true);
+    beside.push(n);
+  }
+  // 20 degrees beside it, to the right: the wall
+  await face(-20); await page.waitForTimeout(800);
   const wall = await speak();
-  expect((wall.anchor.original || wall.anchor).objectId).toBe('wall-north');   // after transcription the words may move it (the next test)
+  expect(saved(wall).objectId).toBe('wall-north');
+  if (!process.env.GLOSSY_TEST_SPEECH) return;                 // the words below need the macOS voice on the fake microphone
+  // The fake microphone says "The lamp on the table is broken". The lamp came within 30 degrees of the head ray in the
+  // notes 5 degrees beside the vase (15 and 25 degrees): those notes were placed by the cone, so they move to the lamp.
+  // The note on the vase by the centre ray stays: the lamp is not under half the vase's size. The wall note stays: the
+  // lamp was 40 degrees off.
+  for (const n of [direct, ...beside, wall]) await transcribed(n.id);
+  for (const n of beside) {
+    const m = await note(n.id);
+    expect(m.anchor).toMatchObject({ objectId: 'lamp', by: 'words' });
+    expect(m.anchor.original).toEqual(saved(n));
+    expect(onBox(m.anchor, LAMP_LEFT)).toBe(true);
+  }
+  expect((await note(direct.id)).anchor).toEqual(direct.anchor);
+  expect((await note(wall.id)).anchor).toEqual(wall.anchor);
+});
+
+// A small thing standing on furniture: the centre ray hits the furniture, which is not background, so the cone does not
+// run and the note is saved on the furniture. Its words may then move it to the small thing (half the furniture's size
+// or less, within 10 degrees of the head ray). North: a dresser 1.2 m wide with a lamp 0.4 m tall on it, 6.5 degrees
+// above the head ray. South: a cabinet of the same size with the vase on it, 18 degrees off the ray.
+test('in the headset: a note on furniture moves to a small thing on it that its words name, and stays when they name nothing near', async ({ page, request }) => {
+  test.skip(!process.env.GLOSSY_TEST_SPEECH, 'needs the macOS voice on the fake microphone');
+  test.setTimeout(240_000);
+  const SMALL = { name: 'lamp', centre: [0.3, 1.2, -2.4], size: [0.1, 0.4, 0.1] };
+  const shift = ({ centre: [x, y, z], size }) => ({ centre: [x, y - 0.17, z + 4.4], size });
+  const { face, speak, transcribed, note } = await thinRoom(page, request, 'xr-small-on-large', [
+    { name: 'dresser', centre: [0, 0.5, -2.4], size: [1.2, 1.0, 0.5] }, SMALL,
+    { name: 'cabinet', centre: [0, 0.5, 2.4], size: [1.2, 1.0, 0.5] }, { name: 'vase', parts: VASE.parts.map(shift) },
+  ]);
+  await face(0, -16.2); await page.waitForTimeout(800);        // the dresser's front, 0.8 m above the floor
+  const onDresser = await speak();
+  expect((onDresser.anchor.original || onDresser.anchor).objectId).toBe('dresser');   // as saved; the words may already have moved it
+  await face(180, -27.3); await page.waitForTimeout(800);      // the cabinet's front
+  const onCabinet = await speak();
+  expect((onCabinet.anchor.original || onCabinet.anchor).objectId).toBe('cabinet');
+  await transcribed(onDresser.id); await transcribed(onCabinet.id);
+  const a = await note(onDresser.id);
+  expect(a.anchor).toMatchObject({ objectId: 'lamp', by: 'words' });
+  expect(a.anchor.original).toMatchObject({ ...(onDresser.anchor.original || onDresser.anchor), objectId: 'dresser' });
+  expect(onBox(a.anchor, SMALL)).toBe(true);
+  expect((await note(onCabinet.id)).anchor).toEqual(onCabinet.anchor);   // "lamp" and "table" name nothing near the cabinet
 });
 
 test('in the headset: a note whose words name an object is moved to it only when the object came within 30 degrees, and to the nearest of two of that name', async ({ page, request }) => {
+  test.skip(!process.env.GLOSSY_TEST_SPEECH, 'needs the macOS voice on the fake microphone');
   test.setTimeout(240_000);
   const lamps = [{ name: 'lamp_1', centre: [-0.3, 1.5, -2], size: [0.04, 0.6, 0.04] }, { name: 'lamp_2', centre: [0.3, 1.5, -2], size: [0.04, 0.6, 0.04] }];
   const { face, speak, transcribed, note } = await thinRoom(page, request, 'xr-words', lamps);
@@ -904,9 +966,9 @@ test('in the headset: a note whose words name an object is moved to it only when
   const a = await note(near.id), b = await note(far.id);
   expect(a.transcript).toMatch(/lamp/i);
   expect(a.anchor.objectId).toBe('lamp_2');
-  expect(a.anchor.attachedBy).toBe('words');
+  expect(a.anchor.by).toBe('words');
   expect(onBox(a.anchor, lamps[1])).toBe(true);
-  expect(a.anchor.original).toEqual({ objectId: 'wall-north', x: near.anchor.x, y: near.anchor.y, z: near.anchor.z });
+  expect(a.anchor.original).toEqual(near.anchor.original || near.anchor);   // the words may have moved it before it was first read
   // the page draws the mark at the lamp, not on the wall 1.2 m away
   await expect.poll(() => page.evaluate(([id, p]) => window.__glossy.markers.get(id).mesh.position.distanceTo({ x: p.x, y: p.y, z: p.z }), [near.id, a.anchor]), { timeout: 10_000 }).toBeLessThan(0.05);
   // the note 70 degrees right stays on the wall

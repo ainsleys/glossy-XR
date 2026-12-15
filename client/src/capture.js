@@ -141,9 +141,17 @@ const dwell = { things: new Map(), lead: undefined, lastDir: null, lastAt: 0 };
 // note, and the server moves the note to one of them if the transcript names it.
 const near = new Map();
 const _dwDir = new THREE.Vector3();
+// Per thing, how many samples the cone gave and how many in all, and the size and background flag headAim gave. The
+// server reads them to decide whether the words may move the note (shared/name-words.js).
+function seen(th, aim) {
+  th.n = (th.n || 0) + 1; if (aim.by === 'cone') th.cone = (th.cone || 0) + 1;
+  if (aim.size) th.size = aim.size;
+  th.background = !!aim.background;
+  return th;
+}
 function dwellStart(aim) {
   dwell.things.clear(); dwell.lead = aim?.objectId; dwell.lastDir = null; dwell.lastAt = 0; dwell.cand = null; near.clear();
-  if (aim?.objectId) dwell.things.set(aim.objectId, { score: DWELL_HEAD_START_S, points: [aim.point.clone()] });
+  if (aim?.objectId) dwell.things.set(aim.objectId, seen({ score: DWELL_HEAD_START_S, points: [aim.point.clone()] }, aim));
 }
 function dwellSample(aim, lvl, now) {
   const dt = dwell.lastAt ? Math.min(0.1, (now - dwell.lastAt) / 1000) : 0; dwell.lastAt = now;
@@ -154,14 +162,15 @@ function dwellSample(aim, lvl, now) {
   if (recOpts.via === 'session' ? !sess.spokeAt : (levelNode && recPeak < QUIET_PEAK)) {
     // Before the first word nothing has been said about anything: the note is about whatever the head rests on now.
     // Resting on a thing for DWELL_SETTLE_S makes it the subject and gives it the head start.
-    if (aim.objectId === dwell.lead) { dwell.cand = null; const th = dwell.things.get(dwell.lead); if (th && th.points.length < 600) th.points.push(aim.point.clone()); return false; }
+    if (aim.objectId === dwell.lead) { dwell.cand = null; const th = dwell.things.get(dwell.lead); if (th && th.points.length < 600) seen(th, aim).points.push(aim.point.clone()); return false; }
     if (dwell.cand?.id !== aim.objectId) dwell.cand = { id: aim.objectId, since: now, points: [] };
-    dwell.cand.points.push(aim.point.clone());
+    seen(dwell.cand, aim).points.push(aim.point.clone());
     if (now - dwell.cand.since < DWELL_SETTLE_S * 1000) return false;
-    dwell.things.clear(); dwell.things.set(aim.objectId, { score: DWELL_HEAD_START_S, points: dwell.cand.points }); dwell.lead = aim.objectId; dwell.cand = null;
+    dwell.things.clear(); dwell.things.set(aim.objectId, { ...dwell.cand, score: DWELL_HEAD_START_S }); dwell.lead = aim.objectId; dwell.cand = null;
     return true;
   }
   let th = dwell.things.get(aim.objectId); if (!th) dwell.things.set(aim.objectId, th = { score: 0, points: [] });
+  seen(th, aim);
   th.score += dt * (lvl >= (recOpts.via === 'session' ? sess.vStop : VOICE_STOP) ? 1 : DWELL_SILENT_WEIGHT);
   if (th.points.length < 600) th.points.push(aim.point.clone()); else th.points[Math.floor(Math.random() * 600)].copy(aim.point);   // a long clip: keep a sample of the whole of it
   const lead = dwell.things.get(dwell.lead);
@@ -174,7 +183,8 @@ function dwellAnchor() {
   const mid = (k) => th.points.map((p) => p[k]).sort((a, b) => a - b)[th.points.length >> 1];
   const m = new THREE.Vector3(mid('x'), mid('y'), mid('z'));
   let best = th.points[0]; for (const p of th.points) if (p.distanceToSquared(m) < best.distanceToSquared(m)) best = p;   // a point that was looked at, not an average inside the thing
-  return { point: best.clone(), objectId: dwell.lead, scores: Object.fromEntries([...dwell.things].map(([k, v]) => [k, +v.score.toFixed(1)])) };
+  // by: 'cone' when most of the samples on the thing came from the cone, not from the centre ray hitting it
+  return { point: best.clone(), objectId: dwell.lead, by: th.cone > th.n / 2 ? 'cone' : undefined, size: th.size, background: th.background, scores: Object.fromEntries([...dwell.things].map(([k, v]) => [k, +v.score.toFixed(1)])) };
 }
 
 const POSE_HZ = 10;
@@ -263,7 +273,7 @@ async function endRecording(reason = 'release') {
     return say('status.projectChanged');
   }
   const parentRec = opts.parent ? markers.get(opts.parent)?.record : null;
-  const { point: anchor, objectId } = parentRec
+  const { point: anchor, objectId, by, size, background } = parentRec
     ? { point: new THREE.Vector3(parentRec.anchor.x, parentRec.anchor.y, parentRec.anchor.z), objectId: parentRec.anchor.objectId }
     : (headNote(opts.via) && dwellAnchor()) || opts.anchor || aimPoint(anchorSource);   // the wrist microphone: the thing the head rested on while the person spoke
   const nearList = headNote(opts.via) && !parentRec ? nearObjects(near) : null;   // now: the next clip clears `near` when it starts
@@ -290,6 +300,7 @@ async function endRecording(reason = 'release') {
   try {
     const rec = await annotationsApi.create({
       project: project.id, ...clip, anchor, objectId, nearObjects: nearList, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
+      about: headNote(opts.via) && !parentRec && objectId ? { by, size, background } : null,   // how the head note's object was chosen, and its size
       parent: parentRec?.id, pose: samples, poseSource: pose.source, hands,
       levels: levels && { mean: levels.mean, peak: levels.peak, floor: levels.floor },   // how loud the voiced part was, and the room under it
       cloudConsent: ls.get('glossy.consent', '0') === 'cloud' && cloudOn(),   // the server also checks the project
