@@ -166,6 +166,17 @@ function parseHands(v) {
   return fillGaps({ joints, rate: Math.min(120, Math.max(1, Math.round(Number(h.rate) || 20))), frames });
 }
 
+// levels: { mean, peak, floor } over the clip's voiced part, from the client's level meter (0 to 1); floor is null where the
+// client does not follow the room's level. null when the client sent none (no meter ran, no frame reached the pause
+// level, or an older client). It throws on a malformed value; validateAnnotation then stores null and keeps the note.
+function parseLevels(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const o = typeof v === 'string' ? JSON.parse(v) : v;
+  if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('levels must be an object');
+  const r3 = (x) => { const n = Number(x); if (x === null || x === '' || !Number.isFinite(n) || n < 0 || n > 1) throw new Error('levels must be numbers from 0 to 1'); return Math.round(n * 1000) / 1000; };
+  return { mean: r3(o.mean), peak: r3(o.peak), floor: o.floor === null || o.floor === undefined ? null : r3(o.floor) };
+}
+
 function validateAnnotation(body, projectId) {
   const errors = [];
   const num = (v) => (v === undefined || v === null || v === '' ? NaN : Number(v));
@@ -190,11 +201,13 @@ function validateAnnotation(body, projectId) {
   try { pose = parsePose(body.pose); } catch (e) { errors.push('pose: ' + e.message); }
   let hands = null;
   try { hands = parseHands(body.hands); } catch (e) { errors.push('hands: ' + e.message); }
+  let levels = null;
+  try { levels = parseLevels(body.levels); } catch (e) { console.warn(`annotation in project ${projectId}: levels ignored (${e.message})`); }   // a measurement, not the note: a bad value must not cost the recording
   const prompt = body.prompt ? String(body.prompt).trim().slice(0, 500) : null;
   const mode = body.mode === 'interview' ? 'interview' : 'walk';
   const language = body.language && LANG_RE.test(String(body.language)) ? String(body.language) : null;
   const poseSource = body.poseSource === 'xr' ? 'xr' : 'desktop';
-  return { errors, x, y, z, author, layer, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, prompt, mode, language };
+  return { errors, x, y, z, author, layer, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, levels, prompt, mode, language };
 }
 
 // ---- http ------------------------------------------------------------------
@@ -383,7 +396,7 @@ app.post('/api/projects/:id/annotations', projectOr404, audioUpload.single('audi
     audioUrl: `/audio/${req.file.filename}`, durationMs: Number(req.body.durationMs) || null, consent: true,
     cloudConsent: v.cloudConsent && req.project.cloudFallback === true,   // a project switched on later never applies to this clip
     transcriptStatus: transcriber.enabled ? 'pending' : 'skipped',
-    parent: v.parent, period: v.period, pose: v.pose, poseSource: v.poseSource, hands: v.hands, prompt: v.prompt, mode: v.mode, language: v.language,
+    parent: v.parent, period: v.period, pose: v.pose, poseSource: v.poseSource, hands: v.hands, levels: v.levels, prompt: v.prompt, mode: v.mode, language: v.language,
   });
   io.to(req.params.id).emit('annotation:new', record);     // the record we just saved, to everyone in the project
   if (record.parent) io.to(req.params.id).emit('annotation:updated', db.annotations.get(req.params.id, record.parent));   // its reply count moved
@@ -457,8 +470,9 @@ app.post('/api/projects/:id/events', projectOr404, (req, res) => {
   const n = db.events.add(req.params.id, session, events);
   res.status(202).json({ stored: n });
 });
-// Raw traces: both hands' joints, the head and the body, 20 Hz, posted by the
-// page every second while a headset presents and tracing is on. Appended as
+// Raw traces: both hands' joints and target rays, the head and the body, 20 Hz, posted by the
+// page every second while a headset presents and tracing is on (one frame's keys: traceTick in
+// client/src/travel.js, and docs/SCHEMA.md, "Session trace"). Appended as
 // NDJSON per session under <data>/traces/<project>/<session>.ndjson, so a worn
 // session can be replayed through the detectors and the simulation offline.
 const TRACE_DIR = path.join(DATA_DIR, 'traces');
@@ -478,7 +492,7 @@ app.get('/api/projects/:id/traces', projectOr404, (req, res) => {
 app.get('/api/projects/:id/traces/:session', projectOr404, (req, res) => {
   const file = path.join(TRACE_DIR, req.params.id, `${String(req.params.session).replace(/[^a-z0-9-]/gi, '').slice(0, 40)}.ndjson`);
   if (!fs.existsSync(file)) return res.status(404).json({ error: 'no trace for that session' });
-  res.type('application/x-ndjson').sendFile(file);
+  res.type('application/x-ndjson').sendFile(path.resolve(file), { dotfiles: 'allow' });   // as the session-audio route: GLOSSY_DATA may be relative or under a dot directory
 });
 
 // Session audio: the whole of a headset session's microphone, sent by the page in pieces while it runs and appended
@@ -574,8 +588,9 @@ app.get('/api/projects/:id/events', projectOr404, (req, res) => {
 // (createdAt), spatial anchor (anchor, in the project's scene coordinates) and
 // temporal reference (period, null when unspecified), plus transcript, word
 // timestamps, the author's viewpoint over the clip with its source (headset
-// pose or desktop camera), parent (for replies), prompt, mode and links
-// (photos or documents a reviewer attached to the clip).
+// pose or desktop camera), the loudness of its voiced part (levels), parent
+// (for replies), prompt, mode and links (photos or documents a reviewer
+// attached to the clip).
 function exportProject(p) {
   const annotations = db.annotations.list(p.id);
   return {
@@ -584,7 +599,7 @@ function exportProject(p) {
       id: a.id, attribution: a.author, timestamp: a.createdAt, anchor: a.anchor, period: a.period,
       parent: a.parent, mode: a.mode, prompt: a.prompt, layer: a.layer, consent: a.consent, cloudConsent: a.cloudConsent,
       audio: a.audioUrl, durationMs: a.durationMs, language: a.transcription?.language || a.language || null,
-      transcript: a.transcript, words: a.transcription?.words || [], pose: a.pose, poseSource: a.poseSource, hands: a.hands || null, links: a.links || [],
+      transcript: a.transcript, words: a.transcription?.words || [], pose: a.pose, poseSource: a.poseSource, hands: a.hands || null, levels: a.levels, links: a.links || [],
     })),
   };
 }

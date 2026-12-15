@@ -709,3 +709,77 @@ test('a note that is aimed at stays chosen until the aim is well away from it', 
   expect(await aimOff(8)).toBeNull();          // well away: let go
   expect(await aimOff(6)).toBeNull();          // and coming back to 6° does not catch it again
 });
+
+test('a note held with the mouse carries the mean and peak level of its voiced part, with no room level', async ({ page, request }) => {
+  const project = await openProject(page, request, 'note-levels-desktop');
+  await prepareRecording(page, 'Author');
+  await lockPointer(page);
+  await aimCamera(page, [0.4, 1.6, 0.6], [0.4, 0.79, -1.2]);
+  await recordWithMouse(page, 1200);
+  const [note] = await listAnnotations(request, project.id);
+  console.log('note levels', JSON.stringify(note.levels));
+  expect(note.levels.peak).toBeGreaterThanOrEqual(note.levels.mean);
+  expect(note.levels.mean).toBeGreaterThan(0);
+  expect(note.levels.floor).toBeNull();                       // only the always-recording mode follows the room's level
+});
+
+test('each microphone stream logs the settings the browser gave, and the gain setting decides the autoGainControl constraint', async ({ page, request }) => {
+  await page.addInitScript(() => {                           // a spy on what the page asks the browser for
+    const md = navigator.mediaDevices, gum = md.getUserMedia.bind(md);
+    window.__gum = [];
+    md.getUserMedia = (c) => { window.__gum.push(JSON.parse(JSON.stringify(c))); return gum(c); };
+  });
+  const project = await openProject(page, request, 'mic-settings');
+  const asked = () => page.evaluate(() => window.__gum);
+  const settingsLogged = async () => { await page.evaluate(() => window.__glossy.log.flush()); return (await (await request.get(`${API}/api/projects/${project.id}/events`)).json()).filter((e) => e.kind === 'mic:settings'); };
+  expect(await page.evaluate(() => document.querySelector('#micAgc').value)).toBe('default');
+
+  // the default: the constraint is left out, as before the setting existed
+  await prepareRecording(page, 'Author');                    // ticking consent opens the microphone
+  await expect.poll(async () => (await asked()).length, { timeout: 10_000 }).toBe(1);
+  expect((await asked())[0].audio).toEqual({ echoCancellation: true, noiseSuppression: true });
+  await expect.poll(async () => (await settingsLogged()).length, { timeout: 10_000 }).toBe(1);
+  const [first] = await settingsLogged();
+  console.log('mic:settings', JSON.stringify(first.data));
+  expect(first.data).toMatchObject({ echoCancellation: true, noiseSuppression: true, agc: 'default' });
+  expect(first.data.labelKind).toBe('other');                // the fake device's label names none of the kinds
+  expect('label' in first.data).toBe(false);                  // the label itself may name the owner: not logged
+  for (const k of ['autoGainControl', 'channelCount', 'sampleRate']) expect(k in first.data).toBe(true);
+  expect('deviceId' in first.data).toBe(false);
+
+  // off: the open microphone is opened again with autoGainControl: false, and a second stream is logged
+  await page.evaluate(() => { const s = document.querySelector('#micAgc'); s.value = 'off'; s.dispatchEvent(new Event('change')); });   // the Settings panel may be closed
+  await expect.poll(async () => (await asked()).length, { timeout: 10_000 }).toBe(2);
+  expect((await asked())[1].audio).toEqual({ echoCancellation: true, noiseSuppression: true, autoGainControl: false });
+  await expect.poll(async () => (await settingsLogged()).length, { timeout: 10_000 }).toBe(2);
+  expect((await settingsLogged())[1].data).toMatchObject({ agc: 'off' });
+  expect(await page.evaluate(() => localStorage.getItem('glossy.mic.agc'))).toBe('off');
+
+  // kept for the next visit: the first stream of a new page asks for it
+  await page.reload();
+  await page.waitForFunction((id) => window.__glossy?.project?.id === id, project.id);
+  expect(await page.evaluate(() => document.querySelector('#micAgc').value)).toBe('off');
+  await lockPointer(page);
+  await aimCamera(page, [0.4, 1.6, 0.6], [0.4, 0.79, -1.2]);
+  await recordWithMouse(page, 700);
+  expect((await asked())[0].audio).toEqual({ echoCancellation: true, noiseSuppression: true, autoGainControl: false });
+
+  // two opens at the same time share one request (reopenMic and a recording that is starting, say)
+  const before = (await asked()).length;
+  await page.evaluate(async () => { const r = window.__glossy.recorder; r.release(); await Promise.all([r.init(), r.init()]); });
+  expect((await asked()).length).toBe(before + 1);
+  expect(await page.evaluate(() => window.__glossy.recorder.live)).toBe(true);
+});
+
+test('a note whose levels are malformed or out of range is saved, with levels null', async ({ request }) => {
+  const project = await (await request.post(`${API}/api/projects`, { data: { name: 'bad-levels' } })).json();
+  const clip = { audio: { name: 'c.webm', mimeType: 'audio/webm', buffer: Buffer.from('x') }, x: '0', y: '0', z: '0', author: 'x', consent: 'true' };
+  for (const levels of ['{not json', '{"mean":2,"peak":3,"floor":0}', '{"mean":"loud","peak":0.5}', '[1,2,3]']) {
+    const res = await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, levels } });
+    expect(res.status(), levels).toBe(201);                     // a lost measurement, not a lost note
+    expect((await res.json()).levels, levels).toBeNull();
+  }
+  const good = await (await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, levels: '{"mean":0.31234,"peak":0.8,"floor":null}' } })).json();
+  expect(good.levels).toEqual({ mean: 0.312, peak: 0.8, floor: null });
+  expect(await listAnnotations(request, project.id)).toHaveLength(5);
+});

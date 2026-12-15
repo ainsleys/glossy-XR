@@ -8,10 +8,10 @@
 import * as THREE from 'three';
 import { unclearReason } from '../../shared/text.js';
 import { t, num, plural, LANGS } from '../../shared/strings.js';
-import { recorder, micState, noteRunning, starting, level, messaging } from './capture.js';
+import { recorder, micState, noteRunning, starting, level, messaging, sess } from './capture.js';
 import { hoverId, refreshIdleStatus } from './playback.js';
 import {
-  hud, renderer, VISITOR, captured, recordMode, handsPresent, questions, currentQuestion, qIndex,
+  hud, renderer, VISITOR, captured, recordMode, handsPresent, questions, currentQuestion, qIndex, project,
 } from './main.js';
 
 // Interface language for what a contributor reads (shared/strings.js): ?lang=
@@ -159,6 +159,7 @@ const chatPanel = (() => {
   return { mesh, messages, draw, get hot() { return hot; }, set hot(v) { hot = v; } };
 })();
 
+const SAY_NAME_MS = 30_000;
 const learned = { note: false, travel: false };   // what this visitor has already done once; reset when the name changes or the headset session starts
 function updateXrPanel() {
   if (!renderer.xr.isPresenting) { if (xrPanel.mesh.visible) xrPanel.draw('', '', '', false); chatPanel.mesh.visible = false; return; }
@@ -173,6 +174,15 @@ function updateXrPanel() {
   // panel is then empty unless something is happening. While a note is being recorded there is no hint at all.
   if (!q && hands && (recordMode() === 'mic' || recordMode() === 'session') && learned.note) hint = '';
   if (!q && hands && hud.locoHand.value !== 'off' && !learned.travel) hint += (hint ? ' · ' : '') + T('hint.travel');   // nothing else in the headset says how to go further than the play area
+  // The name prompt, for the voice sample (capture.js): only when the always-on recording may record (the condition
+  // sessionCapture uses) and no question is waiting, so a first answer is not spoken as a name. It shows until the
+  // first voice is logged, or for SAY_NAME_MS, so the travel and note hints come back for someone who stays silent.
+  // The sample is logged whenever the first voice comes, prompt or not.
+  if (!q && hands && recordMode() === 'session' && !sess.sampled && project && hud.author.value.trim() && hud.consent.checked) {
+    const now = performance.now();
+    if (!sess.askedAt) sess.askedAt = now;
+    if (now - sess.askedAt < SAY_NAME_MS) hint = T('hint.sayName');
+  }
   if (noteRunning()) hint = '';
   if (micState !== 'ready' && !noteRunning()) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
   else if (!hud.consent.checked && !noteRunning()) hint = T('hint.consentNeeded');   // an open microphone, but the box was unticked when the label changed

@@ -16,7 +16,7 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 
 ## Annotation record
 
-`GET /api/projects/:id/annotations` returns an array of these, oldest first; the same object is pushed over the socket as `annotation:new`, `annotation:updated` and `annotation:all`. Each record is one row of the `annotations` table in SQLite. Structured fields (`period`, `pose`, `hands`, `links`, and the transcription details) are stored as JSON text in their own columns and parsed on read.
+`GET /api/projects/:id/annotations` returns an array of these, oldest first; the same object is pushed over the socket as `annotation:new`, `annotation:updated` and `annotation:all`. Each record is one row of the `annotations` table in SQLite. Structured fields (`period`, `pose`, `hands`, `levels`, `links`, and the transcription details) are stored as JSON text in their own columns and parsed on read.
 
 ### Identity and authorship
 
@@ -41,6 +41,10 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 | `anchor.y` | number | never | client | Scene metres, up. |
 | `anchor.z` | number | never | client | Scene metres. |
 | `anchor.objectId` | string | absent when unset | client | The name of the scene object the anchor sits on, up to 200 characters. |
+| `levels` | object | null when the client measured none, or sent a malformed value | client | How loud the clip's voiced part was, from the client's level meter: four times the RMS of the microphone signal over the analyser's last 512 samples, capped at 1, read once a frame. The voiced part is the frames at or above the level that counts as a pause. Numbers are rounded to three decimals. Null when no level meter ran, when the meter ran but no frame reached the pause level, or when the value the client sent was malformed or out of range (the server stores null and keeps the note). |
+| `levels.mean` | number | never | client | Mean level over the voiced frames. |
+| `levels.peak` | number | never | client | Highest level over the voiced frames. |
+| `levels.floor` | number | null outside the always-recording mode | client | The room's level when the voice began, as the always-recording mode follows it. The other record modes do not follow the room's level. |
 | `period` | object | null when unspecified | client, reviewer | The time the clip talks about. Each key is a free string up to 60 characters (a year, a date, "always"); a key with no value is absent, and a period with none of the three is stored as null. |
 | `period.from` | string | absent when unset | client, reviewer | Start of the period. |
 | `period.to` | string | absent when unset | client, reviewer | End of the period. |
@@ -194,6 +198,10 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 | `cloudConsent` | boolean | never | As in the record. |
 | `audio` | string | never | The record's `audioUrl`, a path on the exporting server. |
 | `durationMs` | integer | null when unknown | As in the record. |
+| `levels` | object | null when the client measured none, or sent a malformed value | As in the record. |
+| `levels.mean` | number | never | As in the record. |
+| `levels.peak` | number | never | As in the record. |
+| `levels.floor` | number | null outside the always-recording mode | As in the record. |
 | `anchor` | object | never | As in the record. |
 | `anchor.x` | number | never | Scene metres. |
 | `anchor.y` | number | never | Scene metres, up. |
@@ -291,6 +299,21 @@ EDM has no place for the scene coordinates, the layer, the recording mode, the i
 | `glossy:replyTo` | `{"@type": "@id"}` | Identifier. |
 | `glossy:nativeRecord` | `{"@type": "@id"}` | Identifier. |
 
+## Session trace
+
+While a headset presents, the page posts a trace of the body at 20 Hz (`POST /api/projects/:id/traces`, about once a second). The server appends each frame as one line of NDJSON to `<data>/traces/<project>/<session>.ndjson`; `GET /api/projects/:id/traces` lists the files and `GET /api/projects/:id/traces/:session` returns one. The frames are written by `traceTick` in `client/src/travel.js`; the server stores them as sent. A frame is not an annotation and is not in the export. Numbers are rounded to millimetres for positions, three decimals for directions and four for quaternion components.
+
+| Key | Type | Null or absent | Meaning |
+|---|---|---|---|
+| `t` | integer | never | The page clock in milliseconds (`performance.now()`), the clock of the session log's `t` and of the session audio's `t0`. |
+| `head` | number[7] | never | The headset `[x, y, z, qx, qy, qz, qw]` in the play area's space (the space the `rig` places in the scene). |
+| `rig` | number[4] | never | The play area `[x, y, z, yaw]`: its position in the scene, metres, and its turn about Y, radians. |
+| `l` | number[75] | null when the left hand is not tracked | The left hand's 25 joints, `x, y, z` each, scene metres, in the order of the hands convention above. |
+| `r` | number[75] | null when the right hand is not tracked | The right hand, as `l`. |
+| `lray` | number[6] | null when the left hand is not tracked; absent in traces written before 15 Dec 2026 | The left hand's target ray `[ox, oy, oz, dx, dy, dz]` in scene space: origin in metres and unit direction. It is the ray the page aims with (the input source's target-ray pose). |
+| `rray` | number[6] | as `lray`, for the right hand | The right hand's target ray, as `lray`. |
+| `push` | number | never | The scooter's speed, metres per second. |
+
 ## Versioning
 
 No versioning rule has been written down before; this section records the practice the history follows. The `schema` string of the native export (`glossy-xr/project/0.4`, `glossy-xr/all/0.4`) names the export's version. Adding a field keeps the version: `poseSource`, `links` and `hands` were added under 0.4 without a change. Renaming or removing a field, or changing what an existing field means, changes the version. A reader should therefore ignore fields it does not know and check the `schema` string before relying on a field. The EDM serialisation carries no version of its own; it follows the native record.
@@ -303,7 +326,7 @@ The names this document describes, checked against the code by `test/unit/schema
 {
   "record": [
     "id", "project", "author", "createdAt", "layer", "consent", "cloudConsent",
-    "audioUrl", "durationMs",
+    "audioUrl", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
     "period", "period.from", "period.to", "period.label",
     "pose", "pose[].t", "pose[].p", "pose[].q", "poseSource",
@@ -320,7 +343,7 @@ The names this document describes, checked against the code by `test/unit/schema
     "transcription.unclear", "transcription.raw", "transcription.error"
   ],
   "contribution": [
-    "id", "attribution", "timestamp", "layer", "consent", "cloudConsent", "audio", "durationMs",
+    "id", "attribution", "timestamp", "layer", "consent", "cloudConsent", "audio", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
     "period", "period.from", "period.to", "period.label",
     "parent", "mode", "prompt", "language", "transcript",

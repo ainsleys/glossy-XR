@@ -17,8 +17,10 @@ export class VoiceRecorder {
     this.rec = null;
     this.chunks = [];
     this.startedAt = 0;
+    this.opening = null;     // the getUserMedia request in flight: a second init() waits on it instead of asking again (and releasing the first stream)
     this.stopping = false;   // between stop() and the clip being built: a start in that time would empty the clip's chunks
     this.mimeType = PREFERRED.find((t) => window.MediaRecorder?.isTypeSupported(t)) || '';
+    this.agc = 'default';    // the autoGainControl constraint: default leaves it out and the browser decides; on or off asks for it. Read at the next stream.
   }
 
   /** The microphone track is open and delivering. */
@@ -38,13 +40,19 @@ export class VoiceRecorder {
     this.chunks = [];
   }
 
-  async init() {
-    if (this.live) return;
+  /** Open the microphone unless it is open. Callers at the same time share one getUserMedia request. */
+  init() {
+    if (this.live) return Promise.resolve();
+    return (this.opening ||= this.open().finally(() => { this.opening = null; }));
+  }
+
+  async open() {
     this.release();
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true },
-    });
+    const audio = { echoCancellation: true, noiseSuppression: true };
+    if (this.agc === 'on' || this.agc === 'off') audio.autoGainControl = this.agc === 'on';
+    const stream = await navigator.mediaDevices.getUserMedia({ audio });
     this.stream = stream;
+    this.onstream?.(stream);                                     // a new stream: the client logs what the browser gave
     for (const t of stream.getAudioTracks()) {
       t.addEventListener('ended', () => {
         if (this.stream !== stream) return;                     // already replaced

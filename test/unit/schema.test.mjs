@@ -84,7 +84,7 @@ before(async () => {
     author: 'Ayşe', x: 0.1, y: 0.9, z: -1.2, objectId: 'pot', layer: 'review', audioUrl: '/audio/a.webm', durationMs: 1200, consent: true,
     transcriptStatus: 'pending', period: { from: '1950', to: '1965', label: 'orchard years' },
     pose: [{ t: 0, p: [0.4, 1.6, 0.6], q: [0, 0.38, 0, 0.92] }, { t: 100, p: [0.4, 1.6, 0.6], q: [0.01, 0.4, 0, 0.92] }], poseSource: 'xr',
-    hands, prompt: 'What was here?', mode: 'interview', language: 'en',
+    hands, levels: { mean: 0.31, peak: 0.82, floor: 0.02 }, prompt: 'What was here?', mode: 'interview', language: 'en',
   });
   db.annotations.update(projectId, full.id, { links: [{ kind: 'image', asset: asset.id, url: asset.url, title: 'photo.png' }] });
   db.annotations.setTranscript(projectId, full.id, { transcript: 'The pot stood here.', status: 'done',
