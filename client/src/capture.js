@@ -270,6 +270,7 @@ async function endRecording(reason = 'release') {
     const rec = await annotationsApi.create({
       project: project.id, ...clip, anchor, objectId, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
       parent: parentRec?.id, pose: samples, poseSource: pose.source, hands,
+      levels: levels && { mean: levels.mean, peak: levels.peak, floor: levels.floor },   // how loud the voiced part was, and the room under it
       cloudConsent: ls.get('glossy.consent', '0') === 'cloud' && cloudOn(),   // the server also checks the project
       prompt: q?.text, mode: q ? 'interview' : 'walk',
     });

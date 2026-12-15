@@ -16,7 +16,7 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 
 ## Annotation record
 
-`GET /api/projects/:id/annotations` returns an array of these, oldest first; the same object is pushed over the socket as `annotation:new`, `annotation:updated` and `annotation:all`. Each record is one row of the `annotations` table in SQLite. Structured fields (`period`, `pose`, `hands`, `links`, and the transcription details) are stored as JSON text in their own columns and parsed on read.
+`GET /api/projects/:id/annotations` returns an array of these, oldest first; the same object is pushed over the socket as `annotation:new`, `annotation:updated` and `annotation:all`. Each record is one row of the `annotations` table in SQLite. Structured fields (`period`, `pose`, `hands`, `levels`, `links`, and the transcription details) are stored as JSON text in their own columns and parsed on read.
 
 ### Identity and authorship
 
@@ -41,6 +41,10 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 | `anchor.y` | number | never | client | Scene metres, up. |
 | `anchor.z` | number | never | client | Scene metres. |
 | `anchor.objectId` | string | absent when unset | client | The name of the scene object the anchor sits on, up to 200 characters. |
+| `levels` | object | null when the client measured none | client | How loud the clip's voiced part was, from the client's level meter: four times the RMS of the microphone signal over the analyser's last 512 samples, capped at 1, read once a frame. The voiced part is the frames at or above the level that counts as a pause. Numbers are rounded to three decimals. |
+| `levels.mean` | number | never | client | Mean level over the voiced frames. |
+| `levels.peak` | number | never | client | Highest level over the voiced frames. |
+| `levels.floor` | number | null outside the always-recording mode | client | The room's level when the voice began, as the always-recording mode follows it. The other record modes do not follow the room's level. |
 | `period` | object | null when unspecified | client, reviewer | The time the clip talks about. Each key is a free string up to 60 characters (a year, a date, "always"); a key with no value is absent, and a period with none of the three is stored as null. |
 | `period.from` | string | absent when unset | client, reviewer | Start of the period. |
 | `period.to` | string | absent when unset | client, reviewer | End of the period. |
@@ -194,6 +198,10 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 | `cloudConsent` | boolean | never | As in the record. |
 | `audio` | string | never | The record's `audioUrl`, a path on the exporting server. |
 | `durationMs` | integer | null when unknown | As in the record. |
+| `levels` | object | null when the client measured none | As in the record. |
+| `levels.mean` | number | never | As in the record. |
+| `levels.peak` | number | never | As in the record. |
+| `levels.floor` | number | null outside the always-recording mode | As in the record. |
 | `anchor` | object | never | As in the record. |
 | `anchor.x` | number | never | Scene metres. |
 | `anchor.y` | number | never | Scene metres, up. |
@@ -303,7 +311,7 @@ The names this document describes, checked against the code by `test/unit/schema
 {
   "record": [
     "id", "project", "author", "createdAt", "layer", "consent", "cloudConsent",
-    "audioUrl", "durationMs",
+    "audioUrl", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
     "period", "period.from", "period.to", "period.label",
     "pose", "pose[].t", "pose[].p", "pose[].q", "poseSource",
@@ -320,7 +328,7 @@ The names this document describes, checked against the code by `test/unit/schema
     "transcription.unclear", "transcription.raw", "transcription.error"
   ],
   "contribution": [
-    "id", "attribution", "timestamp", "layer", "consent", "cloudConsent", "audio", "durationMs",
+    "id", "attribution", "timestamp", "layer", "consent", "cloudConsent", "audio", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
     "period", "period.from", "period.to", "period.label",
     "parent", "mode", "prompt", "language", "transcript",

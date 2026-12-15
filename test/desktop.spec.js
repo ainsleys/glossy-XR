@@ -709,3 +709,16 @@ test('a note that is aimed at stays chosen until the aim is well away from it', 
   expect(await aimOff(8)).toBeNull();          // well away: let go
   expect(await aimOff(6)).toBeNull();          // and coming back to 6° does not catch it again
 });
+
+test('a note held with the mouse carries the mean and peak level of its voiced part, with no room level', async ({ page, request }) => {
+  const project = await openProject(page, request, 'note-levels-desktop');
+  await prepareRecording(page, 'Author');
+  await lockPointer(page);
+  await aimCamera(page, [0.4, 1.6, 0.6], [0.4, 0.79, -1.2]);
+  await recordWithMouse(page, 1200);
+  const [note] = await listAnnotations(request, project.id);
+  console.log('note levels', JSON.stringify(note.levels));
+  expect(note.levels.peak).toBeGreaterThanOrEqual(note.levels.mean);
+  expect(note.levels.mean).toBeGreaterThan(0);
+  expect(note.levels.floor).toBeNull();                       // only the always-recording mode follows the room's level
+});

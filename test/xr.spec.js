@@ -726,3 +726,21 @@ test('in the headset, always recording: the panel asks for the name, and the fir
   expect(s.t0).toBeLessThanOrEqual(firstStart.t);              // the page clock: the voice began before the note was logged as started
   expect(samples[0].t).toBeGreaterThanOrEqual(s.t1);           // logged when the stretch had ended
 });
+
+test('in the headset, always recording: a saved note carries the mean and peak level of its voiced part and the room\'s level, and so does its export', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { project, mic } = await alwaysRecording(page, request, 'xr-note-levels');
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  await page.waitForTimeout(1500);
+  await mic(false);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
+  const [note] = await listAnnotations(request, project.id);
+  console.log('note levels', JSON.stringify(note.levels));
+  expect(Object.keys(note.levels).sort()).toEqual(['floor', 'mean', 'peak']);
+  for (const k of ['mean', 'peak', 'floor']) expect(typeof note.levels[k]).toBe('number');
+  expect(note.levels.peak).toBeGreaterThanOrEqual(note.levels.mean);
+  expect(note.levels.mean).toBeGreaterThan(note.levels.floor);
+  expect(note.levels.peak).toBeLessThanOrEqual(1);
+  const exported = await (await request.get(`${API}/api/projects/${project.id}/export`)).json();
+  expect(exported.contributions[0].levels).toEqual(note.levels);
+});
