@@ -39,6 +39,13 @@ import {
   statusLine, fill, setStatus, say, esc, fmtDur, whenOf, linksOf, describeRecord,
   xrPanel, chatPanel, learned, updateXrPanel, renderHint,
 } from './panel.js';
+import {
+  micState, readyMic, level, levelNode, measureLevel, updateLevel, recorder,
+  starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
+  beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
+  messaging, onChat, beginMessage, endMessage, toggleMessage, updateMessage, aimChat,
+  wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
+} from './capture.js';
 
 // BVH-accelerated raycasts for every mesh: anchoring, hover, and collision
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
@@ -95,17 +102,6 @@ hud.consent.checked = ['1', 'cloud'].includes(ls.get('glossy.consent', '0'));
 hud.author.addEventListener('change', () => { ls.set('glossy.author', hud.author.value); learned.note = learned.travel = false; });
 hud.layer.addEventListener('change', () => ls.set('glossy.layer', hud.layer.value));
 hud.consent.addEventListener('change', () => { ls.set('glossy.consent', hud.consent.checked ? (cloudOn() ? 'cloud' : '1') : '0'); if (hud.consent.checked) readyMic(); });
-// The microphone is asked for here, on the flat page, in the gesture that ticks
-// consent: a permission prompt that first appears inside an immersive session
-// may not be seen (Quest Browser), and the first clip would be lost to it. With
-// consent already ticked from an earlier visit, the first click on the page does it.
-let micState = 'unasked';            // unasked | asking | ready | blocked | ended
-async function readyMic() {
-  if (micState === 'ready' || micState === 'asking') return;
-  micState = 'asking';
-  try { await recorder.init(); attachLevel(recorder.stream); micState = 'ready'; say('status.micReady', {}, { hold: 1500 }); log('mic:ready'); }
-  catch (e) { micState = 'blocked'; say('status.micBlocked', { error: e.message }, { hold: 4000 }); log('mic:error', { error: e.message }); }
-}
 if (hud.consent.checked) document.addEventListener('pointerdown', () => { if (hud.consent.checked) readyMic(); }, { once: true });   // the box may have been unticked since (renderConsentLabel)
 hud.walk.checked = ls.get('glossy.walk', '1') === '1';
 hud.walk.addEventListener('change', () => ls.set('glossy.walk', hud.walk.checked ? '1' : '0'));
@@ -159,28 +155,6 @@ camera.add(listener);
 camera.add(xrPanel.mesh);
 camera.add(chatPanel.mesh);
 
-// Microphone level while recording, from an analyser on the capture stream,
-// shown as a bar in the HUD and on the headset panel. The timer is in the
-// status text ("recording… 3s").
-let level = 0, levelNode = null, levelData = null, levelSrc = null, recStatusBase = '', recSecs = -1, recPeak = 0;
-function measureLevel() {
-  if (!levelNode) return 0;
-  levelNode.getByteTimeDomainData(levelData);
-  let s = 0; for (let i = 0; i < levelData.length; i++) { const v = (levelData[i] - 128) / 128; s += v * v; }
-  return Math.min(1, Math.sqrt(s / levelData.length) * 4);
-}
-function updateLevel() {
-  if (!recorder.isRecording) { if (level) { level = 0; hud.levelBar.style.width = '0%'; } hud.level.classList.remove('on'); return; }
-  if (levelNode) {
-    level = measureLevel();
-    recPeak = Math.max(recPeak, level);
-  }
-  hud.level.classList.add('on');
-  hud.levelBar.style.width = `${Math.round(level * 100)}%`;
-  if (listening()) return;                                    // waiting for a voice: nothing to count yet
-  const secs = Math.floor((performance.now() - (recOpts.via === 'session' ? sess.spokeAt : recorder.startedAt)) / 1000);
-  if (secs !== recSecs) { recSecs = secs; say('status.recTimer', { base: recStatusBase, secs }); }
-}
 
 // player rig so desktop movement and XR share one transform
 const rig = new THREE.Group();
@@ -921,7 +895,7 @@ function play(id) {
   const m = markers.get(id);
   if (!m) return;
   if (!m.sound.buffer) return say('status.audioLoading', {}, { hold: 1000 });
-  if (recOpts.via === 'session' && noteRunning()) { releaseAt = performance.now(); endRecording('playback'); }   // the always-on note ends here, so the played clip is not recorded into it
+  if (recOpts.via === 'session' && noteRunning()) { setReleaseAt(performance.now()); endRecording('playback'); }   // the always-on note ends here, so the played clip is not recorded into it
   if (listener.context.state === 'suspended') listener.context.resume();
   if (playingId === id) { stopAll('click'); say('status.stopped'); return; }   // click the playing marker again to stop
   stopAll('other');
@@ -1103,219 +1077,10 @@ function renderList() {
 }
 
 // ---- recording -------------------------------------------------------------
-
-const recorder = new VoiceRecorder();
-function attachLevel(stream) {
-  try {
-    const ctx = listener.context;
-    if (ctx.state === 'suspended') ctx.resume();
-    if (!levelSrc || levelSrc.mediaStream !== stream) {
-      levelSrc?.disconnect();
-      levelSrc = ctx.createMediaStreamSource(stream);
-      levelNode = ctx.createAnalyser(); levelNode.fftSize = 512;
-      levelSrc.connect(levelNode);                         // analyser only; never to the destination (that would be feedback)
-      levelData = new Uint8Array(levelNode.fftSize);
-    }
-  } catch {}
-}
-recorder.onstart = (stream) => { attachLevel(stream); if (micState !== 'ready') { log('mic:ready', { via: micState === 'ended' ? 'reacquired' : 'first clip' }); micState = 'ready'; } };
-// The browser ended the microphone track (headset asleep, device unplugged). A clip in flight is
-// closed by the loop's track-ended check; the next clip, or the hands reconnecting, asks again.
-recorder.onended = () => { micState = 'ended'; log('mic:ended', { recording: !!anchorSource }); if (!anchorSource) say('status.micEnded', {}, { hold: 3000 }); };
+// The recording code is in client/src/capture.js. Its cursor is made and joins the scene here, in the same order as before.
 const cursor = new THREE.Mesh(new THREE.SphereGeometry(MARKER_RADIUS * 1.2, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff3333, wireframe: true }));
 cursor.visible = false;
 scene.add(cursor);
-let anchorSource = null;             // Object3D whose aim decides the anchor while recording
-let starting = null;                 // source whose recording is still waiting on the microphone
-let releasedEarly = false;           // trigger/button let go before the microphone was ready
-let recOpts = {};                    // { parent } for a reply
-// The always-on recording (see sessionCapture): its state, and what counts as a recording to the rest of the page.
-const VOICE_STOP_LEVEL = 0.06;   // VOICE_STOP, which is declared further down with the voice-start rule
-const sess = { spokeAt: 0, above: 0, quiet: 0, silent: 0, voiced: 0, low: 0, last: 0, hands: false, retryAt: 0, floor: 0, floorAt: 0, winAt: 0, winMin: 0, winMax: 0, heard: false, hold: false, vStop: VOICE_STOP_LEVEL };
-const headNote = (via) => via === 'mic' || via === 'session';   // a note that lands on what the head rested on
-const listening = () => recorder.isRecording && recOpts.via === 'session' && !sess.spokeAt;
-const noteRunning = () => recorder.isRecording && !listening();
-let releaseAt = 0;                   // performance.now() at the release that ended the clip
-let saving = false;                  // between the end of a clip and its save: no new clip starts by voice, so "saved" is seen
-let lastPlacementMs = null;          // release -> provisional marker visible, measured on the last clip
-
-// The author's viewpoint over the clip, sampled at POSE_HZ from the camera's
-// world transform. In XR that is the headset pose; on desktop it is the
-// mouse-steered virtual camera, recorded with poseSource 'desktop' so a viewer
-// never mistakes it for a gaze path.
-// What a wrist-microphone note is about. The note used to attach to whatever the head faced at the moment the
-// microphone came up, and a person who raised it and then turned to the thing could not change that (14 Dec 2026).
-// Now the client keeps, for the length of the clip, how long the head rested on each named thing, and counts the
-// time with the voice up most. The thing with the most wins, and the mark goes to the middle of where the head
-// rested on it. The thing faced at the start has a head start, so a glance elsewhere does not move the note.
-// "Rested" means the head was turning slower than DWELL_MAX_DEG_S: a sweep across a wall is not attention.
-const DWELL_MAX_DEG_S = 40, DWELL_HEAD_START_S = 0.8, DWELL_SILENT_WEIGHT = 0.25, DWELL_LEAD_S = 0.3, DWELL_SETTLE_S = 0.5;
-const dwell = { things: new Map(), lead: undefined, lastDir: null, lastAt: 0 };
-const _dwDir = new THREE.Vector3();
-function dwellStart(aim) {
-  dwell.things.clear(); dwell.lead = aim?.objectId; dwell.lastDir = null; dwell.lastAt = 0; dwell.cand = null;
-  if (aim?.objectId) dwell.things.set(aim.objectId, { score: DWELL_HEAD_START_S, points: [aim.point.clone()] });
-}
-function dwellSample(aim, lvl, now) {
-  const dt = dwell.lastAt ? Math.min(0.1, (now - dwell.lastAt) / 1000) : 0; dwell.lastAt = now;
-  camera.getWorldDirection(_dwDir);
-  const turned = dwell.lastDir && dt > 0 ? THREE.MathUtils.radToDeg(_dwDir.angleTo(dwell.lastDir)) / dt : 0;
-  (dwell.lastDir ||= new THREE.Vector3()).copy(_dwDir);
-  if (!aim.objectId || !dt || turned > DWELL_MAX_DEG_S) { dwell.cand = null; return false; }
-  if (recOpts.via === 'session' ? !sess.spokeAt : (levelNode && recPeak < QUIET_PEAK)) {
-    // Before the first word nothing has been said about anything: the note is about whatever the head rests on now.
-    // Resting on a thing for DWELL_SETTLE_S makes it the subject and gives it the head start.
-    if (aim.objectId === dwell.lead) { dwell.cand = null; const th = dwell.things.get(dwell.lead); if (th && th.points.length < 600) th.points.push(aim.point.clone()); return false; }
-    if (dwell.cand?.id !== aim.objectId) dwell.cand = { id: aim.objectId, since: now, points: [] };
-    dwell.cand.points.push(aim.point.clone());
-    if (now - dwell.cand.since < DWELL_SETTLE_S * 1000) return false;
-    dwell.things.clear(); dwell.things.set(aim.objectId, { score: DWELL_HEAD_START_S, points: dwell.cand.points }); dwell.lead = aim.objectId; dwell.cand = null;
-    return true;
-  }
-  let th = dwell.things.get(aim.objectId); if (!th) dwell.things.set(aim.objectId, th = { score: 0, points: [] });
-  th.score += dt * (lvl >= (recOpts.via === 'session' ? sess.vStop : VOICE_STOP) ? 1 : DWELL_SILENT_WEIGHT);
-  if (th.points.length < 600) th.points.push(aim.point.clone()); else th.points[Math.floor(Math.random() * 600)].copy(aim.point);   // a long clip: keep a sample of the whole of it
-  const lead = dwell.things.get(dwell.lead);
-  if (aim.objectId !== dwell.lead && (!lead || th.score > lead.score + DWELL_LEAD_S)) { dwell.lead = aim.objectId; return true; }
-  return false;
-}
-/** The thing the clip is about and the middle of where the head rested on it; null when the head rested on nothing named. */
-function dwellAnchor() {
-  const th = dwell.things.get(dwell.lead); if (!th?.points.length) return null;
-  const mid = (k) => th.points.map((p) => p[k]).sort((a, b) => a - b)[th.points.length >> 1];
-  const m = new THREE.Vector3(mid('x'), mid('y'), mid('z'));
-  let best = th.points[0]; for (const p of th.points) if (p.distanceToSquared(m) < best.distanceToSquared(m)) best = p;   // a point that was looked at, not an average inside the thing
-  return { point: best.clone(), objectId: dwell.lead, scores: Object.fromEntries([...dwell.things].map(([k, v]) => [k, +v.score.toFixed(1)])) };
-}
-
-const POSE_HZ = 10;
-const pose = { samples: [], timer: null, t0: 0, source: 'desktop' };
-const _pp = new THREE.Vector3(), _pq = new THREE.Quaternion();
-function poseStart() {
-  clearInterval(pose.timer);
-  pose.samples = []; pose.t0 = performance.now(); pose.source = renderer.xr.isPresenting ? 'xr' : 'desktop';
-  poseSample();
-  pose.timer = setInterval(poseSample, 1000 / POSE_HZ);
-}
-function poseSample() {
-  camera.getWorldPosition(_pp); camera.getWorldQuaternion(_pq);
-  pose.samples.push({ t: Math.round(performance.now() - pose.t0), p: [_pp.x, _pp.y, _pp.z], q: [_pq.x, _pq.y, _pq.z, _pq.w] });
-}
-function poseStop() { clearInterval(pose.timer); pose.timer = null; poseSample(); return pose.samples; }
-
-async function beginRecording(source, opts = {}) {
-  if (recorder.isRecording || starting || messaging) return;
-  const via = opts.voice ? 'voice' : opts.parent ? 'reply' : source === camera ? (opts.via || 'key') : handsPresent() ? 'pinch' : 'trigger';
-  if (!project) { log('record:blocked', { reason: 'no project', via }); return say('status.noProject'); }
-  if (!hud.author.value.trim()) { log('record:blocked', { reason: 'no name', via }); return say('status.noName'); }
-  if (!hud.consent.checked) { log('record:blocked', { reason: 'no consent', via }); return say('status.noConsent'); }
-  if ('speechSynthesis' in window && opts.via !== 'session') speechSynthesis.cancel();   // never record over our own voice
-  starting = source; releasedEarly = false; recOpts = { ...opts, projectId: project.id, via, author: hud.author.value.trim() };
-  const silent = via === 'session';   // the always-on recording waits for a voice: it says and shows nothing until one comes
-  if (!silent) say('status.micStarting');
-  try { await recorder.start(); }
-  catch (e) {
-    try { recorder.release(); await recorder.start(); }   // a stream the browser ended under us (headset asleep, device gone): ask once more before giving up
-    catch (e2) { starting = null; recOpts = {}; const again = silent && micState === 'blocked'; micState = 'blocked'; if (again) return; log('record:blocked', { reason: 'mic', via, error: e2.message }); return say('status.micBlockedShort', { error: e2.message }); }   // the always-on recording asks again every few seconds: said and logged once
-  }
-  starting = null;
-  if (!silent) log('record:start', { source: via, question: currentQuestion() ? qIndex : undefined, layer: hud.layer.value, presenting: renderer.xr.isPresenting, hands: handsPresent() });
-  anchorSource = source;
-  poseStart();
-  if (renderer.xr.isPresenting) handTrace.start();          // hands, if the headset tracks them, travel with the clip
-  cursor.visible = !opts.parent && !silent;
-  if (!silent) { hud.rec.classList.add('on'); crosshair.classList.add('rec'); }
-  const q = currentQuestion();
-  recPeak = 0;
-  if (headNote(via)) dwellStart(opts.anchor);
-  if (silent) return;
-  recStatusBase = opts.parent ? T('status.recordingReply') : opts.via === 'mic' ? (opts.anchor?.objectId ? T('status.talkingAbout', { object: opts.anchor.objectId }) : T('status.talking')) : q ? T('status.recordingAnswer', { n: qIndex + 1 }) : VISITOR ? T('status.recording') : T('status.recordingLayer', { layer: hud.layer.value });
-  recSecs = -1;
-  say('status.recTimer', { base: recStatusBase, secs: 0 });
-  if (releasedEarly) endRecording();  // the first press on a cold mic: honour the release that already happened
-}
-
-// Release of the button/trigger that started a recording. Safe to call while the mic is still warming up.
-function releaseRecording(source) {
-  if (starting === source) { releasedEarly = true; releaseAt = performance.now(); return; }
-  if (recorder.isRecording && anchorSource === source) { releaseAt = performance.now(); endRecording('release'); }
-}
-
-// Reset the recording UI when the microphone stops on its own (track ended,
-// device unplugged) or when the clip cannot be kept.
-function resetRecordingUi() {
-  voiceArmed = false;                                         // whatever ended this clip, wait for a pause before speech can start another
-  clearInterval(pose.timer); pose.timer = null;
-  handTrace.reset();
-  cursor.visible = false; anchorSource = null; recOpts = {};
-  hud.rec.classList.remove('on'); crosshair.classList.remove('rec');
-}
-
-// A provisional marker goes into the scene at release, before the clip is
-// encoded or uploaded, so the mark lands where the user is still looking.
-const pendingMarkers = new Set();
-function placeProvisional(anchor) {
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(MARKER_RADIUS, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, wireframe: true }));
-  mesh.position.copy(anchor);
-  scene.add(mesh); pendingMarkers.add(mesh);
-  lastPlacementMs = Math.round(performance.now() - releaseAt);
-  return mesh;
-}
-function clearProvisional(mesh) { scene.remove(mesh); pendingMarkers.delete(mesh); }
-
-async function endRecording(reason = 'release') {
-  if (!recorder.isRecording) return;
-  const opts = recOpts; recOpts = {};
-  const heldMs = Math.round(performance.now() - recorder.startedAt);
-  if (opts.projectId !== project?.id) {                     // the project changed under the recording: nothing sensible to anchor to
-    anchorSource = null;
-    await recorder.stop(); resetRecordingUi();
-    log('record:end', { reason: 'project-changed', source: opts.via, durationMs: heldMs }); log('record:discarded', { reason: 'project changed', source: opts.via });
-    return say('status.projectChanged');
-  }
-  const parentRec = opts.parent ? markers.get(opts.parent)?.record : null;
-  const { point: anchor, objectId } = parentRec
-    ? { point: new THREE.Vector3(parentRec.anchor.x, parentRec.anchor.y, parentRec.anchor.z), objectId: parentRec.anchor.objectId }
-    : (headNote(opts.via) && dwellAnchor()) || opts.anchor || aimPoint(anchorSource);   // the wrist microphone: the thing the head rested on while the person spoke
-  const provisional = placeProvisional(anchor);
-  anchorSource = null; saving = true;                        // from here the clip is ending on purpose: the loop's "track ended" check and voice start both stand down until it is saved
-  const samples = poseStop();
-  const hands = handTrace.stop();
-  const peak = recPeak;                                      // the always-on recording starts again at once, and that resets recPeak
-  const clip = await recorder.stop();
-  resetRecordingUi();
-  log('record:end', { reason, source: opts.via, durationMs: heldMs, hands: handsSummary(hands), about: headNote(opts.via) && !parentRec ? { object: objectId, first: opts.anchor?.objectId, rested: dwellAnchor()?.scores } : undefined });
-  if (!clip) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'too short', source: opts.via, durationMs: heldMs }); return setStatus(''); }   // quietly: a slipped pinch is not worth a message (the wearer, 21 Oct)
-  // Raising the wrist and lowering it again without a word left an empty note on the object (14 Dec 2026). The wrist
-  // microphone starts by where the hand is, not by a held button, so silence there means nothing was meant. Only a
-  // clip with no sound at all goes: quiet speech is kept and reported, as on every other way of recording.
-  if (opts.via === 'mic' && !parentRec && levelNode && peak < SILENT_PEAK) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'silent', source: opts.via, durationMs: heldMs }); return say('status.nothingHeard', {}, { hold: 2500 }); }
-  say('status.saving');
-  const q = currentQuestion();
-  try {
-    const rec = await annotationsApi.create({
-      project: project.id, ...clip, anchor, objectId, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
-      parent: parentRec?.id, pose: samples, poseSource: pose.source, hands,
-      cloudConsent: ls.get('glossy.consent', '0') === 'cloud' && cloudOn(),   // the server also checks the project
-      prompt: q?.text, mode: q ? 'interview' : 'walk',
-    });
-    clearProvisional(provisional);
-    const quiet = levelNode && peak < QUIET_PEAK;                 // the level meter never moved: likely the wrong input or a muted microphone
-    const saved = parentRec ? T('status.savedReply', { author: parentRec.author })
-      : T(objectId ? (hands ? 'status.savedOnWith' : 'status.savedOn') : hands ? 'status.savedWith' : 'status.saved', { dur: fmtDur(clip.durationMs), object: objectId });
-    setStatus(quiet ? T('status.savedQuiet', { saved }) : saved, { hold: quiet ? 5000 : headNote(opts.via) ? 4000 : 2000 });   // the wrist microphone's line is read after the hand comes down
-    log('record:saved', { id: rec.id, source: opts.via, durationMs: clip.durationMs, placementMs: lastPlacementMs, quiet: !!quiet, objectId, hands: handsSummary(rec.hands), reply: !!parentRec, question: q ? qIndex : undefined });
-    if (headNote(opts.via)) learned.note = true;
-    addMarker(rec);                  // local echo; server broadcast is deduped by id (the parent's reply count arrives as annotation:updated)
-    bloom(rec.id);
-    if (q) stepQuestion(1);
-  } catch (e) {
-    clearProvisional(provisional);
-    log('record:discarded', { reason: 'save failed', source: opts.via, error: e.message });
-    say('status.saveFailed', { error: e.message });
-  }
-  saving = false;
-}
 
 // ---- aiming ----------------------------------------------------------------
 // Where does a controller (or the desktop camera) point? Prefer a hit on an
@@ -1441,163 +1206,11 @@ for (let i = 0; i < 2; i++) {
   rig.add(hand);
 }
 const handsPresent = () => Object.keys(xrHands).length > 0;
-// A spoken message to the laptop: recorded with the clip recorder but kept out
-// of the annotations, posted as audio, transcribed by the server, shown on the
-// chat panel. While one records, clips stand down (no voice start, no pinch).
-let messaging = null, msgQuiet = 0;
-const MSG_STOP_MS = 1500, MSG_MIN_MS = 700;
-function onChat(m) {
-  if (m.session && m.session !== log.session) return;          // for another page
-  const i = chatPanel.messages.findIndex((x) => x.id === m.id);
-  if (i >= 0) chatPanel.messages[i] = { ...chatPanel.messages[i], ...m }; else chatPanel.messages.push(m);
-  if (chatPanel.messages.length > 40) chatPanel.messages.splice(0, chatPanel.messages.length - 40);
-  if (m.role === 'operator') { log('chat:received', { id: m.id }); say('status.chatReceived', {}, { hold: 2500 }); }
-}
-async function beginMessage() {
-  // The always-on recording gives the microphone up for a message. A note that is running is ended and saved first;
-  // sess.hold keeps a fresh listening clip from taking the microphone while that save is on its way.
-  sess.hold = true;
-  try {
-    if (recOpts.via === 'session' && noteRunning()) { releaseAt = performance.now(); await endRecording('message'); }
-    if (listening()) await dropListening();
-  } finally { sess.hold = false; }
-  if (messaging || recorder.isRecording || starting) return;
-  messaging = { startedAt: performance.now() }; msgQuiet = 0;
-  try { await recorder.start(); } catch (e) { messaging = null; say('status.micBlockedShort', { error: e.message }, { hold: 3000 }); return; }
-  if (!messaging) { recorder.stop(); return; }                 // ended before the mic was ready
-  messaging.startedAt = performance.now();
-  recStatusBase = T('status.listening'); recSecs = -1;
-  setStatus(recStatusBase);
-  log('chat:listen');
-}
-async function endMessage() {
-  if (!messaging) return;
-  const started = messaging.startedAt; messaging = null;
-  const clip = await recorder.stop();
-  if (!clip) { say('status.nothingHeard', {}, { hold: 2000 }); return; }
-  const local = { id: 'local-' + Date.now(), role: 'visitor', text: '', status: 'pending', mine: true };
-  chatPanel.messages.push(local);
-  say('status.sent', {}, { hold: 1500 });
-  try {
-    const row = await chatApi.sendAudio(project.id, clip.blob, { session: log.session });
-    Object.assign(local, row, { mine: true });
-    log('chat:sent', { id: row.id, ms: clip.durationMs });
-  } catch (e) { local.status = 'failed'; say('status.messageFailed', { error: e.message }, { hold: 3000 }); }
-}
-const toggleMessage = () => (messaging ? endMessage() : beginMessage());
-function updateMessage(now) {
-  if (!messaging || !recorder.isRecording || !levelNode) return;
-  const lvl = measureLevel();
-  if (lvl < VOICE_STOP) { if (!msgQuiet) msgQuiet = now; else if (now - msgQuiet > MSG_STOP_MS && now - messaging.startedAt > MSG_MIN_MS) endMessage(); }
-  else msgQuiet = 0;
-}
-function aimChat(source) {
-  if (!chatPanel.mesh.visible) return false;
-  aimRay(source);
-  return raycaster.intersectObject(chatPanel.mesh, false).length > 0;
-}
 
-// The wrist microphone (the wearer, 21 Oct: chosen over arm-then-talk and touch-the-thing). A small
-// microphone sits on the inside of the left wrist. Raise it to your mouth and a clip starts, anchored
-// to what your head rests on while you speak (see dwellSample), and the panel says what that is; lower it and the clip is saved.
-// Deliberate, visible, and it ends the pinch's double life.
-const MIC_ON_M = 0.19, MIC_OFF_M = 0.28, MIC_NEAR_M = 0.38, MIC_DWELL_MS = 150, MIC_RELEASE_MS = 400, MIC_FACE_DROP_M = 0.15, MIC_LOST_START_M = 0.30, MIC_LOST_START_MS = 200, MIC_UNSEEN_WAIT_MS = 4000, MIC_AHEAD_M = 0.05, MIC_LOST_PAUSE_MS = 4000, MIC_LOST_WAIT_MS = 8000, MIC_LOST_MAX_MS = 30_000;   // measured from the palm (index metacarpal): in the wearer's recording the wrist never came within 23 cm of the mouth while the hand did; NEAR shows a 'closer…' hint
-const wristMic = (() => {
-  const g = new THREE.Group(); g.name = 'wrist-mic'; g.visible = false;
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 0.07, 12), new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.5, metalness: 0.3 }));
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.018, 14, 10), new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.9, metalness: 0.1 }));
-  head.position.y = 0.045;
-  const live = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.003, 8, 24), new THREE.MeshBasicMaterial({ color: 0xff4d4d }));
-  live.position.y = 0.045; live.visible = false;
-  g.add(body, head, live);
-  scene.add(g);
-  return { group: g, live, near: 0, far: 0, armed: false, ref: null, rising: 0, seen: 0, lastD: Infinity, lastAtFace: false, unseenStart: false };   // armed: the microphone has been away from the mouth since the hand appeared, so a hand that shows up near the face does not record by itself
-})();
-const _mouth = new THREE.Vector3(), _micPos = new THREE.Vector3(), _palmPos = new THREE.Vector3(), _wq = new THREE.Quaternion();
-function updateWristMic(now) {
-  const h = xrHands.left, wrist = h?.joints?.wrist;
-  const on = renderer.xr.isPresenting && recordMode() === 'mic' && wrist && wrist.visible;
-  wristMic.group.visible = !!on;
-  if (!on) {
-    // The hand vanishes for a moment at the mouth (Quest 3S, 21 Oct: a 204 ms clip, hands lost at 16 cm).
-    // A live recording rides that out; it ends only if the hand stays gone.
-    if (recOpts.via === 'mic' && recorder.isRecording) {
-      // On the Quest 3S the left hand is out of sight for most of the time it is at the mouth (12:02:
-      // 30 of 35 frames lost; clips cut at 1.7 s). Out of sight, the clip runs on and ends when the
-      // voice stops for a moment, or after a long cap; in sight again, lowering the hand ends it.
-      // How long a silence ends it depends on what is known (14 Dec 2026: a clip ended 1.8 s after the microphone
-      // came up, before the first word, and the sentence that followed was lost). Before any word, the person is
-      // still choosing what to say: wait MIC_LOST_WAIT_MS. After words, a pause in the telling is not the end of
-      // it: wait MIC_LOST_PAUSE_MS. A hand last seen on its way down has been lowered: end as if it were seen.
-      if (!wristMic.lost) wristMic.lost = now;
-      wristMic.rising = wristMic.seen = 0;   // the rise that began this recording is spent: it must not begin another when this one ends (review, 15 Dec 2026)
-      const lvl = levelNode ? measureLevel() : 1;
-      if (lvl < VOICE_STOP) { if (!wristMic.quiet) wristMic.quiet = now; } else wristMic.quiet = 0;
-      const spoke = !levelNode || recPeak >= VOICE_START;
-      const quietLong = wristMic.quiet && now - wristMic.quiet > (spoke ? MIC_LOST_PAUSE_MS : wristMic.unseenStart ? MIC_UNSEEN_WAIT_MS : MIC_LOST_WAIT_MS) && now - recorder.startedAt > VOICE_MIN_MS;
-      const lowered = wristMic.far && wristMic.farFrames >= 3 && now - wristMic.far > MIC_RELEASE_MS;   // seen away from the mouth on three frames running, not one stray pose at the edge of tracking
-      if (quietLong || lowered || now - wristMic.lost > MIC_LOST_MAX_MS) { wristMic.lost = wristMic.quiet = wristMic.far = 0; releaseAt = now; endRecording(lowered ? 'release' : quietLong ? 'pause' : 'cap'); }
-      return;
-    }
-    // A hand last seen coming up, close to the mouth, and then lost has arrived there: the headset loses the hand at
-    // the mouth, and when it did so before the microphone had been held near for MIC_DWELL_MS, nothing started and
-    // nothing showed (15 Dec 2026, emulated Quest 3 with the dropout rates of the worn sessions: 4 raises in 19).
-    // The recording starts once the hand has been gone for MIC_LOST_START_MS, so one missed frame does not start one.
-    // A hand goes to the face for other reasons too (to push the headset up, to touch glasses), so the hand must
-    // have been at face height when last seen, and a recording begun this way waits only MIC_UNSEEN_WAIT_MS for a
-    // first word, not MIC_LOST_WAIT_MS. If nobody speaks it is thrown away as silent.
-    if (renderer.xr.isPresenting && recordMode() === 'mic' && !recorder.isRecording && !starting && !saving && !messaging && wristMic.armed && wristMic.seen
-      && wristMic.lastD < MIC_LOST_START_M && wristMic.lastAtFace && wristMic.rising && wristMic.seen - wristMic.rising < 600) {
-      if (now - wristMic.seen < MIC_LOST_START_MS) return;
-      wristMic.near = wristMic.rising = wristMic.seen = 0; wristMic.ref = null; wristMic.unseenStart = true;
-      const aim = aimPoint(camera); beginRecording(camera, { via: 'mic', anchor: aim }); log('record:start-unseen', { d: +wristMic.lastD.toFixed(3) });
-      setStatus(aim.objectId ? T('status.talkingAbout', { object: aim.objectId }) : T('status.talking'));
-      return;
-    }
-    wristMic.near = wristMic.far = wristMic.lost = wristMic.quiet = wristMic.rising = wristMic.seen = 0; wristMic.ref = null; wristMic.armed = false;
-    if (statusLine?.key === 'status.closer') { setStatus(''); refreshIdleStatus(); }   // the hand went out of sight, or the headset came off, with the line up
-    return;
-  }
-  wristMic.lost = wristMic.quiet = 0;
-  // drawn on the inside of the wrist; the trigger is measured from the palm, which is what people bring to the mouth
-  wrist.getWorldPosition(_micPos); wrist.getWorldQuaternion(_wq);
-  const palm = h.joints['index-finger-metacarpal'];
-  if (palm?.visible) palm.getWorldPosition(_palmPos); else _palmPos.copy(_micPos);
-  wristMic.group.position.copy(_micPos).add(_probe.set(0, -0.02, 0.03).applyQuaternion(_wq));
-  wristMic.group.quaternion.copy(_wq);
-  wristMic.group.rotateX(Math.PI / 2);
-  wristMic.live.visible = recorder.isRecording && recOpts.via === 'mic';
-  // the mouth: a little below and in front of the head
-  const cam = renderer.xr.getCamera();
-  _mouth.copy(cam.position).applyQuaternion(rig.quaternion).add(rig.position);
-  _mouth.add(_probe.set(0, -0.09, -0.06).applyQuaternion(cam.quaternion).applyQuaternion(rig.quaternion));
-  const d = _palmPos.distanceTo(_mouth);
-  // at the face for the lost-hand start below: at face height and in front of the head, which the mouth is and a
-  // headset strap is not (emulated headset, 15 Dec 2026: a hand taken to the strap began 2 recordings in 6 without this)
-  _probe.set(0, 0, -1).applyQuaternion(cam.quaternion).applyQuaternion(rig.quaternion);
-  const ahead = _probe.dot(_from.copy(_palmPos).sub(_mouth)) + 0.06;   // metres in front of the head (the mouth is 6 cm in front)
-  wristMic.lastD = d; wristMic.seen = now; wristMic.lastAtFace = _palmPos.y > _mouth.y - MIC_FACE_DROP_M && ahead > MIC_AHEAD_M;
-  if (d > MIC_OFF_M) wristMic.armed = true;
-  if (!recorder.isRecording && !starting) {
-    wristMic.far = wristMic.farFrames = 0;
-    // "closer" is for a microphone that stopped short of the mouth. A left hand held in view for a thumb slide, or
-    // seen from above with the head down, is also within NEAR of the mouth, and the line stayed up at rest (14 Dec
-    // 2026). So it shows while the hand is coming up (the distance fell 3 cm in a quarter second, good for 1.5 s),
-    // and it stays for as long as the hand is held at face height, which a hand at rest or at work is not.
-    if (!wristMic.ref || now - wristMic.ref.t > 250) { if (wristMic.ref && wristMic.ref.d - d > 0.03) wristMic.rising = now; wristMic.ref = { d, t: now }; }
-    const rising = wristMic.rising && now - wristMic.rising < 1500, atFace = _palmPos.y > _mouth.y - MIC_FACE_DROP_M;
-    if (d < MIC_NEAR_M && d >= MIC_ON_M && wristMic.armed && !messaging && (rising || atFace)) say('status.closer', {}, { idle: true });
-    else if (statusLine?.key === 'status.closer') { setStatus(''); refreshIdleStatus(); }
-    if (d < MIC_ON_M && wristMic.armed) { if (!wristMic.near) wristMic.near = now; else if (now - wristMic.near > MIC_DWELL_MS) { wristMic.near = wristMic.rising = wristMic.seen = 0; wristMic.unseenStart = false; const aim = aimPoint(camera); beginRecording(camera, { via: 'mic', anchor: aim }); setStatus(aim.objectId ? T('status.talkingAbout', { object: aim.objectId }) : T('status.talking')); } }
-    else wristMic.near = 0;
-  } else if (recOpts.via === 'mic') {
-    if (d > MIC_OFF_M) { wristMic.farFrames = (wristMic.farFrames || 0) + 1; if (!wristMic.far) wristMic.far = now; else if (now - wristMic.far > MIC_RELEASE_MS) { wristMic.far = 0; releaseAt = now; endRecording('release'); } }
-    else wristMic.far = wristMic.farFrames = 0;
-  }
-}
+// The wrist microphone is in client/src/capture.js; it joins the scene here, in the same order as before.
+scene.add(wristMic.group);
 
 
-const handTrace = new HandTrace(() => xrHands);
 // how the ghost hands are drawn: a setting, persisted, and overridable from the URL (?ghost=solid&trail=1) so a headset can switch without the laptop
 const urlq = new URLSearchParams(location.search);
 hud.ghostStyle.value = urlq.get('ghost') || ls.get('glossy.ghostStyle', 'skeleton');
@@ -1607,140 +1220,6 @@ hud.ghostStyle.addEventListener('change', () => { ghost.setStyle(hud.ghostStyle.
 hud.ghostTrail.addEventListener('change', () => { ghost.trail = hud.ghostTrail.checked; ls.set('glossy.ghostTrail', ghost.trail ? '1' : '0'); log('setting', { trail: ghost.trail }); });
 const viewpoint = new Viewpoint(scene);                     // the author's head and gaze, replayed with the clip
 let playStartedAt = 0;
-// Voice start: speech above VOICE_START for VOICE_START_MS begins a clip; a pause below VOICE_STOP for VOICE_STOP_MS ends it
-const VOICE_START = 0.1, VOICE_START_MS = 250, VOICE_STOP = 0.06, VOICE_STOP_MS = 1200, VOICE_MIN_MS = 600;
-let voiceAbove = 0, voiceQuiet = 0, voiceArmed = true;   // armed: a quiet moment has passed since the last clip, so speech may start a new one
-function voiceStart(now) {
-  if (!renderer.xr.isPresenting || !handsPresent() || !hud.voiceStart.checked || !levelNode) return;
-  if (recordMode() !== 'voice') return;                                                       // the wrist microphone or the pinch is the arming now
-  if (messaging) { voiceAbove = 0; return; }                                                 // talking to the laptop is not a clip
-  if ('speechSynthesis' in window && speechSynthesis.speaking) { voiceAbove = 0; return; }   // the Ask voice is not the visitor
-  if (playingId && !recorder.isRecording) { voiceAbove = 0; return; }                        // nor is a clip being listened to
-  const lvl = measureLevel();
-  if (recorder.isRecording) {
-    if (!recOpts.voice) return;                                 // a pinch-held clip ends on release, not on silence
-    if (lvl < VOICE_STOP) { if (!voiceQuiet) voiceQuiet = now; else if (now - voiceQuiet > VOICE_STOP_MS && now - recorder.startedAt > VOICE_MIN_MS) { voiceQuiet = 0; releaseAt = now; endRecording('voice-pause'); } }
-    else voiceQuiet = 0;
-    return;
-  }
-  if (starting || saving) return;
-  if (lvl < VOICE_STOP) voiceArmed = true;                    // speech that simply continues after a clip ended does not start the next one
-  if (!voiceArmed) { voiceAbove = 0; return; }
-  if (lvl > VOICE_START) { if (!voiceAbove) voiceAbove = now; else if (now - voiceAbove > VOICE_START_MS) { voiceAbove = 0; voiceQuiet = 0; voiceArmed = false; beginRecording(camera, { voice: true }); } }
-  else voiceAbove = 0;
-}
-
-// Always recording (the default with hands in a headset, 15 Dec 2026). Once a headset session has hands tracked,
-// two things run on the microphone. The whole session is recorded and sent to the server in pieces (SessionAudio),
-// so nothing that was said is lost. And the page cuts live notes out of what it hears: a clip recorder is always
-// running, a voice makes its clip a note, and a pause of SESSION_PAUSE_MS ends the note and saves it on the thing
-// the head rested on while the person spoke. Nobody has to do anything to record. This replaced the wrist
-// microphone as the default because a raise that the headset missed lost the words for good; here a wrong guess
-// leaves a note on the wrong thing, which can be put right afterwards.
-//
-// While no voice has come, the running clip is only a head start for the next note (so its first word is whole): it
-// is thrown away and begun again out of silence (at the latest after SESSION_LISTEN_MAX_MS), and the page shows and logs nothing about it. listening()
-// is that state. To the rest of the page a listening recorder is not a recording: hints show, notes can be played,
-// a question can be read aloud. It stands down while a note plays or the page speaks, so those are not taken for
-// the visitor.
-const SESSION_ROLL_MS = 2500, SESSION_PAUSE_MS = 2000, SESSION_MAX_MS = 90_000, SESSION_SILENT = 0.02, SESSION_SILENT_MS = 600, SESSION_VOICED_MS = 180, SESSION_DIP_MS = 350, SESSION_VOICE_WINDOW_MS = 1500, SESSION_LISTEN_MAX_MS = 8000, MIC_RETRY_MS = 5000, SESSION_FLOOR_RISE_S = 10, SESSION_STEADY_MS = 1200;
-const sessionAudio = new SessionAudio(async (meta, blob) => {
-  // The address is the project and session the part began in, not the ones current when a piece is sent.
-  const url = `/api/projects/${meta.project}/session-audio/${meta.session}?part=${meta.part}&seq=${meta.seq}&t0=${meta.t0}&wall=${meta.wall}&mime=${encodeURIComponent(meta.mime)}`;
-  // A piece is tried for a minute, 8 s an attempt (the network of a headset drops for seconds at a time). After that the part
-  // is given up and SessionAudio starts another, so the gap is one minute and not the rest of the session.
-  const began = performance.now();
-  for (let attempt = 0; ; attempt++) {
-    try { const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: blob, signal: AbortSignal.timeout(8000) }); if (r.ok) return; if (r.status < 500) throw new Error(`refused: ${r.status}`); }
-    catch (e) { if (performance.now() - began > 60_000 || /refused/.test(e.message)) throw e; }
-    await new Promise((res) => setTimeout(res, Math.min(5000, 500 * (attempt + 1))));
-  }
-});
-sessionAudio.onpart = (meta) => log('session-audio:start', { part: meta.part, t0: meta.t0, mime: meta.mime });
-sessionAudio.onlost = (meta, error) => log('session-audio:lost', { part: meta.part, seq: meta.seq, error });
-/** Stop the listening clip without keeping it. */
-async function dropListening() {
-  if (!listening()) return;
-  recOpts = {}; anchorSource = null;
-  poseStop(); handTrace.stop();
-  await recorder.stop();
-  resetRecordingUi();
-}
-function sessionCapture(now) {
-  // May anything be recorded at all: a headset session, this mode, a project, a name and the consent box. Without
-  // them a note that is running is ended and saved, a listening clip is dropped, and the session recording stops.
-  const may = renderer.xr.isPresenting && recordMode() === 'session' && !!project && !!hud.author.value.trim() && hud.consent.checked;
-  if (!may) {
-    sess.hands = false;
-    if (listening()) dropListening(); else if (recOpts.via === 'session' && recorder.isRecording) { releaseAt = now; endRecording('off'); }
-    sessionAudio.stop();
-    return;
-  }
-  // It begins when hands are tracked and then goes on for the session: a headset
-  // that stops reporting the hands for a while must not stop the recording.
-  // Controllers picked up in place of hands take it back: their trigger records, and a listening clip would be in its way.
-  if (handsPresent()) sess.hands = true;
-  else if ([...(renderer.xr.getSession()?.inputSources || [])].some((src) => !src.hand && src.gamepad)) sess.hands = false;
-  if (!sess.hands) { if (listening()) dropListening(); return; }
-  if (listening() && recOpts.projectId !== project.id) { dropListening(); return; }   // a clip begun in another project: its note would be thrown away
-  const others = !!playingId || ('speechSynthesis' in window && (speechSynthesis.speaking || speechSynthesis.pending)) || !!messaging || sess.hold;   // sound that is not the visitor telling something
-  if (!recorder.isRecording) {
-    if (starting || recorder.stopping || others) return;
-    if (micState === 'blocked') { if (now - (sess.retryAt || 0) < MIC_RETRY_MS) return; sess.retryAt = now; }   // a refused microphone is asked for again now and then, not given up for the session
-    sess.spokeAt = sess.above = sess.quiet = sess.silent = sess.voiced = sess.low = sess.last = 0;
-    beginRecording(camera, { via: 'session', anchor: aimPoint(camera) });
-    return;
-  }
-  if (recOpts.via !== 'session') return;
-  sessionAudio.ensure(recorder.stream, recorder.mimeType, { project: project.id, session: log.session });
-  const lvl = levelNode ? measureLevel() : 0;
-  // The room's own level. A fixed "this loud is a voice" works in a silent room and nowhere else: with steady noise
-  // just under VOICE_START the page heard a voice all the time and made one note of 90 s (emulated headset, 15 Dec
-  // 2026). The floor follows the level down at once and up slowly (SESSION_FLOOR_RISE_S), so the gaps between words
-  // hold it down while someone talks; a voice, a pause and silence are then measured above it.
-  const fdt = Math.min(0.1, (now - (sess.floorAt || now)) / 1000); sess.floorAt = now;
-  sess.floor = lvl < sess.floor ? (sess.floor + lvl) / 2 : sess.floor + (lvl - sess.floor) * Math.min(1, fdt / SESSION_FLOOR_RISE_S);
-  // Steady sound is the room, whatever its level: when the level has stayed within a narrow band for
-  // SESSION_STEADY_MS the floor goes straight to it. Speech is never that even. Without this a loud room took 10 s to
-  // be recognised and made a false note meanwhile (review, 15 Dec 2026). Until the first such look at the room
-  // (sess.heard) nothing counts as a voice.
-  if (!sess.winAt) { sess.winAt = now; sess.winMin = sess.winMax = lvl; }
-  sess.winMin = Math.min(sess.winMin, lvl); sess.winMax = Math.max(sess.winMax, lvl);
-  if (now - sess.winAt > SESSION_STEADY_MS) {
-    if (sess.winMax - sess.winMin < 0.3 * sess.winMax + 0.01) sess.floor = Math.max(sess.floor, sess.winMin);
-    sess.heard = true; sess.winAt = 0;
-  }
-  const vStart = Math.max(VOICE_START, sess.floor * 2.5 + 0.02), vStop = Math.max(VOICE_STOP, sess.floor * 1.6 + 0.01), vSilent = Math.max(SESSION_SILENT, sess.floor * 1.3);
-  sess.vStop = vStop;
-  if (!sess.spokeAt) {
-    if (others) { dropListening(); return; }                   // a note that is already running is ended where the sound is started: play() and beginMessage()
-    // A voice is SESSION_VOICED_MS of sound above vStart, not all of it in one piece: words with stops in them
-    // ("first part here") dip between syllables, and a rule that wanted a quarter second unbroken missed whole
-    // sentences (15 Dec 2026: 3 in about 40). Only SESSION_DIP_MS under vStop sets the count back.
-    const dt = Math.min(100, now - (sess.last || now)); sess.last = now;
-    if (lvl > vStart && sess.heard) { if (!sess.above) sess.above = now; sess.voiced += dt; sess.low = 0; }
-    else if (lvl < vStop) { if (!sess.low) sess.low = now; else if (now - sess.low > SESSION_DIP_MS) sess.above = sess.voiced = 0; }
-    if (sess.above && now - sess.above > SESSION_VOICE_WINDOW_MS && sess.voiced <= SESSION_VOICED_MS) sess.above = sess.voiced = 0;   // scattered blips over a long time are not a voice
-    if (sess.voiced > SESSION_VOICED_MS) {
-      sess.spokeAt = sess.above; sess.quiet = 0;              // a voice: from here this clip is a note
-      log('record:start', { source: 'session', layer: hud.layer.value, presenting: true, hands: handsPresent(), leadMs: Math.round(sess.spokeAt - recorder.startedAt) });
-      cursor.visible = true; hud.rec.classList.add('on');
-      recStatusBase = dwell.lead ? T('status.talkingAbout', { object: dwell.lead }) : T('status.talking'); recSecs = -1;
-    } else if (!sess.above) {
-      // Begin again only out of real silence. A soft first syllable is under VOICE_START, and a clip begun again in
-      // the middle of it lost the first words of the note (15 Dec 2026).
-      if (lvl < vSilent) { if (!sess.silent) sess.silent = now; } else sess.silent = 0;
-      // A room that is never silent (a fan, a street) would otherwise never begin again, and the next note would carry
-      // minutes of it: with no sign of a voice the clip is begun again at SESSION_LISTEN_MAX_MS whatever the level.
-      const age = now - recorder.startedAt;
-      if ((sess.silent && now - sess.silent > SESSION_SILENT_MS && age > SESSION_ROLL_MS) || age > SESSION_LISTEN_MAX_MS) dropListening();
-    }
-    return;
-  }
-  if (lvl < vStop) { if (!sess.quiet) sess.quiet = now; else if (now - sess.quiet > SESSION_PAUSE_MS) { releaseAt = now; endRecording('pause'); return; } }
-  else sess.quiet = 0;
-  if (now - sess.spokeAt > SESSION_MAX_MS) { releaseAt = now; endRecording('cap'); }
-}
 
 // ---- desktop fallback ------------------------------------------------------
 
@@ -1899,15 +1378,7 @@ renderer.setAnimationLoop(() => {
 
   updateDesktopMove(dt);
 
-  handTrace.tick();                                          // hand joints into the clip at HAND_HZ, from the frames they were posed in
-  if (recorder.isRecording && anchorSource) {
-    const aim = aimPoint(anchorSource); cursor.position.copy(aim.point);
-    if (headNote(recOpts.via) && !recOpts.parent && dwellSample(aim, levelNode ? measureLevel() : 1, performance.now()) && !listening()) {   // the panel names the thing the note is now about
-      recStatusBase = T('status.talkingAbout', { object: dwell.lead }); recSecs = -1;
-    }
-  }
-  else if (anchorSource && !starting && !recorder.isRecording && recOpts.via === 'session' && !sess.spokeAt) resetRecordingUi();   // only listening: nothing was lost, and sessionCapture asks for the microphone again
-  else if (anchorSource && !starting && !recorder.isRecording) { log('record:end', { reason: 'track-ended', source: recOpts.via }); resetRecordingUi(); say('status.micStoppedNothingSaved', {}, { hold: 3000 }); }   // the track ended under us (a hold, or the hover text replaces it in the same frame)
+  trackRecording();
   updateHover();
   scaleMarkers();
   updateLevel();
@@ -1955,6 +1426,10 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
-// Read by the modules split out of this file (travel.js, panel.js). Live bindings: they see the current values.
+// Read by the modules split out of this file (travel.js, panel.js, capture.js). Live bindings: they see the current values.
 export { renderer, camera, rig, room, loaded, xrHands, hud, log, project, lock, keys, captured };
-export { VISITOR, recorder, recordMode, handsPresent, questions, currentQuestion, qIndex, micState, noteRunning, starting, level, messaging, hoverId, refreshIdleStatus };
+export { VISITOR, recordMode, handsPresent, questions, currentQuestion, qIndex, hoverId, refreshIdleStatus };
+export {
+  MARKER_RADIUS, QUIET_PEAK, SILENT_PEAK, scene, listener, ls, handsSummary, cloudOn, stepQuestion, crosshair, cursor,
+  markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId,
+};

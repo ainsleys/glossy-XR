@@ -5,9 +5,9 @@
 import * as THREE from 'three';
 import { unclearReason } from '../../shared/text.js';
 import { t, num, plural, LANGS } from '../../shared/strings.js';
+import { recorder, micState, noteRunning, starting, level, messaging } from './capture.js';
 import {
-  hud, renderer, VISITOR, recorder, captured, recordMode, handsPresent, questions, currentQuestion, qIndex,
-  micState, noteRunning, starting, level, messaging, hoverId, refreshIdleStatus,
+  hud, renderer, VISITOR, captured, recordMode, handsPresent, questions, currentQuestion, qIndex, hoverId, refreshIdleStatus,
 } from './main.js';
 
 // Interface language for what a contributor reads (shared/strings.js): ?lang=
