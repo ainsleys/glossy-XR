@@ -432,13 +432,14 @@ test('in the headset: a note attaches to the thing the head rests on while the p
 // 15 Dec 2026, emulated Quest 3 with the hand-loss rates of the worn sessions: about one raise in five started
 // nothing, because the headset lost the hand before the microphone had been held at the mouth.
 test('in the headset: a left hand lost on its way up to the mouth still starts the note, and a hand lost anywhere else does not', async ({ page, request }) => {
+  test.setTimeout(150_000);
   await openProject(page, request, 'xr-lost-raise');
   await prepareRecording(page, 'Speaker');
   await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; document.querySelector('#recordMode').value = 'mic'; });
   await page.locator('#VRButton').click();
   await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
   await expect.poll(() => page.evaluate(() => window.__glossy.wristMic.group.visible), { timeout: 10_000 }).toBe(true);
-  const REST = [-0.3, 1.0, 0.4], SHORT = [-0.138, 1.3, 0.472];   // SHORT: on the way to the mouth, not yet at it
+  const REST = [-0.3, 1.0, 0.4], SHORT = [-0.03, 1.5, 0.25], LOW = [-0.138, 1.3, 0.472];   // SHORT: at face height, on the way to the mouth and not yet at it. LOW: as near, below the face
   const hand = (p) => page.evaluate((p) => window.__xr.hands.left.position.set(...p), p);
   const seen = (on) => page.evaluate((on) => { window.__xr.hands.left.connected = on; }, on);
   const recording = () => page.evaluate(() => window.__glossy.recorder.isRecording);
@@ -459,11 +460,34 @@ test('in the headset: a left hand lost on its way up to the mouth still starts t
   expect(await recording()).toBe(false);
   await seen(true); await hand(REST); await page.waitForTimeout(800);
 
+  // coming up below face height and lost there: nothing starts (a hand on its way to the headset strap, say)
+  await hand(LOW);
+  await expect.poll(() => page.evaluate(() => window.__glossy.wristMic.rising > 0), { timeout: 3000, intervals: [30] }).toBe(true);
+  expect(await page.evaluate(() => window.__glossy.wristMic.lastD)).toBeLessThan(0.30);
+  await seen(false); await page.waitForTimeout(1200);
+  expect(await recording()).toBe(false);
+  await seen(true); await hand(REST); await page.waitForTimeout(800);
+
   // coming up and lost short of the mouth: the note starts, on what the head faces
-  await hand(SHORT); await page.waitForTimeout(350);
+  await hand(SHORT);
+  await expect.poll(() => page.evaluate(() => window.__glossy.wristMic.rising > 0), { timeout: 3000, intervals: [30] }).toBe(true);
   await seen(false);
   await expect.poll(() => status(page), { timeout: 5000 }).toMatch(/talking about pot/);
-  // the hand comes back in sight, lowered: the note ends, and with no voice in it nothing is kept
+  await expect.poll(recording, { timeout: 3000 }).toBe(true);
+  // the hand comes back in sight, lowered: the note ends (the test browser's microphone carries a tone, so it is kept)
   await seen(true); await hand(REST);
   await expect.poll(recording, { timeout: 10_000 }).toBe(false);
+
+  // An ordinary raise, seen all the way to the mouth, starts a note; the hand is then lost for the rest of it. When
+  // that note ends on the silence, the rise that began it does not begin a second one.
+  await page.waitForTimeout(800);
+  await hand(SHORT);
+  await expect.poll(() => page.evaluate(() => window.__glossy.wristMic.rising > 0), { timeout: 3000, intervals: [30] }).toBe(true);
+  await hand([-0.03, 1.5, 0.52]);
+  await expect.poll(recording, { timeout: 5000, intervals: [30] }).toBe(true);
+  await seen(false);
+  await expect.poll(recording, { timeout: 45_000 }).toBe(false);   // the test browser's microphone carries a tone, so this one ends at the 30 s cap
+  await page.waitForTimeout(1500);
+  expect(await recording()).toBe(false);
+  expect(await status(page)).not.toMatch(/talking/);
 });
