@@ -572,3 +572,111 @@ test('in the headset, always recording: speech becomes a note at the next pause 
   await page.waitForTimeout(3500);
   expect(await page.evaluate(() => window.__glossy.recorder.isRecording)).toBe(false);
 });
+
+// Three cases of always recording that the test above does not reach (15 Dec 2026). Each starts the same way: a
+// headset session with hands, a name and consent, the default record mode, and the head facing the pot.
+async function alwaysRecording(page, request, name) {
+  const project = await openProject(page, request, name);
+  await prepareRecording(page, 'Speaker');
+  expect(await page.evaluate(() => document.querySelector('#recordMode').value)).toBe('session');
+  await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; });
+  await page.locator('#VRButton').click();
+  await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
+  await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
+  await page.evaluate(() => { const d = window.__xr; d.position.set(0, 1.6, 0.6); const p = -0.35; d.quaternion.set(Math.sin(p / 2), 0, 0, Math.cos(p / 2)); d.hands.left.position.set(-0.3, 1.0, 0.4); });
+  const mic = (on) => page.evaluate((on) => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = on; }, on);   // the test browser's microphone never pauses; a muted track is silence
+  const session = () => page.evaluate(() => window.__glossy.session);
+  const events = async () => { await page.evaluate(() => window.__glossy.log.flush()); return (await request.get(`${API}/api/projects/${project.id}/events`)).json(); };
+  const parts = async () => (await request.get(`${API}/api/projects/${project.id}/session-audio`)).json();
+  return { project, mic, session, events, parts };
+}
+
+test('in the headset, always recording: a message begun with the left pinch during a note ends and saves the note, and the message records', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { events } = await alwaysRecording(page, request, 'xr-session-message');
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  await page.waitForTimeout(1200);                             // a note long enough to be kept
+  expect(await markerCount(page)).toBe(0);
+  // the left pinch starts a message to the laptop, anywhere (see the selectstart handler)
+  await page.evaluate(() => window.__xr.hands.left.updatePinchValue(1));
+  await page.waitForTimeout(200);
+  await page.evaluate(() => window.__xr.hands.left.updatePinchValue(0));
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__glossy.chat.listening), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.__glossy.recorder.isRecording), { timeout: 5000 }).toBe(true);
+  await expect.poll(() => status(page), { timeout: 5000 }).toMatch(new RegExp('^' + t('status.listening')));   // followed by the seconds
+  const ev = await events();
+  expect(ev.find((e) => e.kind === 'record:end')?.data).toMatchObject({ reason: 'message', source: 'session' });
+  expect(ev.some((e) => e.kind === 'chat:listen')).toBe(true);
+  expect(ev.filter((e) => e.kind === 'record:saved')).toHaveLength(1);
+});
+
+test('in the headset, always recording: controllers picked up after hands take the microphone back, and the trigger records and saves', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { mic, session, events } = await alwaysRecording(page, request, 'xr-session-controllers');
+  await mic(false);                                            // silence: the page only listens
+  await expect.poll(session, { timeout: 10_000, intervals: [100] }).toMatchObject({ listening: true, speaking: false });
+  // the hands are put down and the controllers picked up
+  await page.evaluate(() => { window.__xr.primaryInputMode = 'controller'; });
+  await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(false);
+  await mic(true);
+  await page.evaluate(() => { const c = window.__xr.controllers.right; c.position.set(0.2, 1.3, 0.3); c.quaternion.set(-0.3826834, 0, 0, 0.9238795); });   // aimed down at the table
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.__xr.controllers.right.updateButtonValue('trigger', 1));
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/recording/);
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => window.__xr.controllers.right.updateButtonValue('trigger', 0));
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
+  const ev = await events();
+  expect(ev.filter((e) => e.kind === 'record:start').map((e) => e.data.source)).toEqual(['trigger']);
+  expect(ev.find((e) => e.kind === 'record:saved').data.source).toBe('trigger');
+});
+
+const SESSION_AUDIO_POST = /\/api\/projects\/[^/]+\/session-audio\/[^/?]+\?/;
+test('in the headset, always recording: session audio sent during a 10 s network outage arrives afterwards in the same part, with no gap', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const { session, parts } = await alwaysRecording(page, request, 'xr-session-outage');
+  await expect.poll(async () => (await parts())[0]?.pieces ?? 0, { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+  let down = true, aborted = 0;
+  await page.route(SESSION_AUDIO_POST, (route) => { if (route.request().method() === 'POST' && down) { aborted++; return route.abort('internetdisconnected'); } return route.continue(); });
+  const before = (await parts())[0].pieces;
+  await page.waitForTimeout(10_000);
+  const during = { server: (await parts())[0].pieces, page: (await session()).audio };
+  down = false;
+  console.log('outage: aborted', aborted, 'server pieces before', before, 'at the end of the outage', during.server, 'page', JSON.stringify(during.page));
+  expect(aborted).toBeGreaterThan(0);
+  expect(during.server - before).toBeLessThanOrEqual(1);       // nothing got through, apart from a piece that was in flight
+  // after the outage: the held pieces arrive, nothing is counted as failed, and sending goes on
+  const sentAfter = during.page.sent;
+  await expect.poll(async () => (await session()).audio.sent, { timeout: 20_000 }).toBeGreaterThan(sentAfter + 5);
+  const sent1 = (await session()).audio.sent;
+  await page.waitForTimeout(4500);
+  const a = (await session()).audio;
+  expect(a).toMatchObject({ on: true, failed: 0, part: 1 });
+  expect(a.sent).toBeGreaterThan(sent1);
+  // one part on the server, and its piece count covers the time since it began: 2 s pieces, the last one or two may be on their way
+  const list = await parts();
+  expect(list).toHaveLength(1);
+  const elapsed = await page.evaluate((t0) => performance.now() - t0, list[0].t0);
+  console.log('part', JSON.stringify(list[0]), 'elapsed ms', Math.round(elapsed));
+  expect(list[0].pieces).toBeGreaterThanOrEqual(Math.floor(elapsed / 2000) - 2);
+  expect(list[0].pieces).toBeGreaterThanOrEqual(before + 5);
+});
+
+test('in the headset, always recording: a session-audio piece the server refuses is logged as lost and a second part begins', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { session, parts, events } = await alwaysRecording(page, request, 'xr-session-refused');
+  await expect.poll(async () => (await parts())[0]?.pieces ?? 0, { timeout: 15_000 }).toBeGreaterThanOrEqual(2);
+  let refused = 0;
+  await page.route(SESSION_AUDIO_POST, (route) => { if (route.request().method() === 'POST' && !refused) { refused++; return route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"refused by the test"}' }); } return route.continue(); });
+  await expect.poll(async () => (await session()).audio.failed, { timeout: 10_000 }).toBeGreaterThan(0);
+  await expect.poll(async () => (await events()).filter((e) => e.kind === 'session-audio:lost').length, { timeout: 10_000 }).toBe(1);
+  const lost = (await events()).find((e) => e.kind === 'session-audio:lost').data;
+  expect(lost).toMatchObject({ part: 0 });
+  expect(lost.error).toMatch(/404/);
+  await expect.poll(async () => (await parts()).length, { timeout: 10_000 }).toBe(2);
+  const [, second] = await parts();
+  expect(second.part).toBe(1);
+  await expect.poll(async () => (await parts())[1].pieces, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+  expect((await session()).audio.on).toBe(true);
+});
