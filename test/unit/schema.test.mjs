@@ -93,17 +93,22 @@ before(async () => {
   const reply = db.annotations.create(projectId, { author: 'Can', x: 0.1, y: 0.9, z: -1.2, audioUrl: '/audio/b.webm', durationMs: 800, consent: true, parent: full.id, transcriptStatus: 'pending' });
   db.annotations.setTranscript(projectId, reply.id, { transcript: '', status: 'done',
     meta: { words: [], language: 'en', detected: false, heard: 'tr', backend: 'local', model: 'whisper', ms: 400, unclear: 'repetition', raw: 'la la la la' } });
-  const failed = db.annotations.create(projectId, { author: 'Elif', x: 0, y: 1, z: 0, audioUrl: '/audio/c.webm', durationMs: 500, consent: true, transcriptStatus: 'pending' });
+  const failed = db.annotations.create(projectId, { author: 'Elif', x: 0, y: 1, z: 0, objectId: 'walls', objectSize: 6, objectBackground: true, audioUrl: '/audio/c.webm', durationMs: 500, consent: true, transcriptStatus: 'pending' });
   db.annotations.setTranscript(projectId, failed.id, { transcript: null, status: 'failed', meta: { error: 'decoder failed' } });
   // a clip the cloud fallback transcribed after the local text was rejected
-  const cloud = db.annotations.create(projectId, { author: 'Deniz', x: 0, y: 1, z: 0, audioUrl: '/audio/d.webm', durationMs: 900, consent: true, cloudConsent: true, transcriptStatus: 'pending' });
+  // it was saved on a wall with a well near the head ray, and its words moved it to the well
+  const cloud = db.annotations.create(projectId, { author: 'Deniz', x: 0, y: 1, z: 0, objectId: 'wall-north', objectSize: 6, objectBackground: true, audioUrl: '/audio/d.webm', durationMs: 900, consent: true, cloudConsent: true, transcriptStatus: 'pending',
+    nearObjects: [{ objectId: 'well', angle: 14.2, x: 0.3, y: 0.8, z: -0.5, size: 1.1 }] });
   db.annotations.setTranscript(projectId, cloud.id, { transcript: 'The well was here.', status: 'done',
     meta: { words: [{ w: 'The', s: 0, e: 0.2 }], language: 'en', detected: true, heard: null, backend: 'openai', model: 'whisper-1', ms: 1500, cloud: { from: 'local', reason: 'silence' } } });
+  db.annotations.moveAnchor(projectId, cloud.id, { objectId: 'well', x: 0.3, y: 0.8, z: -0.5, size: 1.1 });
   // one whose cloud text was rejected too, and one whose cloud call failed
   const cloudUnclear = db.annotations.create(projectId, { author: 'Deniz', x: 0, y: 1, z: 0, audioUrl: '/audio/e.webm', durationMs: 900, consent: true, cloudConsent: true, transcriptStatus: 'pending' });
   db.annotations.setTranscript(projectId, cloudUnclear.id, { transcript: '', status: 'done',
     meta: { words: [], language: 'en', detected: true, heard: null, backend: 'openai', model: 'whisper-1', ms: 1400, cloud: { from: 'local', reason: 'silence', raw: 'Thank you.' }, unclear: 'silence', raw: 'Thank you.' } });
-  const cloudFailed = db.annotations.create(projectId, { author: 'Deniz', x: 0, y: 1, z: 0, audioUrl: '/audio/f.webm', durationMs: 900, consent: true, cloudConsent: true, transcriptStatus: 'pending' });
+  // saved on a vase the cone chose, and moved by its words to a lamp
+  const cloudFailed = db.annotations.create(projectId, { author: 'Deniz', x: 0, y: 1, z: 0, objectId: 'vase', anchorBy: 'cone', objectSize: 0.62, audioUrl: '/audio/f.webm', durationMs: 900, consent: true, cloudConsent: true, transcriptStatus: 'pending' });
+  db.annotations.moveAnchor(projectId, cloudFailed.id, { objectId: 'lamp', x: -1, y: 1.5, z: -2, size: 0.4 });
   db.annotations.setTranscript(projectId, cloudFailed.id, { transcript: '', status: 'done',
     meta: { words: [], language: 'en', detected: true, heard: null, backend: 'local', model: 'whisper', ms: 900, cloud: { from: 'local', reason: 'silence', error: 'openai 500' }, unclear: 'silence', raw: 'Thank you.' } });
   db.close();

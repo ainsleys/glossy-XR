@@ -25,6 +25,8 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { openDb } from './db.js';
 import { createTranscriber } from './transcribe.js';
+import { parseNearObjects } from '../shared/name-words.js';
+import { applyWords } from './words.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
 import { fillGaps } from '../shared/hands-fill.js';
@@ -75,12 +77,16 @@ function queueTranscription(record) {
       : unclear
         ? db.annotations.setTranscript(record.project, record.id, { transcript: '', status: 'done', meta: { words: [], language: result.language, detected: !!result.detected, heard: result.heard || null, backend: result.backend, model: result.model, ms: result.ms, ...cloud, unclear, raw: result.text } })
         : db.annotations.setTranscript(record.project, record.id, { transcript: result.text, status: 'done', meta: { words: result.words, language: result.language, detected: !!result.detected, heard: result.heard || null, backend: result.backend, model: result.model, ms: result.ms, ...cloud } });
+    // The words: a note whose transcript names an object that came within 30 degrees of the head ray may move to it
+    // (server/words.js). The anchor it was saved with stays in the record. A transcript run again judges the note again
+    // from that anchor.
+    const moved = !err && !unclear ? applyWords(db, record.project, record.id) : null;
     if (result?.cloud) {
       const { from, reason, error } = result.cloud;
       db.events.add(record.project, 'server', [{ t: 0, at: new Date().toISOString(), kind: 'transcribe:fallback',
         data: { id: record.id, from, to: error ? transcriber.info().cloud?.backend : result.backend, reason, ...(error ? { error } : {}) } }]);
     }
-    io.to(record.project).emit('annotation:updated', updated);
+    io.to(record.project).emit('annotation:updated', moved || updated);
   });
 }
 
@@ -203,11 +209,18 @@ function validateAnnotation(body, projectId) {
   try { hands = parseHands(body.hands); } catch (e) { errors.push('hands: ' + e.message); }
   let levels = null;
   try { levels = parseLevels(body.levels); } catch (e) { console.warn(`annotation in project ${projectId}: levels ignored (${e.message})`); }   // a measurement, not the note: a bad value must not cost the recording
+  // how a head note's object was chosen (cone: by the cone around the head ray), its size and whether it is background
+  const anchorBy = objectId && body.anchorBy === 'cone' ? 'cone' : null;
+  const size = Number(body.objectSize), objectSize = objectId && Number.isFinite(size) && size > 0 && size < 1e4 ? Math.round(size * 1000) / 1000 : null;
+  const objectBackground = !!objectId && (body.objectBackground === 'true' || body.objectBackground === true);
+  let nearObjects = [];
+  // objects that came within 30 degrees of the head ray (headAim in client/src/playback.js), checked one by one
+  try { nearObjects = parseNearObjects(body.nearObjects); } catch (e) { console.warn(`annotation in project ${projectId}: nearObjects ignored (${e.message})`); }
   const prompt = body.prompt ? String(body.prompt).trim().slice(0, 500) : null;
   const mode = body.mode === 'interview' ? 'interview' : 'walk';
   const language = body.language && LANG_RE.test(String(body.language)) ? String(body.language) : null;
   const poseSource = body.poseSource === 'xr' ? 'xr' : 'desktop';
-  return { errors, x, y, z, author, layer, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, levels, prompt, mode, language };
+  return { errors, x, y, z, author, layer, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, levels, nearObjects, anchorBy, objectSize, objectBackground, prompt, mode, language };
 }
 
 // ---- http ------------------------------------------------------------------
@@ -396,7 +409,7 @@ app.post('/api/projects/:id/annotations', projectOr404, audioUpload.single('audi
     audioUrl: `/audio/${req.file.filename}`, durationMs: Number(req.body.durationMs) || null, consent: true,
     cloudConsent: v.cloudConsent && req.project.cloudFallback === true,   // a project switched on later never applies to this clip
     transcriptStatus: transcriber.enabled ? 'pending' : 'skipped',
-    parent: v.parent, period: v.period, pose: v.pose, poseSource: v.poseSource, hands: v.hands, levels: v.levels, prompt: v.prompt, mode: v.mode, language: v.language,
+    parent: v.parent, period: v.period, pose: v.pose, poseSource: v.poseSource, hands: v.hands, levels: v.levels, nearObjects: v.nearObjects, anchorBy: v.anchorBy, objectSize: v.objectSize, objectBackground: v.objectBackground, prompt: v.prompt, mode: v.mode, language: v.language,
   });
   io.to(req.params.id).emit('annotation:new', record);     // the record we just saved, to everyone in the project
   if (record.parent) io.to(req.params.id).emit('annotation:updated', db.annotations.get(req.params.id, record.parent));   // its reply count moved

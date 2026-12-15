@@ -14,7 +14,7 @@ import { annotations as annotationsApi, chat as chatApi } from './api.js';
 import { T, say, setStatus, fmtDur, statusLine, chatPanel, learned } from './panel.js';
 import { _from, _probe } from './travel.js';
 import { MARKER_RADIUS, QUIET_PEAK, SILENT_PEAK } from './config.js';
-import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus } from './playback.js';
+import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus, headAim, nearObjects } from './playback.js';
 import {
   VISITOR, scene, camera, rig, renderer, listener, hud, log, ls, project, xrHands,
   handsPresent, handsSummary, recordMode, cloudOn, currentQuestion, qIndex, stepQuestion, crosshair, cursor,
@@ -137,10 +137,21 @@ let lastPlacementMs = null;          // release -> provisional marker visible, m
 // "Rested" means the head was turning slower than DWELL_MAX_DEG_S: a sweep across a wall is not attention.
 const DWELL_MAX_DEG_S = 40, DWELL_HEAD_START_S = 0.8, DWELL_SILENT_WEIGHT = 0.25, DWELL_LEAD_S = 0.3, DWELL_SETTLE_S = 0.5;
 const dwell = { things: new Map(), lead: undefined, lastDir: null, lastAt: 0 };
+// Objects that came within 30 degrees of the head ray during the note (headAim in playback.js; trackRecording says when). They go with the
+// note, and the server moves the note to one of them if the transcript names it.
+const near = new Map();
 const _dwDir = new THREE.Vector3();
+// Per thing, how many samples the cone gave and how many in all, and the size and background flag headAim gave. The
+// server reads them to decide whether the words may move the note (shared/name-words.js).
+function seen(th, aim) {
+  th.n = (th.n || 0) + 1; if (aim.by === 'cone') th.cone = (th.cone || 0) + 1;
+  if (aim.size) th.size = aim.size;
+  th.background = !!aim.background;
+  return th;
+}
 function dwellStart(aim) {
-  dwell.things.clear(); dwell.lead = aim?.objectId; dwell.lastDir = null; dwell.lastAt = 0; dwell.cand = null;
-  if (aim?.objectId) dwell.things.set(aim.objectId, { score: DWELL_HEAD_START_S, points: [aim.point.clone()] });
+  dwell.things.clear(); dwell.lead = aim?.objectId; dwell.lastDir = null; dwell.lastAt = 0; dwell.cand = null; near.clear();
+  if (aim?.objectId) dwell.things.set(aim.objectId, seen({ score: DWELL_HEAD_START_S, points: [aim.point.clone()] }, aim));
 }
 function dwellSample(aim, lvl, now) {
   const dt = dwell.lastAt ? Math.min(0.1, (now - dwell.lastAt) / 1000) : 0; dwell.lastAt = now;
@@ -151,14 +162,15 @@ function dwellSample(aim, lvl, now) {
   if (recOpts.via === 'session' ? !sess.spokeAt : (levelNode && recPeak < QUIET_PEAK)) {
     // Before the first word nothing has been said about anything: the note is about whatever the head rests on now.
     // Resting on a thing for DWELL_SETTLE_S makes it the subject and gives it the head start.
-    if (aim.objectId === dwell.lead) { dwell.cand = null; const th = dwell.things.get(dwell.lead); if (th && th.points.length < 600) th.points.push(aim.point.clone()); return false; }
+    if (aim.objectId === dwell.lead) { dwell.cand = null; const th = dwell.things.get(dwell.lead); if (th && th.points.length < 600) seen(th, aim).points.push(aim.point.clone()); return false; }
     if (dwell.cand?.id !== aim.objectId) dwell.cand = { id: aim.objectId, since: now, points: [] };
-    dwell.cand.points.push(aim.point.clone());
+    seen(dwell.cand, aim).points.push(aim.point.clone());
     if (now - dwell.cand.since < DWELL_SETTLE_S * 1000) return false;
-    dwell.things.clear(); dwell.things.set(aim.objectId, { score: DWELL_HEAD_START_S, points: dwell.cand.points }); dwell.lead = aim.objectId; dwell.cand = null;
+    dwell.things.clear(); dwell.things.set(aim.objectId, { ...dwell.cand, score: DWELL_HEAD_START_S }); dwell.lead = aim.objectId; dwell.cand = null;
     return true;
   }
   let th = dwell.things.get(aim.objectId); if (!th) dwell.things.set(aim.objectId, th = { score: 0, points: [] });
+  seen(th, aim);
   th.score += dt * (lvl >= (recOpts.via === 'session' ? sess.vStop : VOICE_STOP) ? 1 : DWELL_SILENT_WEIGHT);
   if (th.points.length < 600) th.points.push(aim.point.clone()); else th.points[Math.floor(Math.random() * 600)].copy(aim.point);   // a long clip: keep a sample of the whole of it
   const lead = dwell.things.get(dwell.lead);
@@ -171,7 +183,8 @@ function dwellAnchor() {
   const mid = (k) => th.points.map((p) => p[k]).sort((a, b) => a - b)[th.points.length >> 1];
   const m = new THREE.Vector3(mid('x'), mid('y'), mid('z'));
   let best = th.points[0]; for (const p of th.points) if (p.distanceToSquared(m) < best.distanceToSquared(m)) best = p;   // a point that was looked at, not an average inside the thing
-  return { point: best.clone(), objectId: dwell.lead, scores: Object.fromEntries([...dwell.things].map(([k, v]) => [k, +v.score.toFixed(1)])) };
+  // by: 'cone' when most of the samples on the thing came from the cone, not from the centre ray hitting it
+  return { point: best.clone(), objectId: dwell.lead, by: th.cone > th.n / 2 ? 'cone' : undefined, size: th.size, background: th.background, scores: Object.fromEntries([...dwell.things].map(([k, v]) => [k, +v.score.toFixed(1)])) };
 }
 
 const POSE_HZ = 10;
@@ -260,9 +273,10 @@ async function endRecording(reason = 'release') {
     return say('status.projectChanged');
   }
   const parentRec = opts.parent ? markers.get(opts.parent)?.record : null;
-  const { point: anchor, objectId } = parentRec
+  const { point: anchor, objectId, by, size, background } = parentRec
     ? { point: new THREE.Vector3(parentRec.anchor.x, parentRec.anchor.y, parentRec.anchor.z), objectId: parentRec.anchor.objectId }
     : (headNote(opts.via) && dwellAnchor()) || opts.anchor || aimPoint(anchorSource);   // the wrist microphone: the thing the head rested on while the person spoke
+  const nearList = headNote(opts.via) && !parentRec ? nearObjects(near) : null;   // now: the next clip clears `near` when it starts
   const provisional = placeProvisional(anchor);
   anchorSource = null; saving = true;                        // from here the clip is ending on purpose: the loop's "track ended" check and voice start both stand down until it is saved
   const samples = poseStop();
@@ -285,7 +299,8 @@ async function endRecording(reason = 'release') {
   const q = currentQuestion();
   try {
     const rec = await annotationsApi.create({
-      project: project.id, ...clip, anchor, objectId, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
+      project: project.id, ...clip, anchor, objectId, nearObjects: nearList, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
+      about: headNote(opts.via) && !parentRec && objectId ? { by, size, background } : null,   // how the head note's object was chosen, and its size
       parent: parentRec?.id, pose: samples, poseSource: pose.source, hands,
       levels: levels && { mean: levels.mean, peak: levels.peak, floor: levels.floor },   // how loud the voiced part was, and the room under it
       cloudConsent: ls.get('glossy.consent', '0') === 'cloud' && cloudOn(),   // the server also checks the project
@@ -417,7 +432,7 @@ function updateWristMic(now) {
       && wristMic.lastD < MIC_LOST_START_M && wristMic.lastAtFace && wristMic.rising && wristMic.seen - wristMic.rising < 600) {
       if (now - wristMic.seen < MIC_LOST_START_MS) return;
       wristMic.near = wristMic.rising = wristMic.seen = 0; wristMic.ref = null; wristMic.unseenStart = true;
-      const aim = aimPoint(camera); beginRecording(camera, { via: 'mic', anchor: aim }); log('record:start-unseen', { d: +wristMic.lastD.toFixed(3) });
+      const aim = headAim(camera).about; beginRecording(camera, { via: 'mic', anchor: aim }); log('record:start-unseen', { d: +wristMic.lastD.toFixed(3) });
       setStatus(aim.objectId ? T('status.talkingAbout', { object: aim.objectId }) : T('status.talking'));
       return;
     }
@@ -455,7 +470,7 @@ function updateWristMic(now) {
     const rising = wristMic.rising && now - wristMic.rising < 1500, atFace = _palmPos.y > _mouth.y - MIC_FACE_DROP_M;
     if (d < MIC_NEAR_M && d >= MIC_ON_M && wristMic.armed && !messaging && (rising || atFace)) say('status.closer', {}, { idle: true });
     else if (statusLine?.key === 'status.closer') { setStatus(''); refreshIdleStatus(); }
-    if (d < MIC_ON_M && wristMic.armed) { if (!wristMic.near) wristMic.near = now; else if (now - wristMic.near > MIC_DWELL_MS) { wristMic.near = wristMic.rising = wristMic.seen = 0; wristMic.unseenStart = false; const aim = aimPoint(camera); beginRecording(camera, { via: 'mic', anchor: aim }); setStatus(aim.objectId ? T('status.talkingAbout', { object: aim.objectId }) : T('status.talking')); } }
+    if (d < MIC_ON_M && wristMic.armed) { if (!wristMic.near) wristMic.near = now; else if (now - wristMic.near > MIC_DWELL_MS) { wristMic.near = wristMic.rising = wristMic.seen = 0; wristMic.unseenStart = false; const aim = headAim(camera).about; beginRecording(camera, { via: 'mic', anchor: aim }); setStatus(aim.objectId ? T('status.talkingAbout', { object: aim.objectId }) : T('status.talking')); } }
     else wristMic.near = 0;
   } else if (recOpts.via === 'mic') {
     if (d > MIC_OFF_M) { wristMic.farFrames = (wristMic.farFrames || 0) + 1; if (!wristMic.far) wristMic.far = now; else if (now - wristMic.far > MIC_RELEASE_MS) { wristMic.far = 0; releaseAt = now; endRecording('release'); } }
@@ -546,7 +561,7 @@ function sessionCapture(now) {
     if (starting || recorder.stopping || others) return;
     if (micState === 'blocked') { if (now - (sess.retryAt || 0) < MIC_RETRY_MS) return; sess.retryAt = now; }   // a refused microphone is asked for again now and then, not given up for the session
     sess.spokeAt = sess.above = sess.quiet = sess.silent = sess.voiced = sess.low = sess.last = 0;
-    beginRecording(camera, { via: 'session', anchor: aimPoint(camera) });
+    beginRecording(camera, { via: 'session', anchor: headAim(camera).about });
     return;
   }
   if (recOpts.via !== 'session') return;
@@ -608,8 +623,13 @@ function sessionCapture(now) {
 function trackRecording() {
   handTrace.tick();                                          // hand joints into the clip at HAND_HZ, from the frames they were posed in
   if (recorder.isRecording && anchorSource) {
-    const aim = aimPoint(anchorSource); cursor.position.copy(aim.point);
-    if (headNote(recOpts.via) && !recOpts.parent && dwellSample(aim, levelNode ? measureLevel() : 1, performance.now()) && !listening()) {   // the panel names the thing the note is now about
+    // a note from the head: the cursor shows where the head ray hits, and the dwell rule counts what the head is aimed
+    // at, which may be a thin object beside that hit (headAim). Objects near the ray are kept for the words rule: in the
+    // always-recording mode from when the voice begins, and with the wrist microphone for the whole clip.
+    const head = headNote(recOpts.via) && !recOpts.parent;
+    const { plain, about } = head ? headAim(anchorSource, listening() ? null : near) : { plain: aimPoint(anchorSource) };
+    cursor.position.copy(plain.point);
+    if (head && dwellSample(about, levelNode ? measureLevel() : 1, performance.now()) && !listening()) {   // the panel names the thing the note is now about
       recStatusBase = T('status.talkingAbout', { object: dwell.lead }); recSecs = -1;
     }
   }
