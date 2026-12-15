@@ -681,3 +681,36 @@ test('in the headset, always recording: a session-audio piece the server refuses
   await expect.poll(async () => (await parts())[1].pieces, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
   expect((await session()).audio.on).toBe(true);
 });
+
+// The headset panel's text, sampled in the page every 40 ms for `ms` from the first moment it contains `needle`.
+// Returns how long after that moment the first sample without it came (null if none did), and every text sampled.
+async function panelKeeps(page, needle, ms, waitMs = 10_000) {
+  return page.evaluate(async ([needle, ms, waitMs]) => {
+    const text = () => window.__glossy.xrPanel.text, sleep = (n) => new Promise((r) => setTimeout(r, n));
+    const t0 = performance.now();
+    while (!text().includes(needle)) { if (performance.now() - t0 > waitMs) return { seen: false, lostAt: null, texts: [] }; await sleep(20); }
+    const from = performance.now(), texts = [];
+    let lostAt = null;
+    while (performance.now() - from < ms) { const s = text(); texts.push(s); if (lostAt === null && !s.includes(needle)) lostAt = Math.round(performance.now() - from); await sleep(40); }
+    return { seen: true, lostAt, texts };
+  }, [needle, ms, waitMs]);
+}
+
+test('in the headset, always recording: a message said with a hold time stays on the panel for that time while a note runs', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { project } = await alwaysRecording(page, request, 'xr-session-held');
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  // a message from the desk, held 3 s: the running note's line is rewritten every second meanwhile, and both show
+  const text = 'look at the shelf next';
+  expect((await request.post(`${API}/api/projects/${project.id}/control`, { data: { action: 'say', args: { text, holdMs: 3000 } } })).status()).toBe(202);
+  const desk = await panelKeeps(page, text, 2900);
+  expect(desk.seen).toBe(true);
+  expect(desk.lostAt).toBeNull();
+  expect(desk.texts.some((s) => /talking about pot… [1-9]\d*s/.test(s))).toBe(true);   // the note went on, its line under the message
+  expect(await page.evaluate(() => window.__glossy.session.speaking)).toBe(true);
+  // a push into the table while the note runs: "blocked" is held for its second
+  await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));
+  const blocked = await panelKeeps(page, t('status.inTheWay'), 950);
+  expect(blocked.seen).toBe(true);
+  expect(blocked.lostAt).toBeNull();
+});

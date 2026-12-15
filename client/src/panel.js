@@ -40,10 +40,15 @@ let statusHeldUntil = 0;
 // each drawing ("click" in the new language). A literal line clears it.
 let statusLine = null;
 const fill = (vars = {}) => Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, typeof v === 'function' ? v() : v]));
+// panelHeld: the last line said with `hold`, kept on the headset panel for its hold time above whatever the status line
+// says next. The line of a running note is rewritten every second and used to cover a message such as "blocked" or a
+// microphone error before it could be read (15 Dec 2026).
+let panelHeld = null;   // { text, until }
 const setStatus = (t, { hold = 0, idle = false } = {}) => {
   if (idle && performance.now() < statusHeldUntil) return false;
   hud.status.textContent = t; statusLine = null;
   statusHeldUntil = hold ? performance.now() + hold : 0;
+  if (hold && t) panelHeld = { text: t, until: performance.now() + hold };
   if (hold) setTimeout(refreshIdleStatus, hold + 20);   // then let hover or approach text take over
   return true;
 };
@@ -78,6 +83,7 @@ const xrPanel = (() => {
   mesh.position.set(0, -0.22, -0.9); mesh.rotation.x = -0.25; mesh.renderOrder = 999; mesh.visible = false;
   let shown = '';
   const wrap = (text, max) => { const lines = []; let cur = ''; for (const w of String(text).split(/\s+/)) { const t = cur ? cur + ' ' + w : w; if (cur && ctx.measureText(t).width > max) { lines.push(cur); cur = w; } else cur = t; } if (cur) lines.push(cur); return lines; };
+  // statusText may hold more than one line, separated by '\n': a held line first, then the current status line.
   function draw(question, statusText, hint, recording, level = 0) {
     const key = [question, statusText, hint, recording ? 'R' : '', recording ? Math.round(level * 10) : ''].join('\n');
     if (key === shown) return;
@@ -89,7 +95,7 @@ const xrPanel = (() => {
     // is cut at the side edge. When there is no room for all of it the hint gives way, a whole line at a time from the end.
     const W = canvas.width - 80, rows = [];
     ctx.font = '600 46px system-ui, sans-serif'; if (question) for (const l of wrap(question, W).slice(0, 3)) rows.push({ l, font: '600 46px system-ui, sans-serif', color: '#fff', h: 56 });
-    ctx.font = '40px system-ui, sans-serif'; if (statusText) for (const l of wrap(statusText, W)) rows.push({ l, font: '40px system-ui, sans-serif', color: recording ? '#ff6b6b' : '#9f9', h: 50 });
+    ctx.font = '40px system-ui, sans-serif'; if (statusText) for (const l of statusText.split('\n').flatMap((part) => wrap(part, W))) rows.push({ l, font: '40px system-ui, sans-serif', color: recording ? '#ff6b6b' : '#9f9', h: 50 });
     ctx.font = '30px system-ui, sans-serif'; const hintRows = hint ? wrap(hint, W).slice(0, 3).map((l) => ({ l, font: '30px system-ui, sans-serif', color: '#9ab', h: 38 })) : [];
     const high = (list) => list.reduce((n, r) => n + r.h, 0) + 44 + (recording ? 16 : 0);
     while (hintRows.length && high(rows) + high(hintRows) - 44 + 12 > canvas.height) hintRows.pop();
@@ -176,7 +182,8 @@ function updateXrPanel() {
   if (noteRunning()) hint = '';
   if (micState !== 'ready' && !noteRunning()) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
   else if (!hud.consent.checked && !noteRunning()) hint = T('hint.consentNeeded');   // an open microphone, but the box was unticked when the label changed
-  xrPanel.draw(question, hud.status.textContent, hint, hud.rec.classList.contains('on'), level);
+  const status = hud.status.textContent, held = panelHeld && performance.now() < panelHeld.until && panelHeld.text !== status ? panelHeld.text : '';
+  xrPanel.draw(question, [held, status].filter(Boolean).join('\n'), hint, hud.rec.classList.contains('on'), level);
 }
 
 // The one-line key hint under the status, changing with state. Empty in the
