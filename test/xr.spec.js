@@ -3,7 +3,8 @@
 // real VRButton, aim the emulated right controller, and record with its trigger.
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
-import { API, openProject, prepareRecording, status, markerCount, listAnnotations } from './helpers.js';
+import { API, openProject, uploadAsset, prepareRecording, status, markerCount, listAnnotations } from './helpers.js';
+import { roomObj } from './fixtures/scenes.mjs';
 import { STRINGS, t } from '../shared/strings.js';
 
 test.beforeEach(async ({ page }) => {
@@ -825,4 +826,82 @@ test('in the headset: each trace line carries the target ray of a tracked hand, 
   }
   const lost = frames.filter((f) => f.t > tLost + 200);
   for (const f of lost) { expect(f.l).toBeNull(); expect(f.lray).toBeNull(); expect(f.rray).toHaveLength(6); }
+});
+
+// A note about a thin object in front of a wall (docs/FINDINGS.md, 15 Dec 2026). The scene is a 6 m room written as an
+// OBJ (test/fixtures/scenes.mjs) with named walls and a lamp 4 cm wide, 1 m in front of the north wall. The head stands
+// at (0, 1.6, 0.6), 2.6 m from the lamp, so the lamp is 0.9 degrees wide as seen from there.
+const LAMP = { name: 'lamp', centre: [0, 1.5, -2], size: [0.04, 0.6, 0.04] };
+const onBox = (p, { centre, size }) => [p.x, p.y, p.z].every((v, i) => Math.abs(v - centre[i]) <= size[i] / 2 + 0.002);
+async function thinRoom(page, request, name, boxes, { hands = true } = {}) {
+  const project = await openProject(page, request, name);
+  const file = test.info().outputPath('room.obj');
+  fs.writeFileSync(file, roomObj(boxes));
+  const asset = await uploadAsset(page, request, project.id, file);
+  await expect.poll(() => page.evaluate((id) => Object.keys(window.__glossy.loaded.get(id).asset.transform || {}).length, asset.id)).toBeGreaterThan(0);
+  await prepareRecording(page, 'Speaker');
+  await page.waitForFunction(() => window.__glossy.recorder.stream, null, { timeout: 10_000 });
+  const mic = (on) => page.evaluate((on) => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = on; }, on);
+  await mic(false);
+  if (hands) await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; });
+  await page.locator('#VRButton').click();
+  await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
+  if (hands) await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
+  // yaw in degrees, positive to the left (towards -x), at (0, 1.6, 0.6), level
+  const face = (deg) => page.evaluate((deg) => { const d = window.__xr, a = (deg * Math.PI) / 360; d.position.set(0, 1.6, 0.6); d.quaternion.set(0, Math.sin(a), 0, Math.cos(a)); d.hands.left.position.set(-0.3, 1.0, 0.4); }, deg);
+  // one note: the voice comes, goes on for `ms`, stops, and the note is saved
+  const speak = async (ms = 1500) => {
+    const n = await markerCount(page);
+    await mic(true);
+    await expect.poll(() => page.evaluate(() => window.__glossy.session.speaking), { timeout: 15_000, intervals: [50] }).toBe(true);
+    await page.waitForTimeout(ms);
+    await mic(false);
+    await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(n + 1);
+    await expect.poll(() => page.evaluate(() => window.__glossy.session.listening), { timeout: 10_000 }).toBe(true);
+    return (await listAnnotations(request, project.id)).at(-1);
+  };
+  return { project, mic, face, speak };
+}
+
+test('in the headset: a note about a thin object in front of a wall attaches to the object when the head is within 10 degrees of it, and to the wall beyond that', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const { face, speak } = await thinRoom(page, request, 'xr-thin', [LAMP]);
+  // aimed at the lamp: on the lamp, as before
+  await face(0); await page.waitForTimeout(800);
+  const direct = await speak();
+  expect(direct.anchor.objectId).toBe('lamp');
+  // 5 degrees beside it: the centre ray hits the wall 3.6 m away; the lamp's nearest part is 4.6 degrees off the ray
+  await face(5); await page.waitForTimeout(800);
+  const beside = await speak();
+  expect(beside.anchor.objectId).toBe('lamp');
+  expect(onBox(beside.anchor, LAMP)).toBe(true);
+  // 20 degrees beside it: the wall
+  await face(20); await page.waitForTimeout(800);
+  const wall = await speak();
+  expect(wall.anchor.objectId).toBe('wall-north');
+});
+
+// The cone is for what the head is aimed at while the person speaks. A controller's ray places and picks exactly as
+// before: these values were recorded on the code before the cone was added.
+test('in the headset: a controller aimed beside a thin object places its note and picks marks exactly as before the head cone', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const { project } = await thinRoom(page, request, 'xr-thin-controller', [LAMP], { hands: false });
+  const aim = (deg) => page.evaluate((deg) => { const c = window.__xr.controllers.right, a = (deg * Math.PI) / 360; c.position.set(0, 1.6, 0.6); c.quaternion.set(0, Math.sin(a), 0, Math.cos(a)); }, deg);
+  const placed = [];
+  for (const deg of [5, 20]) {
+    await aim(deg); await page.waitForTimeout(400);
+    const n = await markerCount(page);
+    await page.evaluate(() => window.__xr.controllers.right.updateButtonValue('trigger', 1));
+    await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/recording/);
+    await page.waitForTimeout(1000);
+    await page.evaluate(() => window.__xr.controllers.right.updateButtonValue('trigger', 0));
+    await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(n + 1);
+    placed.push((await listAnnotations(request, project.id)).at(-1).anchor);
+  }
+  expect(placed.map((a) => a.objectId)).toEqual(['wall-north', 'wall-north']);
+  expect(placed.map((a) => [a.x, a.y, a.z].map((v) => +v.toFixed(3)))).toEqual([[-0.315, 1.6, -3], [-1.31, 1.6, -3]]);
+  // picking: the controller where the head stands, turned 0, 3, 5 and 20 degrees from the lamp, with the two marks in the scene
+  const picks = [];
+  for (const deg of [0, 3, 5, 20]) { await aim(deg); await page.waitForTimeout(300); picks.push(await page.evaluate(() => { const g = window.__glossy, c = [0, 1].map((i) => g.renderer.xr.getController(i)).find((x) => x.userData.handedness === 'right'); const id = g.aimMarker(c); return id ? [...g.markers.keys()].indexOf(id) : null; })); }
+  expect(picks).toEqual([null, 0, 0, 1]);   // the first mark is 5 degrees left of the lamp: 0 degrees is outside the 4 degree pick cone
 });

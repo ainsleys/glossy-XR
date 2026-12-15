@@ -575,8 +575,10 @@ function aimMarker(source) {
   if (keptMark && keptAng < PICK_KEEP && (!best || best === keptMark || bestAng > keptAng - PICK_SWITCH)) best = keptMark;
   return keep(best?.userData.id || null);
 }
-function aimPoint(source) {
-  aimRay(source);
+// Exporters name parts mesh_0, Object_12, node3 and the like. Such a name says nothing about the thing.
+const GENERIC_NAME = /^(mesh|object|node|group|geometry|default|scene)[_\-]?\d*$/i;
+/** The models and the stand-in room, as the aim rays test them. */
+function aimTargets() {
   const targets = [];
   for (const e of loaded.values()) {
     if (!e.model || !e.group.visible || e.model.kind === 'splat') continue;
@@ -584,6 +586,11 @@ function aimPoint(source) {
     targets.push(e.model.object);
   }
   if (room.visible) targets.push(room);
+  return targets;
+}
+/** The nearest hit of raycaster's ray on the scene, or null. */
+function aimHit() {
+  const targets = aimTargets();
   let hit = targets.length ? raycaster.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper') || null : null;
   // Gaussian splats: our own cone test against sampled centres; keep whichever hit is nearest
   for (const e of loaded.values()) {
@@ -593,12 +600,19 @@ function aimPoint(source) {
     const d = p.distanceTo(raycaster.ray.origin);
     if (!hit || d < hit.distance) hit = { point: p, object: e.model.object, distance: d };
   }
+  return hit;
+}
+/** The object that names a mesh: the mesh itself, or its nearest named ancestor. */
+function namedNode(o) {
+  while (!o.name && o.parent && o.parent !== scene) o = o.parent;
+  return o;
+}
+function aimResult(hit, source) {
   if (hit) {
     // name the thing that was hit: the mesh's own name, unless it is a generic
     // exporter name (mesh_0, Object_12, node3…), in which case the asset's name
-    let o = hit.object, name = o.name;
-    while (!name && o.parent && o.parent !== scene) { o = o.parent; name = o.name; }
-    if (!name || /^(mesh|object|node|group|geometry|default|scene)[_\-]?\d*$/i.test(name)) {
+    let name = namedNode(hit.object).name;
+    if (!name || GENERIC_NAME.test(name)) {
       let g = hit.object; while (g && g.parent !== assetsRoot) g = g.parent;
       if (g?.name) name = g.name.replace(/\.[^.]+$/, '');                 // asset file name without extension
     }
@@ -607,7 +621,120 @@ function aimPoint(source) {
   const ahead = source === camera ? FALLBACK_AHEAD.camera : FALLBACK_AHEAD.controller;
   return { point: raycaster.ray.at(ahead, new THREE.Vector3()), objectId: undefined };
 }
+function aimPoint(source) {
+  aimRay(source);
+  return aimResult(aimHit(), source);
+}
 
+// ---- what the head is aimed at while a person speaks --------------------------
+// The head's centre ray often passes beside a thin object (a pipe, a vase, a lamp) and hits the wall behind it, and
+// the note went to the wall. In 9 worn clips that name an object, the named object's nearest part was within 10
+// degrees of the head ray in 7 and within 5 degrees in 5; 4 degrees was too narrow. So when the centre ray hits
+// background or nothing, an object whose nearest part is within ABOUT_CONE of the ray, and which is not hidden behind
+// something nearer, is what the head is aimed at. Only the head's aim for a note uses this: hand rays, placement,
+// the cursor and picking use aimPoint as it is.
+const ABOUT_CONE = THREE.MathUtils.degToRad(10);
+// "Background" is decided by size: an object whose box spans more than BACKGROUND_SHARE of the scene's extent on two
+// axes or more (a wall, a floor, a whole scan in one mesh). In the stand-in room these are the floor and the walls.
+const BACKGROUND_SHARE = 0.5;
+
+// Each named object's world box, computed once per arrangement of the models and kept until a model is added,
+// removed, shown, hidden or moved (`key` holds what that is compared against).
+const objects = { key: [], list: [], byNode: new Map() };
+function objectIndex() {
+  const key = [room.visible ? 1 : 0];
+  for (const [id, e] of loaded) { key.push(id, e.model ? 1 : 0, e.group.visible ? 1 : 0); key.push(...e.group.matrixWorld.elements); }
+  if (key.length === objects.key.length && key.every((v, i) => v === objects.key[i])) return objects;
+  objects.key = key; objects.list = []; objects.byNode.clear();
+  const roots = [];
+  for (const e of loaded.values()) if (e.model?.kind === 'mesh' && e.group.visible && e.model.imageMode !== 'sphere') roots.push(e.model.object);
+  if (room.visible) roots.push(room);
+  const extent = new THREE.Box3(), mb = new THREE.Box3();
+  for (const r of roots) {
+    r.updateWorldMatrix(true, true);
+    r.traverse((o) => {
+      if (!o.isMesh || !o.geometry?.attributes?.position) return;
+      const node = namedNode(o);
+      let entry = objects.byNode.get(node);
+      if (!entry) { entry = { node, name: node.name, box: new THREE.Box3(), sphere: new THREE.Sphere() }; objects.byNode.set(node, entry); objects.list.push(entry); }
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      mb.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+      entry.box.union(mb); extent.union(mb);
+    });
+  }
+  const size = extent.getSize(new THREE.Vector3()), s = new THREE.Vector3();
+  for (const e of objects.list) {
+    e.box.getSize(s);
+    e.background = (s.x > BACKGROUND_SHARE * size.x) + (s.y > BACKGROUND_SHARE * size.y) + (s.z > BACKGROUND_SHARE * size.z) >= 2;
+    e.candidate = !e.background && !!e.name && !GENERIC_NAME.test(e.name);
+    e.box.getBoundingSphere(e.sphere);
+  }
+  return objects;
+}
+
+// The point of a box nearest a ray (a half-line), by projecting onto the ray and the box in turn. For a box beside
+// the ray this settles in two or three rounds; four are done.
+const _np = new THREE.Vector3(), _nd = new THREE.Vector3();
+function nearestOnBox(ray, box, out) {
+  box.getCenter(out);
+  let t = Math.max(0, _nd.subVectors(out, ray.origin).dot(ray.direction));
+  for (let i = 0; i < 4; i++) {
+    box.clampPoint(ray.at(t, _np), out);
+    t = Math.max(0, _nd.subVectors(out, ray.origin).dot(ray.direction));
+  }
+  return out;
+}
+/** Angle in radians from the ray to an object's nearest part (its box), and that point; Infinity for a box around the ray's origin. */
+function angleTo(ray, e, out) {
+  if (e.box.containsPoint(ray.origin)) return Infinity;        // a thing one stands inside is not in front of the head
+  const d = _nd.subVectors(e.sphere.center, ray.origin).length();
+  if (d > raycaster.far + e.sphere.radius) return Infinity;
+  // the whole box is further off than the cone that matters: skip the nearest-point rounds
+  const rough = Math.acos(THREE.MathUtils.clamp(_nd.divideScalar(d || 1).dot(ray.direction), -1, 1)) - Math.asin(Math.min(1, e.sphere.radius / (d || 1)));
+  if (rough > ABOUT_CONE) return Infinity;
+  nearestOnBox(ray, e.box, out);
+  _nd.subVectors(out, ray.origin);
+  const len = _nd.length();
+  return len < 1e-6 ? 0 : Math.acos(THREE.MathUtils.clamp(_nd.dot(ray.direction) / len, -1, 1));
+}
+const coneCaster = new THREE.Raycaster();
+coneCaster.far = raycaster.far; coneCaster.params.Points.threshold = raycaster.params.Points.threshold;
+const isIn = (o, node) => { for (; o; o = o.parent) if (o === node) return true; return false; };
+const _cp = new THREE.Vector3(), _hits = [];
+
+/**
+ * What the head is aimed at for deciding what a note is about. `plain` is aimPoint's answer, for the cursor. `about`
+ * is the same unless the centre ray hit background or nothing and an object lies within ABOUT_CONE: then it is that
+ * object, at the point on it nearest the ray.
+ */
+function headAim(source) {
+  aimRay(source);
+  const hit = aimHit();
+  const plain = aimResult(hit, source);
+  const idx = objectIndex();
+  const centre = hit && idx.byNode.get(namedNode(hit.object));
+  const open = !hit || !!centre?.background;
+  if (!open) return { plain, about: plain };
+  const ray = raycaster.ray;
+  _hits.length = 0;
+  for (const e of idx.list) {
+    if (!e.candidate) continue;
+    const ang = angleTo(ray, e, _cp);
+    if (ang <= ABOUT_CONE) _hits.push({ e, ang, p: _cp.clone() });
+  }
+  if (!_hits.length) return { plain, about: plain };
+  _hits.sort((a, b) => a.ang - b.ang);
+  // the nearest in angle first; each is checked with one ray toward its nearest point, which must reach it before
+  // anything else and before the centre ray's own hit
+  const targets = aimTargets();
+  for (const { e, p } of _hits.slice(0, 3)) {
+    coneCaster.ray.origin.copy(ray.origin);
+    coneCaster.ray.direction.subVectors(p, ray.origin).normalize();
+    const first = coneCaster.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
+    if (first && isIn(first.object, e.node) && (!hit || first.distance < hit.distance)) return { plain, about: { point: first.point.clone(), objectId: e.name } };
+  }
+  return { plain, about: plain };
+}
 let playStartedAt = 0;
 
 // main.js clears the hovered marker (an updated record) and the drawn period bands (a new interface language)
@@ -619,5 +746,5 @@ export {
   markers, markerGroup, fullDistance, updateFullDistance, addMarker, removeMarker, clearMarkers, updateCount, recolour,
   applyLayerFilter, inTime, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
   armDelete, pickForPinch, hoverId, updateHover, forgetHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
-  forgetBands, raycaster, aimRay, aimMarker, aimPoint,
+  forgetBands, raycaster, aimRay, aimMarker, aimPoint, headAim,
 };

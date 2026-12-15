@@ -18,7 +18,7 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 
 | Finding | How it was seen | Severity |
 |---|---|---|
-| A thin object in front of a wall often loses the note to the wall behind it. Examples are a water pipe, a vase, a lamp and plates hung on a wall. | Emulated headset runs, on every run | High |
+| A thin object in front of a wall lost the note to the wall behind it. Examples are a water pipe, a vase, a lamp and plates hung on a wall. An object within 10 degrees of the head ray now takes the note; the emulated test passes at 5 degrees. This is not yet measured in a full model or on a worn headset. When the head is more than 10 degrees from the object, the wall still takes the note. | Emulated headset runs, on every run | Medium |
 | A speaker who is only a little louder than a noisy room gets no live note, and the page does not say so. The words are still in the session recording. | Code review | Medium |
 | Uneven noise, such as a street or other voices, can start a note. It can also hold a note open until the 90 second limit. | Code review | Medium |
 | Another person talking in the room becomes a note. With a second voice at 0.35 of the wearer's level and no room noise, each of 7 sentences started a note, and each was transcribed and attached to what the head faced. Lower levels have not been measured. | Emulated headset run (`--second-voice 8`) | High |
