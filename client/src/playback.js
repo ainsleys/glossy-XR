@@ -577,10 +577,11 @@ function aimMarker(source) {
   return keep(best?.userData.id || null);
 }
 /** The models and the stand-in room, as the aim rays test them. */
-function aimTargets() {
+function aimTargets(meshesOnly = false) {
   const targets = [];
   for (const e of loaded.values()) {
     if (!e.model || !e.group.visible || e.model.kind === 'splat') continue;
+    if (meshesOnly && e.model.kind === 'points') continue;
     if (e.model.kind === 'points' && e.model.count > 3_000_000) continue;   // brute-force raycast on huge clouds stalls the frame
     targets.push(e.model.object);
   }
@@ -642,16 +643,23 @@ const NEAR_CONE = THREE.MathUtils.degToRad(30);
 // notes about the bare wall above it. A frame 0.6 m by 1.3 m at 3.2 m (11 degrees) and a lamp 0.24 m wide stay in.
 // The 30 degree list for the words keeps every object.
 const THIN_DEG = THREE.MathUtils.degToRad(15);
+// The object may lie up to BEYOND_M beyond the point where the centre ray met background. A thin thing standing in a
+// corner, with the head aimed to its side, has the side wall nearer than itself (15 Dec 2026, a furnished room), and
+// an object that had to be nearer than the centre hit lost the note to that wall. Something hidden behind a wall is
+// still left out: the ray toward the object must meet nothing nearer than the object.
+const BEYOND_M = 1;
 // "Background" is decided by size: an object whose box spans more than BACKGROUND_SHARE of the scene's extent on two
 // axes or more (a wall, a floor, a whole scan in one mesh). In the stand-in room these are the floor and the walls.
 const BACKGROUND_SHARE = 0.5;
 
 // Each named object's world box, computed once per arrangement of the models and kept until a model is added,
-// removed, shown, hidden or moved (`key` holds what that is compared against).
+// removed, shown, hidden or moved (`key` holds what that is compared against). The key holds each asset's group and
+// model object themselves: opening another project and coming back builds new ones with the same ids, matrices and
+// visibility, and an index of the old, disposed ones kept the cone from running and the sizes from being sent.
 const objects = { key: [], list: [], byNode: new Map() };
 function objectIndex() {
   const key = [room.visible ? 1 : 0];
-  for (const [id, e] of loaded) { key.push(id, e.model ? 1 : 0, e.group.visible ? 1 : 0); key.push(...e.group.matrixWorld.elements); }
+  for (const [id, e] of loaded) { key.push(id, e.group, e.model?.object ?? null, e.group.visible ? 1 : 0); key.push(...e.group.matrixWorld.elements); }
   if (key.length === objects.key.length && key.every((v, i) => v === objects.key[i])) return objects;
   objects.key = key; objects.list = []; objects.byNode.clear();
   const roots = [];
@@ -662,11 +670,17 @@ function objectIndex() {
     r.updateWorldMatrix(true, true);
     r.traverse((o) => {
       if (!o.isMesh || !o.geometry?.attributes?.position) return;
+      // Instanced and skinned meshes: the geometry's box is one instance, or the mesh at rest. Their own box covers
+      // every instance, or the pose.
+      let local;
+      if (o.isInstancedMesh || o.isSkinnedMesh) { o.computeBoundingBox(); local = o.boundingBox; }
+      else { if (!o.geometry.boundingBox) o.geometry.computeBoundingBox(); local = o.geometry.boundingBox; }
+      // A mesh with no vertices has an empty box, and its angles would be NaN: it is left out.
+      if (!local || local.isEmpty() || ![local.min.x, local.min.y, local.min.z, local.max.x, local.max.y, local.max.z].every(Number.isFinite)) return;
       const node = namedNode(o);
       let entry = objects.byNode.get(node);
       if (!entry) { entry = { node, name: node.name, box: new THREE.Box3(), sphere: new THREE.Sphere() }; objects.byNode.set(node, entry); objects.list.push(entry); }
-      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-      mb.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+      mb.copy(local).applyMatrix4(o.matrixWorld);
       entry.box.union(mb); extent.union(mb);
     });
   }
@@ -772,7 +786,7 @@ function headAim(source, near) {
   for (const e of idx.list) {
     if (!e.candidate) continue;
     const ang = angleTo(ray, e, _cp);
-    if (ang > NEAR_CONE) continue;
+    if (!(ang <= NEAR_CONE)) continue;                         // written so that a NaN angle is left out too
     if (near) {
       const k = near.get(e.node);
       if (!k || ang < k.angle) near.set(e.node, { name: e.name, node: e.node, angle: ang, origin: ray.origin.clone(), ray: ray.direction.clone(), p: _cp.clone() });
@@ -783,10 +797,10 @@ function headAim(source, near) {
   _hits.sort((a, b) => a.ang - b.ang);
   // The nearest in angle first, at most three. Each needs a point of the object itself within the cone, and one ray
   // toward that point must reach this object before anything else and before the centre ray's own hit.
-  const targets = aimTargets();
+  const targets = aimTargets(true);                            // point clouds are left out: their points would hide a thin thing behind them
   for (const { e, p } of _hits.slice(0, 3)) {
     const on = pointOn(e, ray.origin, p);
-    if (!on || angleOf(ray, on.point) > ABOUT_CONE) continue;
+    if (!on || !(angleOf(ray, on.point) <= ABOUT_CONE)) continue;
     coneCaster.ray.origin.copy(ray.origin);
     coneCaster.ray.direction.subVectors(on.point, ray.origin).normalize();
     // The point may lie on an edge of the object. A ray at the whole scene toward an edge can pass it by a rounding
@@ -795,7 +809,7 @@ function headAim(source, near) {
     // else is nearer than the point.
     const first = coneCaster.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
     const clear = !first || isIn(first.object, e.node) || first.distance > on.distance - 0.005;
-    if (clear && (!hit || on.distance < hit.distance)) return { plain, about: { point: on.point.clone(), objectId: e.name, by: 'cone', size: largest(e.box) } };
+    if (clear && (!hit || on.distance < hit.distance + BEYOND_M)) return { plain, about: { point: on.point.clone(), objectId: e.name, by: 'cone', size: largest(e.box) } };
   }
   return { plain, about: plain };
 }
@@ -810,7 +824,9 @@ function nearObjects(near) {
     const e = objects.byNode.get(k.node);
     const on = e ? pointOn(e, k.origin, k.p) : null;
     const p = on ? on.point : k.p, ray = new THREE.Ray(k.origin, k.ray);
-    out.push({ objectId: k.name, angle: +THREE.MathUtils.radToDeg(on ? angleOf(ray, p) : k.angle).toFixed(1), x: p.x, y: p.y, z: p.z, size: e ? +largest(e.box).toFixed(3) : undefined });
+    const deg = THREE.MathUtils.radToDeg(on ? angleOf(ray, p) : k.angle);
+    if (!Number.isFinite(deg) || ![p.x, p.y, p.z].every(Number.isFinite)) continue;
+    out.push({ objectId: k.name, angle: +deg.toFixed(1), x: p.x, y: p.y, z: p.z, size: e ? +largest(e.box).toFixed(3) : undefined });
   }
   return out;
 }

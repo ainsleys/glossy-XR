@@ -137,7 +137,7 @@ let lastPlacementMs = null;          // release -> provisional marker visible, m
 // "Rested" means the head was turning slower than DWELL_MAX_DEG_S: a sweep across a wall is not attention.
 const DWELL_MAX_DEG_S = 40, DWELL_HEAD_START_S = 0.8, DWELL_SILENT_WEIGHT = 0.25, DWELL_LEAD_S = 0.3, DWELL_SETTLE_S = 0.5;
 const dwell = { things: new Map(), lead: undefined, lastDir: null, lastAt: 0 };
-// Objects that came within 30 degrees of the head ray while the person spoke (headAim in playback.js). They go with the
+// Objects that came within 30 degrees of the head ray during the note (headAim in playback.js; trackRecording says when). They go with the
 // note, and the server moves the note to one of them if the transcript names it.
 const near = new Map();
 const _dwDir = new THREE.Vector3();
@@ -624,7 +624,8 @@ function trackRecording() {
   handTrace.tick();                                          // hand joints into the clip at HAND_HZ, from the frames they were posed in
   if (recorder.isRecording && anchorSource) {
     // a note from the head: the cursor shows where the head ray hits, and the dwell rule counts what the head is aimed
-    // at, which may be a thin object beside that hit (headAim). Objects near the ray are kept once the voice has begun.
+    // at, which may be a thin object beside that hit (headAim). Objects near the ray are kept for the words rule: in the
+    // always-recording mode from when the voice begins, and with the wrist microphone for the whole clip.
     const head = headNote(recOpts.via) && !recOpts.parent;
     const { plain, about } = head ? headAim(anchorSource, listening() ? null : near) : { plain: aimPoint(anchorSource) };
     cursor.position.copy(plain.point);
