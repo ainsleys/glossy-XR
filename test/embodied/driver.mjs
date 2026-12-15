@@ -14,6 +14,7 @@
 //   curl -s localhost:3400/frame            → {"frame":"<png path>"}
 //   curl -s localhost:3400/checker/state
 //   curl -s localhost:3400/checker/act -d '{"replay":{"trace":"<file.ndjson>","from":0,"to":10}}'   (a recorded trace; not for the actor)
+//        add "pinch":true to read pinches off the thumb-to-index gap; the reply's `replay.pinches` gives when each started and ended
 //   curl -s localhost:3400/checker/set -d '{"thumbSource":"meta"}'   (a setting on the page, by the id of its control)
 //   curl -s localhost:3400/checker/act -d '{"network":{"dropSessionAudioFor":10}}'   (session-audio posts fail for 10 s; not for the actor)
 //   curl -s -X POST localhost:3400/quit
@@ -30,6 +31,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pinchStep, PINCH_CONTACT_M, PINCH_RELEASE_M } from './pinch-rule.mjs';
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
 const arg = (name, dflt) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : dflt; };
@@ -92,6 +94,8 @@ await page.addInitScript((hz) => {
   window.cancelAnimationFrame = (my) => { clearTimeout(waiting.get(my)); waiting.delete(my); };
 }, HZ);
 await page.addInitScript({ path: path.join(REPO, 'node_modules/iwer/build/iwer.js') });
+// The pinch rule for a replayed hand, from pinch-rule.mjs, so that the page and the unit test run the same code.
+await page.addInitScript({ content: `window.__pinchStep = (() => { const PINCH_CONTACT_M = ${PINCH_CONTACT_M}, PINCH_RELEASE_M = ${PINCH_RELEASE_M}; return ${pinchStep.toString()}; })();` });
 await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
   const dev = new IWER.XRDevice(IWER.metaQuest3);
   dev.installRuntime({ forceInstall: true });
@@ -227,17 +231,24 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
           const o = rotX(rotY([J[3 * i] - wrist[0], J[3 * i + 1] - wrist[1], J[3 * i + 2] - wrist[2]], -yaw), -pitch);
           const m = priv(space, 'offsetMatrix').offsetMatrix; m.fill(0); m[0] = m[5] = m[10] = m[15] = 1; m[12] = o[0]; m[13] = o[1]; m[14] = o[2]; i++;
         }
-        // The trace holds no pinch events. Reading a pinch off the thumb-to-index gap is wrong for thumb slides: in the
-        // 21 Oct Quest 3S session that rule gives 15 pinches in 27 s where the headset reported 6 in 20 min. So it is off unless asked for.
-        if (pinch) { const gap = Math.hypot(J[12] - J[27], J[13] - J[28], J[14] - J[29]); this.updatePinchValue(Math.max(0, Math.min(1, (0.04 - gap) / 0.025))); }
-        else this.updatePinchValue(0);
       };
     }
-    B.replaying = true; for (const side of hands) { B.hands[side].lostUntil = 0; dev.hands[side].connected = true; }
-    const t0 = frames[0].t, tEnd = frames[frames.length - 1].t, began = performance.now(); B.lastReplay = { began, t0 };
+    // The trace holds no pinch events. With `pinch` the replay reads the pinch off the gap between the thumb tip and the
+    // index tip (pinch-rule.mjs). A gap rule is wrong for thumb slides: in the 21 Oct Quest 3S session an earlier gap rule
+    // gave 15 pinches in 27 s where the headset reported 6 in 20 min. So it is off unless asked for.
+    // The emulator starts a select in the frame where the pinch value leaves 0 and ends it in the frame where the value
+    // returns to 0. So the value is 0 or 1 and changes only when the rule starts or ends a pinch: one start and one end per pinch.
+    const pin = Object.fromEntries(hands.map((side) => [side, { state: {}, value: 0, list: [] }]));
+    B.replaying = true; for (const side of hands) { B.hands[side].lostUntil = 0; dev.hands[side].connected = true; dev.hands[side].updatePinchValue(0); }
+    const t0 = frames[0].t, tEnd = frames[frames.length - 1].t, began = performance.now();
+    // Each pinch as { start, end }. Each moment has the page time (performance.now(), the clock of the page's trace and
+    // log), the trace time `t`, the index in the replayed frames of the trace frame before it, and the gap in mm.
+    // An end with `replayEnded` is where the replay stopped with the hand still pinched.
+    const pinches = pinch ? Object.fromEntries(hands.map((side) => [side, pin[side].list])) : null;
+    B.lastReplay = { began, t0, pinches };
     let i = 0, lost = { left: 0, right: 0 };
     B.replayStep = () => {
-      const t = t0 + (performance.now() - began) * speed;
+      const now = performance.now(), t = t0 + (now - began) * speed;
       while (i < frames.length - 2 && frames[i + 1].t <= t) i++;
       while (metaNo < meta.length && meta[metaNo].t <= t) { const m = meta[metaNo++]; if (hands.includes(m.hand)) B.metaLabel(m.hand, m.gesture); }
       const a = frames[i], b = frames[Math.min(i + 1, frames.length - 1)], k = b.t > a.t ? Math.max(0, Math.min(1, (t - a.t) / (b.t - a.t))) : 0;
@@ -251,18 +262,29 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
         const J = new Array(75);
         for (let j = 0; j < 25; j++) { const pa = local(a, a[key].slice(3 * j, 3 * j + 3)), pb = local(b, b[key].slice(3 * j, 3 * j + 3)); const p = mv.at(lerp(pa, pb, k)); J[3 * j] = p[0]; J[3 * j + 1] = p[1]; J[3 * j + 2] = p[2]; }
         B.replayJoints[side] = J;
+        if (pinch) {   // set here, before the emulator's frame starts, so the select comes in this same frame
+          const gap = Math.hypot(J[12] - J[27], J[13] - J[28], J[14] - J[29]), p = pin[side], e = window.__pinchStep(p.state, gap);
+          const at = { page: Math.round(now), t: Math.round(t), frame: i, gapMm: Math.round(gap * 10000) / 10 };
+          if (e === 'start') { p.list.push({ start: at, end: null }); p.value = 1; x.updatePinchValue(1); }
+          if (e === 'end') { p.list[p.list.length - 1].end = at; p.value = 0; x.updatePinchValue(0); }
+        }
       }
       if (t >= tEnd) {
         B.replayStep = null;
         for (const side of hands) {   // hand the hands back to the body where the recording left them
           const x = dev.hands[side], h = B.hands[side], J = B.replayJoints[side];
+          if (pinch && pin[side].value === 1) {   // still pinched: the pinch ends with the replay
+            const gap = J ? Math.round(Math.hypot(J[12] - J[27], J[13] - J[28], J[14] - J[29]) * 10000) / 10 : null;
+            pin[side].list[pin[side].list.length - 1].end = { page: Math.round(now), t: Math.round(t), frame: i, gapMm: gap, replayEnded: true };
+            pin[side].value = 0; x.updatePinchValue(0);
+          }
           delete x.updateHandPose; x.connected = true; h.lostUntil = 0; B.replayJoints[side] = null;
           if (J) { const o = rotY([J[0] - B.head.x, J[1] - B.head.y, J[2] - B.head.z], -B.head.yaw); h.at = [o[0], o[1], -o[2]]; }
           h.pinch = h.wantPinch = 0; h.pose = 'default';
         }
         B.want.yaw = B.head.yaw; B.want.pitch = B.head.pitch; B.want.x = B.head.x; B.want.z = B.head.z;
         B.replaying = false;
-        resolve({ ms: Math.round(tEnd - t0), frames: frames.length, handLost: lost });
+        resolve({ ms: Math.round(tEnd - t0), frames: frames.length, handLost: lost, began, t0, pinches });
       }
     };
   });
@@ -423,18 +445,21 @@ async function act(cmd, checker = false) {
     cmd = { ...cmd, replay: { trace: c.trace, fromT: c.fromT, toT: c.toT, head: false, hands: [c.hand], meta: c.meta } };
     done.push(`gesture:${name}`);
   }
+  let replayed = null;
   if (cmd.replay) {   // {trace: <ndjson file>, from, to: seconds from the file's first frame, head: true|false, speed, pinch: true to infer pinches}
     const r = cmd.replay, lines = fs.readFileSync(r.trace, 'utf8').split('\n').filter(Boolean);
     const first = JSON.parse(lines[0]).t, lo = r.fromT ?? first + (r.from ?? 0) * 1000, hi = r.toT ?? first + (r.to ?? (r.from ?? 0) + 10) * 1000;   // fromT/toT: the trace's own clock, ms
     const frames = []; for (const l of lines) { const f = JSON.parse(l); if (f.t >= lo && f.t <= hi) frames.push(f); }
     if (frames.length < 2) throw new Error('no frames in that part of the trace');
     if (frames.length > 3000) throw new Error('more than 3000 frames; replay a shorter part');
-    const out = await page.evaluate(({ frames, opts }) => window.__body.replay(frames, opts), { frames, opts: { head: r.head !== false, speed: r.speed || 1, pinch: r.pinch === true, hands: r.hands || ['left', 'right'], meta: r.meta || [] } });
-    if (!cmd.gesture) done.push(`replay:${(out.ms / 1000).toFixed(1)}s`, `lost:${out.handLost.left}/${out.handLost.right}`);   // a gesture's reply says only that the thumb moved
+    replayed = await page.evaluate(({ frames, opts }) => window.__body.replay(frames, opts), { frames, opts: { head: r.head !== false, speed: r.speed || 1, pinch: r.pinch === true, hands: r.hands || ['left', 'right'], meta: r.meta || [] } });
+    if (!cmd.gesture) done.push(`replay:${(replayed.ms / 1000).toFixed(1)}s`, `lost:${replayed.handLost.left}/${replayed.handLost.right}`);   // a gesture's reply says only that the thumb moved
   }
   await page.waitForFunction(() => window.__body.settled(), null, { timeout: 30_000 });
   await page.waitForTimeout(Math.min(cmd.wait ?? 250, 15_000));
   const out = { did: done, heard: await hear(), frame: await frame() };
+  // the replay's timing and, with pinch: true, each pinch per hand (see B.replay); not in a gesture's reply
+  if (replayed && !cmd.gesture) out.replay = replayed;
   if (cmd.sharp) {   // the middle of the view at about the headset's sharpness
     await page.evaluate((f) => { window.__xr.fovy = f * Math.PI / 180; }, SHARP_FOVY); await page.waitForTimeout(250);
     out.sharp = await frame('sharp');
