@@ -16,10 +16,16 @@
 // the page posts to the API server once a second. Angles are between that ray and the line from its origin to the
 // mark. Page times (trace `t`, the session log) are the page's performance.now().
 //
-// --pinch-clips names a JSON list of real right-hand pinches cut from worn traces: [{ trace, fromT, toT, closeT }], where
-// closeT is the trace frame in which the thumb-to-index gap fell most. Without it, task A runs the scripted pinch only.
+// --pinch-clips names a JSON list of real right-hand pinches cut from worn traces: [{ trace, fromT, toT, closeT }].
+// closeT is the time of the trace frame that ends the largest fall of the thumb-to-index gap from one frame to the
+// next. Times are on the trace's own clock, in ms. An entry may also carry selectT, the time of the select that the
+// worn session logged, and the row then reports it. Without the list, task A runs the scripted pinch only.
 // For a recorded pinch the script first replays the clip without a pinch, reads where the replayed ray points 400 ms
-// before closeT, puts the note on that ray at the wanted distance, and then replays the clip again with the pinch.
+// before closeT, and puts the note on that ray at the wanted distance. It then replays the clip again with the pinch.
+// In that replay the driver reads the pinch off the gap (test/embodied/pinch-rule.mjs). It reports for each pinch the
+// contact, the select's start 50 ms of trace time later, and the end. The script reads the ray angles at the select's
+// start and end. When the driver reports no pinch, it uses the time of the first play:start in the session log, and
+// the release is unknown.
 //
 // Tasks:
 //   A  picking by distance: scripted pinch (the hand shape changes, the ray does not move), then recorded pinches
@@ -193,16 +199,15 @@ async function taskA() {
       const toPage = (T) => rp.began + (T - rp.t0);
       const fr = (await traceFrames(t0)).filter((f) => f.t >= rp.began - 50);
       const started = (await events('play:start', t0)).map((e) => ({ id: e.data.id, t: e.t }));
-      // the driver's select: the first frame with the gap under 40 mm (its pinch value turns above zero there)
-      const iSel = fr.findIndex((f) => f.r && gapMm(f.r) < 40);
-      const selT = started[0]?.t ?? fr[iSel]?.t ?? null;
-      const iRel = fr.findIndex((f) => selT != null && f.t > selT && f.r && gapMm(f.r) >= 40);
+      // the driver's select: the first pinch it reports for the right hand, at a page time
+      const pinches = shot.replay?.pinches?.right ?? rp.pinches?.right ?? [], first = pinches[0];
+      const selT = first?.start.page ?? started[0]?.t ?? null, relT = first?.end?.page ?? null;
       const angAt = (t) => { const f = t == null ? null : near(fr, t); return f ? r1(rayAngle(f.rray, mark)) : null; };
-      const selectAtClipStart = iSel >= 0 && fr[iSel].t - rp.began < 80;
       const pinchMs = selT == null ? null : selT - rp.began;
       out.recorded.push({ distance: D, note: tag, clip: (k + DISTANCES.indexOf(D) * TRIES) % CLIPS.length, mark: mark.map(r3), handOrigin: o.map(r3), head: (await head()).at.map(r3),
-        angleAimed: angAt(toPage(c.closeT - 400)), angleBeforePinch: angAt(selT == null ? null : selT - 100), angleAtPinch: angAt(selT), angleAtClose: angAt(toPage(c.closeT)), angleAtRelease: angAt(fr[iRel]?.t), angleMaxAfterClose: (() => { const a = fr.filter((f) => f.t >= toPage(c.closeT) && f.t <= toPage(c.closeT) + 400).map((f) => rayAngle(f.rray, mark)); return a.length ? r1(Math.max(...a)) : null; })(),
-        selectMsIntoClip: pinchMs, closeMsIntoClip: c.closeT - rp.t0, selectAtClipStart,
+        angleAimed: angAt(toPage(c.closeT - 400)), angleBeforePinch: angAt(selT == null ? null : selT - 100), angleAtPinch: angAt(selT), angleAtClose: angAt(toPage(c.closeT)), angleAtRelease: angAt(relT), angleMaxAfterClose: (() => { const a = fr.filter((f) => f.t >= toPage(c.closeT) && f.t <= toPage(c.closeT) + 400).map((f) => rayAngle(f.rray, mark)); return a.length ? r1(Math.max(...a)) : null; })(),
+        selectMsIntoClip: pinchMs, closeMsIntoClip: c.closeT - rp.t0, releaseMsIntoClip: relT == null ? null : relT - rp.began, releaseAtReplayEnd: !!first?.end?.replayEnded,
+        pinches: pinches.length, contactMsIntoClip: first?.contact ? first.contact.page - rp.began : null, gapAtContactMm: first?.contact?.gapMm ?? null, gapAtPinchMm: first?.start.gapMm ?? null, gapAtReleaseMm: first?.end?.gapMm ?? null, ...(c.selectT != null ? { headsetSelectMsIntoClip: c.selectT - rp.t0 } : {}),
         labelBeforePinch: (() => { const l = labels.filter((x) => pinchMs != null && x.ms < pinchMs - 50).pop(); return l ? l.tag || l.kind : null; })(), labels: labels.map((l) => `${l.ms}:${l.tag || l.kind}`).join(' '),
         started: started.map((s) => (s.id === note.id ? 'this note' : s.id)), frame: shot.frame });
       await control('stop'); await removeNote(note); await sleep(300);
