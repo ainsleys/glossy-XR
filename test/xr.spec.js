@@ -714,3 +714,56 @@ test('in the headset, always recording: a message said with a hold time stays on
   expect(blocked.seen).toBe(true);
   expect(blocked.lostAt).toBeNull();
 });
+
+// Every change of the headset panel's text and of the status line, with the page's clock: the panel is wrapped where
+// it is drawn, so no frame is missed. read() returns { panel: [[t, text]], status: [[t, text]] }.
+const panelLog = {
+  start: (page) => page.evaluate(() => {
+    const g = window.__glossy, out = window.__panelLog = { panel: [[performance.now(), g.xrPanel.text]], status: [[performance.now(), g.status]] };
+    const draw = g.xrPanel.draw;
+    g.xrPanel.draw = (...a) => { draw(...a); const s = g.xrPanel.text; if (s !== out.panel[out.panel.length - 1][1]) out.panel.push([performance.now(), s]); };
+    new MutationObserver(() => out.status.push([performance.now(), g.status])).observe(g.hud.status, { childList: true, characterData: true, subtree: true });
+  }),
+  read: (page) => page.evaluate(() => window.__panelLog),
+};
+/** The panel texts drawn after the status line changed at `from` and before `to` (page clock). The first is the one the change itself drew. */
+const panelAfter = (log, from, to) => log.panel.filter(([t]) => t > from && t < to).map(([, s]) => s);
+
+test('in the headset: the "saved" line stays on the panel for 2.5 s, past the hover label of the new mark and the start of the next note', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  await openProject(page, request, 'xr-saved-stays');
+  await prepareRecording(page, 'HeadsetTester');
+  await page.locator('#VRButton').click();
+  await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
+  await panelLog.start(page);
+  const aimAt = (x) => page.evaluate((x) => { const c = window.__xr.controllers.right; c.position.set(x, 1.3, 0.3); c.quaternion.set(-0.3826834, 0, 0, 0.9238795); }, x);   // pitch -45°: down at the table or the floor
+  const trigger = (v) => page.evaluate((v) => window.__xr.controllers.right.updateButtonValue('trigger', v), v);
+  const note = async () => { await trigger(1); await expect.poll(() => status(page)).toMatch(/recording/); await page.waitForTimeout(1000); await trigger(0); };
+  const savedTimes = (log) => log.status.filter(([, s]) => /^saved /.test(s)).map(([t]) => t);
+  // the new mark sits under the controller ray: its hover label comes when the 2 s hold of "saved" on the status line ends
+  await aimAt(0.2);
+  await page.waitForTimeout(300);
+  await note();
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^saved /);
+  await page.waitForTimeout(3000);
+  let log = await panelLog.read(page);
+  const [t1] = savedTimes(log);
+  const shown1 = panelAfter(log, t1, t1 + 2500);
+  expect(shown1.every((s) => s.includes('saved ')), JSON.stringify(shown1)).toBe(true);
+  expect(shown1.some((s) => / to play/.test(s)), JSON.stringify(shown1)).toBe(true);   // the hover label came, and shared the panel
+  // a second note, and a third begun 200 ms after the second is saved, each aimed away from the marks: "saved" stays over the new note's line
+  await aimAt(-0.8);
+  await page.waitForTimeout(300);
+  await note();
+  await page.waitForFunction(() => /^saved /.test(window.__glossy.status), null, { timeout: 10_000, polling: 10 });
+  await aimAt(1.0);
+  await page.waitForTimeout(200);
+  await trigger(1);
+  await page.waitForTimeout(3000);
+  await trigger(0);
+  log = await panelLog.read(page);
+  const t2 = savedTimes(log)[1];
+  const shown2 = panelAfter(log, t2, t2 + 2500);
+  expect(shown2.every((s) => s.includes('saved ')), JSON.stringify(shown2)).toBe(true);
+  expect(shown2.some((s) => /recording/.test(s)), JSON.stringify(shown2)).toBe(true);   // the third note's line shared the panel
+});

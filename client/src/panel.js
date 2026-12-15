@@ -43,12 +43,15 @@ const fill = (vars = {}) => Object.fromEntries(Object.entries(vars).map(([k, v])
 // panelHeld: the last line said with `hold`, kept on the headset panel for its hold time above whatever the status line
 // says next. The line of a running note is rewritten every second and used to cover a message such as "blocked" or a
 // microphone error before it could be read (15 Dec 2026).
+// A held line stays there for at least PANEL_READ_MS: a pinch or trigger note's "saved" line is held 2 s, and the hover
+// label of the new mark under the ray then replaced it before it could be read in a headset.
 let panelHeld = null;   // { text, until }
+const PANEL_READ_MS = 2500;
 const setStatus = (t, { hold = 0, idle = false } = {}) => {
   if (idle && performance.now() < statusHeldUntil) return false;
   hud.status.textContent = t; statusLine = null;
   statusHeldUntil = hold ? performance.now() + hold : 0;
-  if (hold && t) panelHeld = { text: t, until: performance.now() + hold };
+  if (hold && t) panelHeld = { text: t, until: performance.now() + Math.max(hold, PANEL_READ_MS) };
   if (hold) setTimeout(refreshIdleStatus, hold + 20);   // then let hover or approach text take over
   return true;
 };
