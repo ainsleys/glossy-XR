@@ -1,0 +1,623 @@
+// Playback: the notes in the scene and playing them. Markers and their colours, the time filter and
+// period bands, marker scaling and bunches, the commit cue, play and stop, erase, hover, the near marker (main.js finds it),
+// the idle status line, the annotation list, and aiming and picking (the aim cone). Moved out of
+// main.js; main.js adds the marker group to the scene and calls the update functions from its loop.
+//
+// This file and main.js import each other. That works only while nothing here reads an import from main.js
+// or from capture.js, playback.js, panel.js or travel.js while the file loads: use them inside functions only.
+
+import * as THREE from 'three';
+import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
+import { plural } from '../../shared/strings.js';
+import { describeHands } from './hands.js';
+import { annotations as annotationsApi } from './api.js';
+import { MARKER_RADIUS, PLAY_DISTANCE, BLOOM_MS, DELETE_ARM_MS, MAX_FULL, OLD_AFTER_DAYS } from './config.js';
+import { LANG, T, say, setStatus, esc, fmtDur, whenOf, linksOf, describeRecord } from './panel.js';
+import { recOpts, starting, noteRunning, endRecording, setReleaseAt } from './capture.js';
+import {
+  scene, camera, renderer, listener, hud, log, VISITOR, project, loaded, room, assetsRoot, xrControllers, crosshair,
+  captured, handsPresent, recordMode, ghost, viewpoint,
+} from './main.js';
+
+// ---- annotations in the scene ---------------------------------------------
+
+const markers = new Map();           // id -> { mesh, sound, record }
+const markerGroup = new THREE.Group();
+
+const audioLoader = new THREE.AudioLoader();
+// Colour says when. A period's midpoint maps from amber (the project's earliest
+// year) to blue (its latest); timeless clips are grey; clips older than
+// OLD_AFTER_DAYS are desaturated. Layer is text in the operator's list, not a
+// colour, because a visitor cannot read it.
+const TIMELESS = new THREE.Color(0xb6bcc4);
+let yearBounds = { min: NaN, max: NaN };
+function markerColor(record) {
+  const old = Date.parse(record.createdAt) < Date.now() - OLD_AFTER_DAYS * 86400e3;
+  if (!record.period) return TIMELESS.clone().multiplyScalar(old ? 0.7 : 1);
+  const a = yearOf(record.period.from, NaN), b = yearOf(record.period.to, NaN);
+  const mid = Number.isFinite(a) && Number.isFinite(b) ? (a + b) / 2 : Number.isFinite(a) ? a : b;
+  const span = yearBounds.max - yearBounds.min;
+  const t = Number.isFinite(mid) && span > 0 ? THREE.MathUtils.clamp((mid - yearBounds.min) / span, 0, 1) : 0;
+  return new THREE.Color().setHSL(0.08 + 0.52 * t, old ? 0.3 : 0.75, old ? 0.45 : 0.55);
+}
+function recolour(m) { const c = markerColor(m.record); m.mesh.material.color.copy(c); m.mesh.material.emissive.copy(c); }
+const RING_GEO = new THREE.RingGeometry(MARKER_RADIUS * 1.5, MARKER_RADIUS * 1.8, 28);
+const RING_MAT = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false });
+let fullDistance = 4.5;                           // set from the scene's size in updateFullDistance()
+// How far a marker may be and still draw in full: half the scene's diagonal,
+// so a 6 m room and a 40 m courtyard both thin by distance.
+function updateFullDistance() {
+  const box = new THREE.Box3();
+  for (const e of loaded.values()) if (e.model && e.group.visible && e.model.imageMode !== 'sphere') box.union(e.model.box.clone().applyMatrix4(e.group.matrixWorld));
+  if (box.isEmpty()) box.set(new THREE.Vector3(-3, 0, -3), new THREE.Vector3(3, 3, 3));   // the default room
+  fullDistance = Math.max(3, 0.5 * box.getSize(new THREE.Vector3()).length());
+}
+
+function addMarker(record) {
+  if (markers.has(record.id)) return;
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(MARKER_RADIUS, 20, 14),
+    new THREE.MeshStandardMaterial({ color: markerColor(record), emissive: markerColor(record), emissiveIntensity: 0.35 }),
+  );
+  mesh.position.set(record.anchor.x, record.anchor.y, record.anchor.z);
+  const isReply = !!record.parent && markers.has(record.parent);   // a reply whose parent is gone stands as a root
+  if (isReply) {                                            // replies sit in a short column above their parent
+    const n = [...markers.values()].filter((m) => m.record.parent === record.parent).length;
+    mesh.position.y += 0.12 * (n + 1);
+    mesh.userData.replyNo = n + 1;
+  }
+  mesh.userData.id = record.id;
+  markerGroup.add(mesh);
+  mesh.userData.reply = isReply;
+  const ring = new THREE.Mesh(RING_GEO, RING_MAT);        // the "full" state: a sphere with a ring; abstracted markers are bare dots
+  ring.visible = false; ring.raycast = () => {};
+  mesh.add(ring); mesh.userData.ring = ring;
+  const sound = new THREE.PositionalAudio(listener);
+  sound.setRefDistance(0.4);
+  sound.setRolloffFactor(2);
+  mesh.add(sound);
+  audioLoader.load(record.audioUrl, (buffer) => sound.setBuffer(buffer));
+  markers.set(record.id, { mesh, sound, record, dist: Infinity });
+  frameNo = 0;                                              // re-rank on the next frame rather than up to ten frames later
+  updateCount();
+  applyLayerFilter();
+  renderList();
+}
+function removeMarker({ id }) {
+  const m = markers.get(id);
+  if (!m) return;
+  if (id === playingId) stopAll('removed');                 // stopping the sound here clears its onEnded, so take the replay down through the usual path
+  m.sound.isPlaying && m.sound.stop();
+  markerGroup.remove(m.mesh);
+  markers.delete(id);
+  if (playingId === id) playingId = null;
+  updateCount();
+  renderList();
+}
+function clearMarkers() { for (const id of [...markers.keys()]) removeMarker({ id }); }
+function updateCount() {
+  hud.count.textContent = T(plural('html.count', markers.size), { n: markers.size });
+  const o = project && [...hud.project.options].find((o) => o.value === project.id);   // keep the selector's count in step
+  if (o) o.textContent = `${o.dataset.name} (${markers.size})${o.dataset.suffix || ''}`;
+}
+
+function applyLayerFilter() {
+  for (const { mesh, record } of markers.values()) {
+    const active = VISITOR || record.layer === hud.layer.value;   // layers are an operator's working view; a visitor sees every clip alike
+    mesh.material.opacity = active ? 1 : 0.25;
+    mesh.material.transparent = true;
+    mesh.userData.baseScale = active ? 1 : 0.7;
+    mesh.userData.layerActive = active;
+    mesh.visible = inTime(record);
+  }
+  updateYearBounds();
+}
+
+// ---- time as a navigation axis -----------------------------------------------
+// Every record may carry a period {from, to}. With "all periods" unticked the
+// year slider is the viewer's position in time: clips whose period includes
+// the year stay, clips outside it disappear, and clips with no period are
+// timeless and always stay.
+const yearOf = (v, d) => { const n = parseInt(String(v ?? ''), 10); return Number.isFinite(n) ? n : d; };
+function inTime(record) {
+  if (hud.timeAll.checked || !record.period) return true;
+  const y = Number(hud.year.value);
+  return yearOf(record.period.from, -Infinity) <= y && y <= yearOf(record.period.to, Infinity);
+}
+function updateYearBounds() {
+  let min = Infinity, max = -Infinity;
+  for (const { record } of markers.values()) {
+    if (!record.period) continue;
+    const a = yearOf(record.period.from, NaN), b = yearOf(record.period.to, NaN);
+    if (Number.isFinite(a)) { min = Math.min(min, a); max = Math.max(max, a); }
+    if (Number.isFinite(b)) { min = Math.min(min, b); max = Math.max(max, b); }
+  }
+  const has = Number.isFinite(min);
+  hud.year.disabled = hud.timeAll.checked || !has;
+  if (has) { hud.year.min = min; hud.year.max = max; if (Number(hud.year.value) < min || Number(hud.year.value) > max) hud.year.value = max; }
+  if (`${min}-${max}` !== `${yearBounds.min}-${yearBounds.max}`) {        // the time scale moved: every colour is relative to it
+    yearBounds = { min, max };
+    for (const m of markers.values()) recolour(m);
+  }
+  renderBands();
+  const vis = [...markers.values()].filter((m) => m.mesh.visible).length;
+  if (hud.timeAll.checked) hud.yearLabel.textContent = has ? `${min}–${max}` : '';
+  else {
+    const y = Number(hud.year.value);
+    const covering = distinctPeriods().filter(({ period }) => yearOf(period.from, -Infinity) <= y && y <= yearOf(period.to, Infinity)).map(({ period }) => periodLabelOf(period));
+    hud.yearLabel.textContent = `${hud.year.value} · ${covering.length ? covering.join(', ') : T('html.betweenPeriods')} · ${vis}/${markers.size}`;
+  }
+}
+
+// Period bands under the year slider: one bar per distinct period in the
+// project, on the slider's scale and in the period's colour, so the viewer can
+// see where the clips sit in time and when a year falls between periods.
+const periodKey = (p) => `${p.from ?? ''}|${p.to ?? ''}|${p.label ?? ''}`;
+const periodLabelOf = (p) => p.label || [p.from, p.to].filter(Boolean).join('–');
+function distinctPeriods() {
+  const seen = new Map();
+  for (const { record } of markers.values()) {
+    if (!record.period) continue;
+    const k = periodKey(record.period), e = seen.get(k) || { period: record.period, n: 0 };
+    e.n++; seen.set(k, e);
+  }
+  return [...seen.values()].sort((x, y) => yearOf(x.period.from, -Infinity) - yearOf(y.period.from, -Infinity));
+}
+let shownBands = null;
+function renderBands() {
+  const el = hud.periodBands, { min, max } = yearBounds, span = max - min;
+  const periods = span > 0 ? distinctPeriods().slice(0, 12) : [];
+  const key = `${min}-${max}:` + periods.map((p) => periodKey(p.period) + '#' + p.n).join(';');
+  if (key === shownBands) return;
+  shownBands = key;
+  el.innerHTML = '';
+  if (!periods.length) { el.hidden = true; return; }
+  const lanes = [];                                       // overlapping periods stack in lanes instead of covering each other
+  for (const { period, n } of periods) {
+    const a = yearOf(period.from, min), b = yearOf(period.to, max);
+    let lane = lanes.findIndex((end) => end <= a);
+    if (lane < 0) { lane = lanes.length; lanes.push(0); }
+    lanes[lane] = b;
+    const s = document.createElement('span');
+    s.style.left = `${((a - min) / span) * 100}%`;
+    s.style.width = `${Math.max(((b - a) / span) * 100, 1)}%`;
+    s.style.top = `${lane * 10}px`;
+    s.style.background = '#' + markerColor({ period, createdAt: new Date().toISOString() }).getHexString();
+    s.title = `${periodLabelOf(period)} · ${a}–${b} · ${T(plural('list.clips', n), { n })}`;
+    s.textContent = periodLabelOf(period);
+    el.appendChild(s);
+  }
+  el.style.height = `${lanes.length * 10}px`;
+  el.hidden = false;
+}
+function applyTime() {
+  for (const m of markers.values()) {
+    m.mesh.visible = inTime(m.record);
+    if (!m.mesh.visible && m.sound.isPlaying) { m.sound.stop(); if (playingId === m.record.id) stopAll(); }
+  }
+  updateYearBounds();
+  renderList();
+  if (!hud.timeAll.checked) say('status.yearView', { year: hud.year.value, n: [...markers.values()].filter((m) => m.mesh.visible).length, total: markers.size });
+}
+
+// Markers keep a readable size on screen: bigger when far, smaller when close.
+// In a crowded room only the nearest MAX_FULL within FULL_DISTANCE are drawn in
+// full; the others become small faint dots (still there, still hoverable).
+const tmpV = new THREE.Vector3(), tmpQ = new THREE.Quaternion();
+const fullSet = new Set();
+let frameNo = 0;
+// Notes left on the same spot. Several notes about one thing land within a few centimetres of each other, and
+// from where a person stands they are one dot: only the nearest could be aimed at (14 Dec 2026: two of five). So
+// notes that sit closer together than BUNCH_DEG as seen from the viewer are drawn as a bunch, touching, which
+// shows that there are several without a number. When the viewer aims at the bunch, comes near it, or plays one of
+// them, the bunch opens into a ring facing the viewer with FAN_DEG between neighbours, wide enough to aim at each,
+// and it closes FAN_CLOSE_MS after the attention leaves. Only where the marks are drawn changes; each note keeps
+// the place it was left. Replies stay in their column above their parent and move with it.
+const BUNCH_DEG = 3.5, BUNCH_STAY = 1.4, BUNCH_MAX_M = 0.3, FAN_DEG = 6, FAN_MAX_DEG = 14, FAN_CLOSE_MS = 1500, BUNCH_EASE = 10;   // STAY: a member leaves only at 1.4 times the distance at which it joined, so head sway does not regroup; MAX_M: notes further apart than this are on different things however far the viewer is; FAN_MAX: the ring's radius as seen, whatever the count
+const bunches = new Map();                                // id of the oldest note in the bunch -> { ids, centre, open, since }
+const _anchor = new THREE.Vector3(), _bx = new THREE.Vector3(), _by = new THREE.Vector3(), _bto = new THREE.Vector3(), _target = new THREE.Vector3();
+let bunchClock = 0;
+function groupBunches() {
+  const roots = [...markers.values()].filter((m) => m.mesh.visible && !m.mesh.userData.reply).sort((a, b) => (a.record.createdAt < b.record.createdAt ? -1 : 1));
+  const found = [];
+  for (const m of roots) {
+    _anchor.set(m.record.anchor.x, m.record.anchor.y, m.record.anchor.z);
+    const reach = Math.min(BUNCH_MAX_M, Math.max(0.05, _anchor.distanceTo(tmpV) * Math.tan(THREE.MathUtils.degToRad(BUNCH_DEG))));
+    const b = found.find((x) => x.seed.distanceTo(_anchor) < reach * (m.mesh.userData.bunch === x.ids[0] ? BUNCH_STAY : 1));
+    if (b) { b.ids.push(m.record.id); b.sum.add(_anchor); } else found.push({ ids: [m.record.id], seed: _anchor.clone(), sum: _anchor.clone() });
+  }
+  const keep = new Set();
+  for (const f of found) {
+    for (const id of f.ids) markers.get(id).mesh.userData.bunch = f.ids.length > 1 ? f.ids[0] : null;
+    if (f.ids.length < 2) continue;
+    keep.add(f.ids[0]);
+    const b = bunches.get(f.ids[0]) || { open: 0, since: 0 };
+    b.ids = f.ids; b.centre = f.sum.multiplyScalar(1 / f.ids.length);
+    bunches.set(f.ids[0], b);
+  }
+  for (const k of [...bunches.keys()]) if (!keep.has(k)) bunches.delete(k);
+}
+function layoutBunches(now) {
+  const dt = bunchClock ? Math.min(0.1, (now - bunchClock) / 1000) : 0; bunchClock = now;
+  const ease = 1 - Math.exp(-dt * BUNCH_EASE);
+  _bx.set(1, 0, 0).applyQuaternion(tmpQ); _by.set(0, 1, 0).applyQuaternion(tmpQ);
+  const sources = renderer.xr.isPresenting ? xrControllers : captured() ? [camera] : [];
+  for (const b of bunches.values()) {
+    const n = b.ids.length, d = Math.max(0.2, b.centre.distanceTo(tmpV));
+    const r = THREE.MathUtils.clamp(0.012 * d, 0.02, 0.15), spread = 2 * Math.sin(Math.PI / n);
+    const most = d * Math.tan(THREE.MathUtils.degToRad(FAN_MAX_DEG));
+    const closed = Math.min(most, 0.95 * r * 2 / spread), wide = Math.min(most, Math.max(closed, d * Math.tan(THREE.MathUtils.degToRad(FAN_DEG)) / spread));
+    // attention: one of them is aimed at, near or playing, or a ray points into the ring
+    let attended = b.ids.some((id) => id === hoverId || id === nearId || id === playingId);
+    for (const src of sources) {
+      if (attended) break;
+      aimRay(src); _bto.copy(b.centre).sub(raycaster.ray.origin);
+      attended = _bto.angleTo(raycaster.ray.direction) < Math.atan(wide / d) + THREE.MathUtils.degToRad(3);
+    }
+    if (attended) b.since = now;
+    const want = now - b.since < FAN_CLOSE_MS && b.since ? 1 : 0;
+    b.open += (want - b.open) * ease;
+    const R = closed + (wide - closed) * b.open;
+    _bto.copy(tmpV).sub(b.centre).normalize();
+    b.ids.forEach((id, i) => {
+      const m = markers.get(id); if (!m) return;
+      const a = Math.PI / 2 + (2 * Math.PI * i) / n;
+      _target.copy(b.centre).addScaledVector(_bx, R * Math.cos(a)).addScaledVector(_by, R * Math.sin(a)).addScaledVector(_bto, 0.02 + 0.05 * b.open);
+      _target.y += R + r * 0.5;   // the whole bunch stands above the spot, so on a flat top the lower marks are not sunk into the thing (14 Dec 2026)
+      m.mesh.position.lerp(_target, ease || 1);
+    });
+  }
+  for (const m of markers.values()) {
+    const u = m.mesh.userData;
+    if (u.reply) { const parent = markers.get(m.record.parent); if (parent) m.mesh.position.copy(parent.mesh.position).y += 0.12 * (u.replyNo || 1); }
+    else if (!u.bunch || !m.mesh.visible) { _target.set(m.record.anchor.x, m.record.anchor.y, m.record.anchor.z); if (!m.mesh.visible || m.mesh.position.distanceToSquared(_target) < 1e-6) m.mesh.position.copy(_target); else m.mesh.position.lerp(_target, ease || 1); }   // alone again, or hidden by a filter: back to where it was left
+  }
+}
+function scaleMarkers() {
+  camera.getWorldPosition(tmpV);
+  if (frameNo % 10 === 0) groupBunches();
+  if (frameNo++ % 10 === 0) {                                               // re-rank every tenth frame
+    const ranked = [];
+    for (const m of markers.values()) if (m.mesh.visible) { m.dist = m.mesh.position.distanceTo(tmpV); ranked.push(m); }
+    ranked.sort((a, b) => a.dist - b.dist);
+    fullSet.clear();
+    for (const m of ranked) { if (fullSet.size >= MAX_FULL || m.dist > fullDistance) break; fullSet.add(m.record.id); }
+    const cutoff = Date.now() - OLD_AFTER_DAYS * 86400e3;
+    for (const m of markers.values()) {
+      const full = fullSet.has(m.record.id) || m.mesh.userData.playing || m.mesh.userData.hover || m.dist < PLAY_DISTANCE * 1.5;
+      m.mesh.userData.full = full;
+      const old = Date.parse(m.record.createdAt) < cutoff;
+      m.mesh.material.opacity = (m.mesh.userData.layerActive === false ? 0.25 : full ? 1 : 0.35) * (old ? 0.8 : 1);
+      if (!m.mesh.userData.playing && !m.mesh.userData.hover && !m.mesh.userData.near && !m.mesh.userData.bloomUntil) m.mesh.material.emissiveIntensity = old ? 0.2 : 0.35;
+    }
+  }
+  const now = performance.now();
+  camera.getWorldQuaternion(tmpQ);
+  layoutBunches(now);
+  for (const { mesh } of markers.values()) {
+    const d = mesh.position.distanceTo(tmpV);
+    const r = THREE.MathUtils.clamp(0.012 * d, 0.02, 0.15);              // world radius, ~0.7° of view
+    const full = mesh.userData.full !== false;
+    mesh.scale.setScalar((mesh.userData.baseScale ?? 1) * (mesh.userData.playing ? 1.3 : mesh.userData.hover ? 1.3 : full ? 1 : 0.35) * r / MARKER_RADIUS);
+    const ring = mesh.userData.ring;
+    if (ring) { ring.visible = full && mesh.visible; if (ring.visible) ring.quaternion.copy(tmpQ); }
+    if (mesh.userData.reply) mesh.scale.multiplyScalar(0.75);
+    if (mesh.userData.bloomUntil) {                                        // commit cue: swell and settle
+      const left = (mesh.userData.bloomUntil - now) / BLOOM_MS;
+      if (left <= 0) { delete mesh.userData.bloomUntil; if (!mesh.userData.playing && !mesh.userData.hover) mesh.material.emissiveIntensity = mesh.userData.near ? 0.6 : 0.35; }
+      else mesh.scale.multiplyScalar(1 + 1.2 * Math.sin((1 - left) * Math.PI));
+    }
+  }
+}
+
+// The commit cue for a clip that was just saved: the marker blooms and a short
+// two-note chime plays through the scene's audio context (the headset speakers in XR).
+function bloom(id) {
+  const m = markers.get(id);
+  if (!m) return;
+  m.mesh.userData.bloomUntil = performance.now() + BLOOM_MS;
+  m.mesh.material.emissiveIntensity = 1.0;
+  try {
+    const ctx = listener.context;
+    if (ctx.state === 'suspended') ctx.resume();
+    const t = ctx.currentTime, g = ctx.createGain(), o = ctx.createOscillator();
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.1, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+    o.type = 'sine'; o.frequency.setValueAtTime(660, t); o.frequency.setValueAtTime(990, t + 0.09);
+    o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t + 0.25);
+  } catch {}
+}
+
+const LEAD_LEVEL = 0.012, LEAD_KEEP_S = 0.4;
+const leadIns = new WeakMap();
+/** Seconds of near-silence at the start of a decoded clip that playback may skip (0 when it starts within a second). */
+function leadIn(buffer) {
+  if (leadIns.has(buffer)) return leadIns.get(buffer);
+  const d = buffer.getChannelData(0), win = Math.round(buffer.sampleRate * 0.05); let at = 0;
+  for (let i = 0; i + win <= d.length; i += win) { let sum = 0; for (let k = i; k < i + win; k++) sum += d[k] * d[k]; if (Math.sqrt(sum / win) > LEAD_LEVEL) { at = i / buffer.sampleRate; break; } }
+  const lead = at > 1 ? at - LEAD_KEEP_S : 0;
+  leadIns.set(buffer, lead); return lead;
+}
+let playingId = null;
+function stopAll(reason = 'other') {
+  ghost.hide(); viewpoint.hide();
+  if (playingId) log('play:stop', { id: playingId, reason });
+  for (const other of markers.values()) {
+    if (other.sound.isPlaying) other.sound.stop();
+    other.mesh.userData.playing = false;
+    other.mesh.material.emissiveIntensity = 0.35;
+  }
+  playingId = null;
+  renderList();
+}
+function play(id) {
+  const m = markers.get(id);
+  if (!m) return;
+  if (!m.sound.buffer) return say('status.audioLoading', {}, { hold: 1000 });
+  if (recOpts.via === 'session' && noteRunning()) { setReleaseAt(performance.now()); endRecording('playback'); }   // the always-on note ends here, so the played clip is not recorded into it
+  if (listener.context.state === 'suspended') listener.context.resume();
+  if (playingId === id) { stopAll('click'); say('status.stopped'); return; }   // click the playing marker again to stop
+  stopAll('other');
+  m.sound.onEnded = () => { m.sound.isPlaying = false; ghost.hide(); viewpoint.hide(); if (playingId === id) { log('play:stop', { id, reason: 'ended' }); playingId = null; m.mesh.userData.playing = false; m.mesh.material.emissiveIntensity = 0.35; renderList(); } };
+  // A clip can open with seconds of nothing (the microphone came up before the words did), and a listener takes
+  // that for a clip that does not play. Start a little before the first sound.
+  const lead = leadIn(m.sound.buffer);
+  m.sound.offset = lead;
+  m.sound.play();
+  playingId = id;
+  const drawViewpoint = m.record.poseSource === 'xr' && !!m.record.pose?.length;   // a headset viewpoint; a desktop trace is where the mouse pointed, not a gaze, and is not drawn
+  log('play:start', { id, hands: !!m.record.hands, viewpoint: drawViewpoint });
+  playStartedAt = performance.now() - lead * 1000;   // the hands and the viewpoint keep the clip's own clock
+  if (m.record.hands) ghost.show(m.record.hands); else ghost.hide();
+  if (drawViewpoint) viewpoint.show(m.record.pose); else viewpoint.hide();
+  m.mesh.userData.playing = true;
+  m.mesh.material.emissiveIntensity = 1.0;
+  renderList();
+  say(m.record.anchor.objectId ? 'status.playingOn' : 'status.playing', { desc: describeRecord(m.record), object: m.record.anchor.objectId });
+}
+
+// Erase asks twice everywhere: the first press (Delete at the crosshair, or ✕
+// in the list) arms it and the list's ✕ turns into "erase?"; a second press
+// within DELETE_ARM_MS erases. A visitor's mis-click removes nothing.
+let armedDelete = null;   // { id, timer }
+function armDelete(id, message) {
+  if (!markers.has(id)) return;
+  if (VISITOR) return say('status.eraseAtDesk');
+  if (armedDelete?.id === id) { clearTimeout(armedDelete.timer); armedDelete = null; return deleteAnnotation(id); }
+  if (armedDelete) clearTimeout(armedDelete.timer);
+  armedDelete = { id, timer: setTimeout(() => { if (armedDelete?.id === id) { armedDelete = null; renderList(); } }, DELETE_ARM_MS) };
+  renderList();
+  setStatus(message);
+}
+async function deleteAnnotation(id) {
+  if (!project || !markers.has(id)) return;
+  if (armedDelete?.id === id) { clearTimeout(armedDelete.timer); armedDelete = null; }
+  try {
+    await annotationsApi.remove(project.id, id);   // server broadcasts annotation:deleted, which removes the marker
+    removeMarker({ id });
+    setStatus('deleted');
+  } catch (e) { setStatus('delete failed: ' + e.message); }
+}
+
+// Hover: the marker under the crosshair (desktop) or either controller ray (XR)
+// Closing thumb and finger moves the hand, and the ray with it: a mark that was aimed at steadily could lose the
+// pinch to its neighbour in the last moment (14 Dec 2026). So each hand's ray has its own short memory: a mark it
+// held for a quarter second keeps that hand's pinch for half a second after the ray slips off it. The memory is
+// used only where a pinch cannot start a recording (hands, with the wrist microphone or the voice as the way to
+// record); with controllers, or with the pinch as the way to record, the pinch acts on what the ray is on now.
+const aimMemory = new Map();                            // controller -> { id, since, was: { id, until } }
+function rememberAim(source, now) {
+  let h = aimMemory.get(source); if (!h) aimMemory.set(source, h = { id: null, since: 0, was: null });
+  const id = aimMarker(source);
+  if (id !== h.id) { if (h.id && now - h.since > 250) h.was = { id: h.id, until: now + 500 }; h.id = id; h.since = now; }
+  return id;
+}
+function pickForPinch(source) {
+  const now = performance.now(), hit = aimMarker(source), h = aimMemory.get(source);
+  if (!handsPresent() || recordMode() === 'pinch' || !h?.was) return hit;
+  if (now < h.was.until && markers.has(h.was.id) && hit !== h.was.id && now - h.since < 250) return h.was.id;   // slipped off a held mark a moment ago, onto nothing or onto a neighbour
+  return hit;
+}
+let hoverId = null;
+function updateHover() {
+  let id = null;
+  if (renderer.xr.isPresenting) { const now = performance.now(); for (const c of xrControllers) { const hit = rememberAim(c, now); if (hit && !id) id = hit; } }
+  else if (captured()) id = aimMarker(camera);
+  if (id === hoverId) return;
+  const prev = markers.get(hoverId);
+  if (prev) { prev.mesh.userData.hover = false; prev.mesh.material.emissiveIntensity = prev.mesh.userData.playing ? 1.0 : 0.35; }
+  hoverId = id;
+  const cur = markers.get(id);
+  if (cur) { cur.mesh.userData.hover = true; if (!cur.mesh.userData.playing) cur.mesh.material.emissiveIntensity = 1.0; }
+  crosshair.classList.toggle('hover', !!id);
+  markRow(id || nearId, !!id);
+  refreshIdleStatus();
+}
+
+// Approach: the nearest visible marker within PLAY_DISTANCE is "near". It is
+// lit and previewed in the status row (author, when, first words) so a visitor
+// can read it before deciding to play. Playing takes a click or trigger; the
+// autoplay toggle restores play-on-approach for guided walks.
+let nearId = null;
+function setNear(id) {
+  if (id === nearId) return;
+  const prev = markers.get(nearId);
+  if (prev) { prev.mesh.userData.near = false; if (!prev.mesh.userData.playing && !prev.mesh.userData.hover && !prev.mesh.userData.bloomUntil) prev.mesh.material.emissiveIntensity = 0.35; }
+  nearId = id;
+  const cur = markers.get(id);
+  if (cur) { cur.mesh.userData.near = true; if (!cur.mesh.userData.playing && !cur.mesh.userData.hover && !cur.mesh.userData.bloomUntil) cur.mesh.material.emissiveIntensity = 0.6; }
+  if (!hoverId) markRow(id, false);
+  refreshIdleStatus();
+}
+
+// What the status row shows when nothing explicit is being said: the hovered
+// clip, else nothing while a clip plays, else the near clip, else blank.
+function refreshIdleStatus() {
+  if (noteRunning() || (starting && recOpts.via !== 'session')) return;
+  const how = !renderer.xr.isPresenting ? 'click' : handsPresent() ? 'pinch' : 'trigger';          // the same line reads on the headset panel
+  const cur = markers.get(hoverId);
+  if (cur) return say(cur.record.id === playingId ? 'status.hoverStop' : 'status.hoverPlay', { desc: describeRecord(cur.record), press: () => T('status.press.' + how) }, { idle: true });
+  if (playingId) return;
+  const n = markers.get(nearId);
+  if (n) return say('status.near', { desc: describeRecord(n.record), act: () => T('status.nearAct.' + how) }, { idle: true });
+  setStatus('', { idle: true });
+}
+
+// The list and the scene point at each other: aiming at or standing near a
+// marker marks its row and brings it into view; a row under the mouse lights
+// its marker; clicking a name turns the desktop camera to the marker.
+let hotId = null;
+function markRow(id, scroll) {
+  const ul = hud.annList;
+  hotId = id || null;
+  for (const li of ul.querySelectorAll('li.hot')) if (li.dataset.id !== id) li.classList.remove('hot');
+  if (!id) return;
+  const li = ul.querySelector(`li[data-id="${id}"]`);
+  if (!li) return;
+  li.classList.add('hot');
+  if (scroll && !ul.matches(':hover')) li.scrollIntoView({ block: 'nearest' });
+}
+
+function focusMarker(id) {
+  const m = markers.get(id);
+  if (!m || renderer.xr.isPresenting) return;
+  const a = new THREE.Vector3(m.record.anchor.x, m.record.anchor.y, m.record.anchor.z);   // where the note was left; in a bunch the mark is drawn a little off it
+  const toCentre = new THREE.Vector3(-a.x, 0, -a.z); if (toCentre.lengthSq() < 1e-4) toCentre.set(0, 0, 1); toCentre.normalize();
+  camera.position.set(a.x + toCentre.x * 1.0, 1.6, a.z + toCentre.z * 1.0);   // within approach distance, so the status previews this clip
+  camera.lookAt(a); camera.updateMatrixWorld(true);
+  bloom(id);
+  markRow(id, true);
+}
+
+// HUD list of annotations in the current project
+function renderList() {
+  const ul = hud.annList;
+  ul.innerHTML = '';
+  // newest first; replies directly under their parent, oldest reply first
+  const all = [...markers.values()].filter((m) => m.mesh.visible).map((m) => m.record);
+  const byParent = new Map();
+  for (const r of all) if (r.parent) byParent.set(r.parent, [...(byParent.get(r.parent) || []), r]);
+  const roots = all.filter((r) => !r.parent || !markers.has(r.parent)).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  const items = [];
+  for (const r of roots) { items.push(r); for (const c of (byParent.get(r.id) || []).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))) items.push(c); }
+  for (const record of items) {
+    const li = document.createElement('li');
+    li.className = (record.id === playingId ? 'playing ' : '') + (VISITOR || record.layer === hud.layer.value ? '' : 'dim ') + (record.id === hotId ? 'hot ' : '') + (record.parent && markers.has(record.parent) ? 'reply' : '');
+    li.dataset.id = record.id;
+    const tr = record.transcription || {};
+    const unclear = tr.unclear || unclearReason(record.transcript);         // stored as unclear, or an older transcript the guard now catches
+    const text = record.transcript && !unclear ? `<div class="text">${esc(record.transcript)}</div>`
+      : tr.status === 'pending' ? `<div class="text pending">${esc(T('list.transcribing'))}</div>`
+      : tr.status === 'failed' ? `<div class="text failed" title="${esc(tr.error || '')}">${esc(T('list.failed'))} <button class="retry">retry</button></div>`
+      : unclear ? `<div class="text pending" title="${esc(tr.raw || record.transcript || '')}">(${esc(T(['repetition', 'silence'].includes(unclear) ? 'list.unclear.' + unclear : 'list.unclear'))})</div>`
+      : tr.status === 'done' ? `<div class="text pending">${esc(T('list.noSpeech'))}</div>` : '';
+    const periodLabel = record.period ? (record.period.label || [record.period.from, record.period.to].filter(Boolean).join('–')) : '';
+    const cloud = cloudBadge(tr, LANG);
+    const badges = (cloud ? `<span class="badge cloud" title="${esc(cloud.title)}">${esc(cloud.text)}</span>` : '') + (record.hands ? `<span class="badge" title="${esc(describeHands(record.hands, LANG))}">✋</span>` : '') + (record.replies ? `<span class="badge" title="${esc(T('list.replies'))}">↩ ${record.replies}</span>` : '') + (periodLabel ? `<span class="period" title="${esc(T('list.period'))}">${esc(periodLabel)}</span>` : '');
+    const prompt = record.prompt ? `<div class="prompt">${esc(T('list.prompt', { prompt: record.prompt }))}</div>` : '';
+    // the project or clip forced one language and the model heard another: say so, offer the other decoder
+    const mismatch = tr.status === 'done' && tr.heard && tr.language && tr.heard !== tr.language;
+    const heard = langName(tr.heard, LANG), set = langName(tr.language, LANG);
+    const note = mismatch ? `<div class="note" title="${esc(T('list.soundsLikeTitle', { lang: set, heard }))}">${esc(T('list.soundsLike', { heard, lang: set }))}${VISITOR ? '' : ` <button class="asHeard">transcribe as ${esc(langName(tr.heard))}</button>`}</div>` : '';
+    const armed = armedDelete?.id === record.id;
+    const when = whenOf(record);
+    const sw = markers.get(record.id)?.mesh.material.color.getStyle() || '#888';
+    const photos = linksOf(record);
+    li.innerHTML = `<button class="play" title="${esc(T('list.play'))}">${record.id === playingId ? '■' : '▶'}</button><span class="sw" style="background:${sw}" title="${esc(when)}"></span><span class="who" title="${esc(T('list.turnTo'))}">${esc(record.author)}</span><span class="meta" title="${esc([when, record.anchor.objectId ? T('list.onObject', { object: record.anchor.objectId }) : ''].filter(Boolean).join(' · '))}">${record.layer !== 'default' ? esc(record.layer) + ' · ' : ''}${record.period ? '' : esc(when) + ' · '}${fmtDur(record.durationMs)}${photos ? ' · ' + photos : ''}</span>${badges}<button class="del${armed ? ' armed' : ''}" title="${armed ? 'click again to erase' : 'erase (asks twice)'}">${armed ? 'erase?' : '✕'}</button>${prompt}${text}${note}`;
+    li.querySelector('.play').addEventListener('click', () => play(record.id));
+    li.querySelector('.who').addEventListener('click', () => focusMarker(record.id));
+    li.querySelector('.del').addEventListener('click', () => armDelete(record.id, 'click ✕ again to erase this clip'));
+    li.querySelector('.retry')?.addEventListener('click', () => annotationsApi.transcribe(project.id, record.id).catch((e) => setStatus('retry failed: ' + e.message)));
+    li.querySelector('.asHeard')?.addEventListener('click', () => annotationsApi.transcribe(project.id, record.id, { language: tr.heard }).then(() => setStatus('transcribing again as ' + langName(tr.heard))).catch((e) => setStatus('retry failed: ' + e.message)));
+    li.addEventListener('mouseenter', () => { const m = markers.get(record.id); if (m) m.mesh.material.emissiveIntensity = 0.9; });
+    li.addEventListener('mouseleave', () => { const m = markers.get(record.id); if (m && !m.mesh.userData.playing) m.mesh.material.emissiveIntensity = 0.35; });
+    ul.appendChild(li);
+  }
+}
+
+// ---- aiming ----------------------------------------------------------------
+// Where does a controller (or the desktop camera) point? Prefer a hit on an
+// asset or the default room; fall back to a point a fixed distance ahead.
+
+const raycaster = new THREE.Raycaster();
+raycaster.params.Points.threshold = 0.03;
+raycaster.far = 30;
+const tmpMat = new THREE.Matrix4();
+const FALLBACK_AHEAD = { controller: 0.08, camera: 0.6 };
+
+function aimRay(source) {
+  tmpMat.identity().extractRotation(source.matrixWorld);
+  raycaster.ray.origin.setFromMatrixPosition(source.matrixWorld);
+  raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tmpMat);
+}
+const PICK_CONE = THREE.MathUtils.degToRad(4), PICK_KEEP = THREE.MathUtils.degToRad(7), PICK_SWITCH = THREE.MathUtils.degToRad(1.5), PICK_FAR = 8;
+const aimKept = new Map();   // per ray source: the mark it last chose
+const _toM = new THREE.Vector3();
+function aimMarker(source) {
+  aimRay(source);
+  const hit = raycaster.intersectObjects(markerGroup.children, false).find((h) => h.object.visible);   // hidden by the time filter: not a target
+  const keep = (id) => { if (id) aimKept.set(source, id); else aimKept.delete(source); return id; };
+  if (hit) return keep(hit.object.userData.id);
+  // No exact hit: a mark is a pea at arm's length and a hand ray jitters more than that. Take the
+  // nearest visible mark within a 4° cone of the ray (an angle, so the tolerance grows with distance).
+  // A mark that is already chosen stays chosen until the ray is well away from it (15 Dec 2026: at 2.5 m a hand's
+  // wobble crossed the edge of the 4° cone, so the label came and went and a pinch often found nothing). It holds
+  // out to PICK_KEEP, and another mark takes over only when it is clearly nearer the ray, by PICK_SWITCH.
+  const kept = aimKept.get(source);
+  let best = null, bestAng = PICK_CONE, keptAng = Infinity, keptMark = null;
+  for (const m of markerGroup.children) {
+    if (!m.visible) continue;
+    _toM.copy(m.position).sub(raycaster.ray.origin);
+    const d = _toM.length(); if (d > PICK_FAR || d < 0.2) continue;
+    const ang = Math.acos(THREE.MathUtils.clamp(_toM.divideScalar(d).dot(raycaster.ray.direction), -1, 1));
+    if (m.userData.id === kept) { keptAng = ang; keptMark = m; }
+    if (ang < bestAng) { bestAng = ang; best = m; }
+  }
+  if (keptMark && keptAng < PICK_KEEP && (!best || best === keptMark || bestAng > keptAng - PICK_SWITCH)) best = keptMark;
+  return keep(best?.userData.id || null);
+}
+function aimPoint(source) {
+  aimRay(source);
+  const targets = [];
+  for (const e of loaded.values()) {
+    if (!e.model || !e.group.visible || e.model.kind === 'splat') continue;
+    if (e.model.kind === 'points' && e.model.count > 3_000_000) continue;   // brute-force raycast on huge clouds stalls the frame
+    targets.push(e.model.object);
+  }
+  if (room.visible) targets.push(room);
+  let hit = targets.length ? raycaster.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper') || null : null;
+  // Gaussian splats: our own cone test against sampled centres; keep whichever hit is nearest
+  for (const e of loaded.values()) {
+    if (!e.model?.hitTest || !e.group.visible) continue;
+    const p = e.model.hitTest(raycaster.ray);
+    if (!p) continue;
+    const d = p.distanceTo(raycaster.ray.origin);
+    if (!hit || d < hit.distance) hit = { point: p, object: e.model.object, distance: d };
+  }
+  if (hit) {
+    // name the thing that was hit: the mesh's own name, unless it is a generic
+    // exporter name (mesh_0, Object_12, node3…), in which case the asset's name
+    let o = hit.object, name = o.name;
+    while (!name && o.parent && o.parent !== scene) { o = o.parent; name = o.name; }
+    if (!name || /^(mesh|object|node|group|geometry|default|scene)[_\-]?\d*$/i.test(name)) {
+      let g = hit.object; while (g && g.parent !== assetsRoot) g = g.parent;
+      if (g?.name) name = g.name.replace(/\.[^.]+$/, '');                 // asset file name without extension
+    }
+    return { point: hit.point.clone(), objectId: name || undefined };
+  }
+  const ahead = source === camera ? FALLBACK_AHEAD.camera : FALLBACK_AHEAD.controller;
+  return { point: raycaster.ray.at(ahead, new THREE.Vector3()), objectId: undefined };
+}
+
+let playStartedAt = 0;
+
+// main.js clears the hovered marker (an updated record) and the drawn period bands (a new interface language)
+// through these, because it cannot assign bindings that playback.js owns.
+function forgetHover() { hoverId = null; }
+function forgetBands() { shownBands = null; }
+
+export {
+  markers, markerGroup, fullDistance, updateFullDistance, addMarker, removeMarker, clearMarkers, updateCount, recolour,
+  applyLayerFilter, inTime, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
+  armDelete, pickForPinch, hoverId, updateHover, forgetHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
+  forgetBands, raycaster, aimRay, aimMarker, aimPoint,
+};
