@@ -384,7 +384,7 @@ function play(id) {
 let armedDelete = null;   // { id, timer }
 function armDelete(id, message) {
   if (!markers.has(id)) return;
-  if (VISITOR) return say('status.eraseAtDesk');
+  if (VISITOR) return say('status.eraseAskHost');
   if (armedDelete?.id === id) { clearTimeout(armedDelete.timer); armedDelete = null; return deleteAnnotation(id); }
   if (armedDelete) clearTimeout(armedDelete.timer);
   armedDelete = { id, timer: setTimeout(() => { if (armedDelete?.id === id) { armedDelete = null; renderList(); } }, DELETE_ARM_MS) };

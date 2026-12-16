@@ -730,7 +730,7 @@ test('in the headset, always recording: a message said with a hold time stays on
   test.setTimeout(90_000);
   const { project } = await alwaysRecording(page, request, 'xr-session-held');
   await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
-  // a message from the desk, held 3 s: the running note's line is rewritten every second meanwhile, and both show.
+  // a reply from the laptop, held 3 s: the running note's line is rewritten every second meanwhile, and both show.
   // Sampled for 2.7 s from when it was first seen, so a slow frame does not count against it.
   const text = 'look at the shelf next';
   expect((await request.post(`${API}/api/projects/${project.id}/control`, { data: { action: 'say', args: { text, holdMs: 3000 } } })).status()).toBe(202);
@@ -817,7 +817,7 @@ test('in the headset: a failure replaces a held "saved" line, and a held line is
   const trigger = (v) => page.evaluate((v) => window.__xr.controllers.right.updateButtonValue('trigger', v), v);
   let fail = false;
   await page.route(/\/api\/projects\/[^/]+\/annotations$/, (route) => (route.request().method() === 'POST' && fail ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"refused by the test"}' }) : route.continue()));
-  // a "saved" line held 8 s (said from the desk, so the save that fails comes well inside its time), then a save fails:
+  // a "saved" line held 8 s (said from the laptop, so the save that fails comes well inside its time), then a save fails:
   // only the failure is on the panel
   await request.post(`${API}/api/projects/${project.id}/control`, { data: { action: 'say', args: { text: 'saved 1.0s on walls', holdMs: 8000 } } });
   await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.held?.text)).toBe('saved 1.0s on walls');

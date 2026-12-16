@@ -70,7 +70,7 @@ export const STRINGS = {
     'status.nearAct.click': 'click it',
     'status.nearAct.pinch': 'point and pinch',
     'status.nearAct.trigger': 'point and pull the trigger',
-    'status.eraseAtDesk': 'recordings are removed at the desk: ask there to have yours removed',
+    'status.eraseAskHost': 'ask your host to have your recording removed',
     'status.chatReceived': 'a reply has arrived',
     'status.listening': 'listening to you…',
     'status.alwaysListening': '● listening',
@@ -119,13 +119,13 @@ export const STRINGS = {
     'hint.hoverVisitor': 'click: play · hold R: reply',
     'hint.idle': 'hold the mouse button: record here · walk up to a marker to see what it says · W A S D: move',
 
-    'chat.laptop': 'desk',
+    'chat.laptop': 'host',
     'chat.you': 'you',
     'chat.notUnderstood': '(could not be transcribed)',
     'chat.listening': 'listening… stop speaking, or pinch here again, to send',
     'chat.sending': 'sending…',
-    'chat.transcribing': 'the desk is transcribing it…',
-    'chat.idle': 'pinch this panel to send a voice message to the desk',
+    'chat.transcribing': 'transcribing…',
+    'chat.idle': 'pinch this panel to send a voice message',
 
     'list.transcribing': 'transcribing…',
     'list.failed': 'transcription failed',
@@ -183,7 +183,7 @@ export const STRINGS = {
     'html.prevTitle': 'previous question',
     'html.nextTitle': 'next question',
     'html.annotations': 'Annotations',
-    'html.visitorHelp': 'Hold the trigger (or the mouse button) and speak; let go to save. Point at a marker and pull the trigger to hear it. Squeeze to hear the question again. Nothing here can be erased by mistake: ask at the desk to have a recording removed.',
+    'html.visitorHelp': 'Hold the trigger (or the mouse button) and speak; let go to save. Point at a marker and pull the trigger to hear it. Squeeze to hear the question again. Nothing here can be erased by mistake: ask your host to have a recording removed.',
   },
 
   tr: {
@@ -235,7 +235,7 @@ export const STRINGS = {
     'status.nearAct.click': 'üzerine tıklayın',
     'status.nearAct.pinch': 'elinizi doğrultup çimdikleyin',
     'status.nearAct.trigger': 'kumandayı doğrultup tetiğe basın',
-    'status.eraseAtDesk': 'kayıtlar danışmada silinir: kaydınızın silinmesi için danışmaya başvurun',
+    'status.eraseAskHost': 'kaydınızın silinmesi için görevliye başvurun',
     'status.chatReceived': 'yanıt geldi',
     'status.listening': 'sizi dinliyorum…',
     'status.alwaysListening': '● dinliyorum',
@@ -284,13 +284,13 @@ export const STRINGS = {
     'hint.hoverVisitor': "tıkla: dinle · R'yi basılı tut: yanıtla",
     'hint.idle': 'fare tuşunu basılı tutun: buraya kayıt bırakın · ne söylendiğini görmek için bir işarete yaklaşın · W A S D: hareket',
 
-    'chat.laptop': 'danışma',
+    'chat.laptop': 'görevli',
     'chat.you': 'siz',
     'chat.notUnderstood': '(yazıya dökülemedi)',
     'chat.listening': 'dinliyorum… göndermek için konuşmayı bırakın ya da burayı yeniden çimdikleyin',
     'chat.sending': 'gönderiliyor…',
-    'chat.transcribing': 'danışma mesajınızı yazıya döküyor…',
-    'chat.idle': 'danışmaya sesli mesaj göndermek için bu paneli çimdikleyin',
+    'chat.transcribing': 'yazıya dökülüyor…',
+    'chat.idle': 'sesli mesaj göndermek için bu paneli çimdikleyin',
 
     'list.transcribing': 'yazıya dökülüyor…',
     'list.failed': 'yazıya dökülemedi',
@@ -348,7 +348,7 @@ export const STRINGS = {
     'html.prevTitle': 'önceki soru',
     'html.nextTitle': 'sonraki soru',
     'html.annotations': 'Kayıtlar',
-    'html.visitorHelp': 'Tetiği (ya da fare tuşunu) basılı tutup konuşun; kaydetmek için bırakın. Bir kaydı dinlemek için kumandayı işaretine doğrultup tetiğe basın. Soruyu yeniden dinlemek için kavrama tuşuna basın. Burada hiçbir şey yanlışlıkla silinemez: bir kaydın silinmesi için danışmaya başvurun.',
+    'html.visitorHelp': 'Tetiği (ya da fare tuşunu) basılı tutup konuşun; kaydetmek için bırakın. Bir kaydı dinlemek için kumandayı işaretine doğrultup tetiğe basın. Soruyu yeniden dinlemek için kavrama tuşuna basın. Burada hiçbir şey yanlışlıkla silinemez: bir kaydın silinmesi için görevliye başvurun.',
   },
 };
 
@@ -408,7 +408,7 @@ export const TR_REVIEWED = {
   'status.nearAct.click': '7a2c41f3',
   'status.nearAct.pinch': '72f35c3b',
   'status.nearAct.trigger': '96328f35',
-  'status.eraseAtDesk': '96f3940b',
+  'status.eraseAskHost': '440b02a2',
   'status.chatReceived': '5b1d6d1d',
   'status.listening': '7aec1b16',
   'status.alwaysListening': '64a21d72',
@@ -455,13 +455,13 @@ export const TR_REVIEWED = {
   'hint.hover': '55c60cc6',
   'hint.hoverVisitor': 'f8c8c415',
   'hint.idle': 'a8339c43',
-  'chat.laptop': '42849dd6',
+  'chat.laptop': 'bf323d9e',
   'chat.you': 'cc300ad1',
   'chat.notUnderstood': 'effdd554',
   'chat.listening': 'b7221af4',
   'chat.sending': '9310c597',
-  'chat.transcribing': '8a2e7bb7',
-  'chat.idle': 'b867e600',
+  'chat.transcribing': 'fa895949',
+  'chat.idle': 'f3331fbd',
   'list.transcribing': 'fa895949',
   'list.failed': 'b23012d3',
   'list.unclear': 'c614d572',
@@ -517,11 +517,11 @@ export const TR_REVIEWED = {
   'html.prevTitle': '27dba7c0',
   'html.nextTitle': '9a949009',
   'html.annotations': '5e8331cc',
-  'html.visitorHelp': '458ce999',
+  'html.visitorHelp': 'a696ce99',
 };
 // Keys in TR_REVIEWED whose current string no person has read yet: a model read them (Claude, asked for by
 // Ainsley Sutherland, 2026-12-14; hint.turn, hint.back, hint.play, hint.sayName and status.alwaysListening on 2026-12-15; status.chatUnread.one and .other later on 2026-12-15). Take a key out of this list when a person who reads Turkish has read it.
-export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.sayName', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening', 'status.chatUnread.one', 'status.chatUnread.other', 'status.chatReceived'];
+export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.sayName', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening', 'status.chatUnread.one', 'status.chatUnread.other', 'status.chatReceived', 'status.eraseAskHost', 'chat.laptop', 'chat.transcribing', 'chat.idle', 'html.visitorHelp'];
 
 
 /** Eight hex digits of FNV-1a over the string's UTF-16 code units: enough to notice an edit, no dependency. */
