@@ -64,7 +64,9 @@ const fwd = (yawDeg) => [-Math.sin(yawDeg * rad), 0, -Math.cos(yawDeg * rad)];
 
 async function call(base, p, body, { raw = false, method } = {}) {
   const init = body === undefined ? { method: method || 'GET' } : body instanceof FormData ? { method: 'POST', body } : { method: method || 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
-  const res = await fetch(base + p, { ...init, signal: AbortSignal.timeout(90_000) });
+  // One retry: after a long synchronous step (making a spoken clip) the kept connection may have been closed by the server.
+  const once = () => fetch(base + p, { ...init, signal: AbortSignal.timeout(90_000) });
+  const res = await once().catch((e) => { if (init.method === 'GET') return once(); throw e; });
   if (!res.ok) throw new Error(`${p}: ${res.status} ${await res.text()}`);
   return raw ? res.text() : res.status === 204 ? null : res.json();
 }

@@ -71,7 +71,7 @@ export const STRINGS = {
     'status.nearAct.pinch': 'point and pinch',
     'status.nearAct.trigger': 'point and pull the trigger',
     'status.eraseAtDesk': 'recordings are removed at the desk: ask there to have yours removed',
-    'status.chatReceived': 'message from the desk',
+    'status.chatReceived': 'a reply has arrived',
     'status.listening': 'listening to you…',
     'status.alwaysListening': '● listening',
     'status.chatUnread.one': '{n} message · aim here and pinch to read',
@@ -236,7 +236,7 @@ export const STRINGS = {
     'status.nearAct.pinch': 'elinizi doğrultup çimdikleyin',
     'status.nearAct.trigger': 'kumandayı doğrultup tetiğe basın',
     'status.eraseAtDesk': 'kayıtlar danışmada silinir: kaydınızın silinmesi için danışmaya başvurun',
-    'status.chatReceived': 'danışmadan mesaj geldi',
+    'status.chatReceived': 'yanıt geldi',
     'status.listening': 'sizi dinliyorum…',
     'status.alwaysListening': '● dinliyorum',
     'status.chatUnread.one': '{n} mesaj · okumak için buraya doğrultup çimdikleyin',
@@ -409,7 +409,7 @@ export const TR_REVIEWED = {
   'status.nearAct.pinch': '72f35c3b',
   'status.nearAct.trigger': '96328f35',
   'status.eraseAtDesk': '96f3940b',
-  'status.chatReceived': '422008ce',
+  'status.chatReceived': '5b1d6d1d',
   'status.listening': '7aec1b16',
   'status.alwaysListening': '64a21d72',
   'status.chatUnread.one': '8f6cefb1',
@@ -521,7 +521,7 @@ export const TR_REVIEWED = {
 };
 // Keys in TR_REVIEWED whose current string no person has read yet: a model read them (Claude, asked for by
 // Ainsley Sutherland, 2026-12-14; hint.turn, hint.back, hint.play, hint.sayName and status.alwaysListening on 2026-12-15; status.chatUnread.one and .other later on 2026-12-15). Take a key out of this list when a person who reads Turkish has read it.
-export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.sayName', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening', 'status.chatUnread.one', 'status.chatUnread.other'];
+export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.sayName', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening', 'status.chatUnread.one', 'status.chatUnread.other', 'status.chatReceived'];
 
 
 /** Eight hex digits of FNV-1a over the string's UTF-16 code units: enough to notice an edit, no dependency. */
