@@ -49,7 +49,9 @@ const launchArgs = (mic) => [
   '--use-fake-device-for-media-stream',
   `--use-file-for-fake-audio-capture=${mic}`,
   '--autoplay-policy=no-user-gesture-required',
-  '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist',
+  // GLOSSY_TEST_GL=metal draws on the graphics chip through ANGLE's Metal backend instead of in software (16 Dec 2026: the
+  // emulated headset driver ran at a thirtieth of the processor use that way); software drawing stays the default here
+  '--use-gl=angle', `--use-angle=${process.env.GLOSSY_TEST_GL === 'metal' ? 'metal' : 'swiftshader'}`, ...(process.env.GLOSSY_TEST_GL === 'metal' ? [] : ['--enable-unsafe-swiftshader']), '--ignore-gpu-blocklist',
 ];
 
 export default defineConfig({
