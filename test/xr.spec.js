@@ -1170,6 +1170,68 @@ test('the headset panel: with no room, the unread-message sign is still drawn, a
   expect(full.target).not.toBeNull();
 });
 
+test('in the headset with hands: a right pinch starts a note and a second one stops it; a pinch on another note moves to it; a note that has ended starts again from the start', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const { project, id: first, events } = await savedNote(page, request, 'xr-pinch-control');
+  // a second note, 2 s of tone, 40 cm to the right of the first
+  const at = await page.evaluate(() => { const [m] = window.__glossy.markers.values(); return m.record.anchor; });
+  const { writeToneWav } = await import('./fixtures/tone.js');
+  const wav = writeToneWav(path.join(os.tmpdir(), 'glossy-control-2s.wav'), 2);
+  const res = await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: {
+    audio: { name: 'clip.wav', mimeType: 'audio/wav', buffer: fs.readFileSync(wav) }, x: String(at.x + 0.4), y: String(at.y), z: String(at.z), author: 'Second', consent: 'true', durationMs: '2000',
+  } });
+  expect(res.ok()).toBe(true);
+  const second = (await res.json()).id;
+  await expect.poll(() => page.evaluate((id) => !!window.__glossy.markers.get(id)?.sound.buffer, second), { timeout: 10_000 }).toBe(true);
+  await place(page, [0.2, 0.3, 1.5]);                             // out of reach of both: no near label
+  // the right hand's ray on one note, from 1 m in front of it
+  const aimOn = (id) => page.evaluate((id) => {
+    const g = window.__glossy, m = g.markers.get(id), V = g.camera.position.constructor, M = g.camera.matrix.constructor, Q = g.camera.quaternion.constructor;
+    const p = m.mesh.getWorldPosition(new V()), from = p.clone().add(new V(0.1, 0.25, 1.0));
+    const q = new Q().setFromRotationMatrix(new M().lookAt(from, p, new V(0, 1, 0)));
+    const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
+  }, id);
+  const onNote = async (id) => { await aimOn(id); await expect.poll(() => pickOf(page, 'right')).toBe(id); await expect.poll(async () => (await drawn(page)).status).toMatch(/— pinch to (play|stop)$/); };
+  // In the page, every 10 ms: the most notes heard at once.
+  await page.evaluate(() => { const g = window.__glossy; window.__mostPlaying = 0; setInterval(() => { const n = [...g.markers.values()].filter((m) => m.sound.isPlaying).length; if (n > window.__mostPlaying) window.__mostPlaying = n; }, 10); });
+
+  // 1. a pinch starts the first note, a second pinch on it stops it
+  await onNote(first);
+  await pinch(page, 'right');
+  await expect.poll(() => playingNow(page), { timeout: 5000 }).toBe(first);
+  await expect.poll(async () => (await drawn(page)).status).toMatch(/^▶ /);
+  await pinch(page, 'right');
+  await expect.poll(() => playingNow(page), { timeout: 5000 }).toBeNull();
+  await expect.poll(async () => (await events()).filter((e) => e.kind === 'play:stop').map((e) => e.data)).toEqual([{ id: first, reason: 'click' }]);
+  await expect.poll(async () => (await drawn(page)).status).toBe(t('status.stopped'));
+  expect(await page.evaluate(() => [...window.__glossy.markers.values()].some((m) => m.sound.isPlaying))).toBe(false);
+
+  // 2. the first note again, then a pinch on the second: the first stops and the second starts
+  await pinch(page, 'right');
+  await expect.poll(() => playingNow(page), { timeout: 5000 }).toBe(first);
+  await onNote(second);
+  await pinch(page, 'right');
+  await expect.poll(() => playingNow(page), { timeout: 5000 }).toBe(second);
+  expect(await page.evaluate((id) => window.__glossy.markers.get(id).sound.isPlaying, first)).toBe(false);
+  await expect.poll(async () => (await events()).filter((e) => e.kind === 'play:stop').map((e) => e.data)).toContainEqual({ id: first, reason: 'other' });
+  await expect.poll(async () => (await drawn(page)).status).toMatch(/^▶ Second/);
+  // 3. the second note plays to its end; a pinch starts it again, and it plays its whole length
+  await expect.poll(() => playingNow(page), { timeout: 10_000 }).toBeNull();
+  expect((await events()).filter((e) => e.kind === 'play:stop').at(-1).data).toEqual({ id: second, reason: 'ended' });
+  await expect.poll(async () => (await drawn(page)).status).toMatch(/— pinch to play$/);
+  await pinch(page, 'right');
+  await expect.poll(() => playingNow(page), { timeout: 5000 }).toBe(second);
+  await expect.poll(() => playingNow(page), { timeout: 10_000 }).toBeNull();
+  // the page log's clock: from the start to the end of the replay is the whole 2 s, so it began at the start
+  const plays = (await events()).filter((e) => e.kind === 'play:start' || e.kind === 'play:stop');
+  const [start, stop] = plays.slice(-2);
+  expect([start.kind, start.data.id, stop.kind, stop.data]).toEqual(['play:start', second, 'play:stop', { id: second, reason: 'ended' }]);
+  expect(stop.t - start.t).toBeGreaterThan(1800);
+  expect(stop.t - start.t).toBeLessThan(3000);
+  expect((await events()).filter((e) => e.kind === 'play:start').map((e) => e.data.id)).toEqual([first, first, second, second]);
+  expect(await page.evaluate(() => window.__mostPlaying)).toBe(1);  // never two at once
+});
+
 test('in the headset: when a note has played to its end, the "playing" line goes and the panel shows what it shows with nothing playing', async ({ page, request }) => {
   test.setTimeout(90_000);
   const { id, events } = await savedNote(page, request, 'xr-play-ends');
