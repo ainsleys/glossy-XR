@@ -7,7 +7,7 @@
 //   node test/embodied/driver.mjs [--port 3400] [--api-port 3310] [--vite-port 5384] [--out test-results/embodied]
 //        [--repo <checkout to serve>] [--gestures <library.json>] [--author <name>] [--steady-hands]
 //        [--hz 90] [--draw-every 9] [--whisper-model ~/.cache/whisper-cpp/ggml-large-v3-turbo-q5_0.bin]
-//        [--room-noise <rms>] [--second-voice <seconds>]
+//        [--room-noise <rms>] [--second-voice <seconds>] [--thumb ours|meta] [--no-self-check] [--min-hz 70]
 //   curl -s localhost:3400/act -d '{"look":{"yaw":30,"pitch":-10}}'
 //   curl -s localhost:3400/act -d '{"hand":{"side":"right","pose":"point","pointAt":[640,420]}}'
 //   curl -s localhost:3400/act -d '{"say":"The lamp on the table is broken."}'
@@ -18,6 +18,20 @@
 //   curl -s localhost:3400/checker/set -d '{"thumbSource":"meta"}'   (a setting on the page, by the id of its control)
 //   curl -s localhost:3400/checker/act -d '{"network":{"dropSessionAudioFor":10}}'   (session-audio posts fail for 10 s; not for the actor)
 //   curl -s -X POST localhost:3400/quit
+//
+// Before it answers, the driver checks itself (16 Dec 2026): with a gesture library it plays one clip of every gesture and
+// reads what the page made of it, under the thumb reading chosen with --thumb. The page's default on a Quest 3, which the
+// emulator reports itself as, is the headset's own labels (meta); the library's intent-named clips (push, push-right) carry
+// no such label, so under that default they can never move anyone. That is why an actor's thumb swipes did nothing on 15
+// and 16 Dec 2026. The driver now sets the reading itself. The default is the headset's labels (meta), as on the wearer's
+// Quest 3S: the label-carrying clips (left-swipe-right, left-swipe-left, left-tap-thumb, right-swipe-left, right-swipe-right)
+// move, back up and turn the wearer, and the clips without a label are reported as carrying nothing for this reading.
+// --thumb ours drives the page's own detector on the tracked joints instead; it reads a push and nothing else from the
+// library's clips, so the wearer can go forward but not turn. The check also measures the frame rate, which that detector
+// depends on. A gesture the page did not register, or a rate under --min-hz, makes the session invalid: the report is
+// printed and the driver stops with exit code 1. --no-self-check skips it. The check's own events and moves are left out
+// of /checker/state, which reports the result as `selfCheck`; the last line of the report is the "Thumb" line for an
+// actor's brief (test/embodied/actor-brief.md, NAMES), naming only the gestures that did something.
 //
 // It listens on 127.0.0.1 only and refuses requests that come from a web page. It reads a trace file named in a
 // /checker/act request and writes frames to --out, so treat it as a development tool for your own machine.
@@ -51,6 +65,9 @@ const ROOM_NOISE = Number(arg('room-noise', 0));   // --room-noise <rms>: steady
 const SECOND_VOICE = Number(arg('second-voice', 0)), OTHER_LEVEL = 0.35, OTHER_VOICE = 'Daniel';
 const DROPOUTS = !process.argv.includes('--steady-hands');   // --steady-hands: the headset never loses a hand (for calibration runs)
 const WHISPER = arg('whisper-model', path.join(os.homedir(), '.cache/whisper-cpp/ggml-large-v3-turbo-q5_0.bin'));
+const THUMB = arg('thumb', 'meta');   // which thumb reading drives travel on the page: its own detector on the tracked joints, or the headset's labels
+if (!['ours', 'meta'].includes(THUMB)) { console.error('--thumb takes ours or meta'); process.exit(1); }
+const SELF_CHECK = !process.argv.includes('--no-self-check'), MIN_HZ = Number(arg('min-hz', 70));
 fs.mkdirSync(OUT, { recursive: true });
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-embodied-'));
 
@@ -386,6 +403,8 @@ async function dropSessionAudio(seconds) {
 
 // ---- commands ------------------------------------------------------------------
 let frameNo = 0, gestureNo = 0;
+// A setting on the page, by the id of its control: {"thumbSource":"meta","locoHand":"left"}. Answers with the values now set.
+const setControls = (set) => page.evaluate((set) => Object.fromEntries(Object.entries(set).map(([id, v]) => { const el = document.getElementById(id); if (!el) return [id, null]; if (el.type === 'checkbox') el.checked = !!v; else el.value = String(v); el.dispatchEvent(new Event('change', { bubbles: true })); return [id, el.type === 'checkbox' ? el.checked : el.value]; })), set);
 const GESTURES = arg('gestures') ? JSON.parse(fs.readFileSync(arg('gestures'), 'utf8')) : {};
 // What was heard since the last reply: the sound the page played, put into words by a speech model, with how loud
 // it was in each ear. Sound that carries no words is reported as sound. Empty when it was silent.
@@ -474,6 +493,7 @@ async function act(cmd, checker = false) {
 // For the checker only: what the page and the server hold. page.rig is [x, z, turn in radians, y]; y is last so that
 // readers of the first three are unchanged.
 let lastCount = null;
+const selfCheck = { ran: false, ok: true, thumb: THUMB, hz: null, gestures: {}, invalid: [], until: 0 };   // `until`: page time; events up to it are the check's own
 async function checkerState() {
   const pageState0 = await page.evaluate(() => { const g = window.__glossy, B = window.__body; return { lastReplay: B.lastReplay, dropped: B.dropped, frames: B.frames, status: g.status, markers: g.markers.size, pending: g.pending, playingId: g.playingId, handsPresent: g.handsPresent, chatListening: g.chat.listening, session: g.session, rig: [g.rig.position.x, g.rig.position.z, g.rig.rotation.y, g.rig.position.y], head: B.head, hands: { left: { at: B.hands.left.at, pose: B.hands.left.pose, pinch: B.hands.left.pinch }, right: { at: B.hands.right.at, pose: B.hands.right.pose, pinch: B.hands.right.pinch } } }; });
   // frames a second since the last call here: the page's detectors depend on the rate, and a busy machine lowers it
@@ -482,13 +502,63 @@ async function checkerState() {
   const get = async (p) => (await fetch(`http://localhost:${API_PORT}/api/projects/${project.id}/${p}`)).json();
   // A server from an older checkout (--repo) has no session-audio endpoint: it answers 404 with a page, not a list.
   const listOrNull = async (p) => { try { const v = await get(p); return Array.isArray(v) ? v : null; } catch { return null; } };
-  const [annotations, events, sessionAudio] = await Promise.all([get('annotations'), get('events'), listOrNull('session-audio')]);
+  const [annotations, allEvents, sessionAudio] = await Promise.all([get('annotations'), get('events'), listOrNull('session-audio')]);
+  const events = allEvents.filter((e) => e.t > selfCheck.until);
   const kinds = {}; for (const e of events) kinds[e.kind] = (kinds[e.kind] || 0) + 1;
   return { page: pageState, annotations: annotations.map((a) => ({ id: a.id, author: a.author, at: a.anchor && [a.anchor.x, a.anchor.y, a.anchor.z], objectId: a.anchor?.objectId, ms: a.durationMs, transcript: a.transcript, source: a.poseSource })), events: kinds,
     recordStarts: events.filter((e) => e.kind === 'record:start').map((e) => ({ t: e.t, source: e.data.source })), micro: events.filter((e) => e.kind === 'input:microgesture').map((e) => ({ t: e.t, hand: e.data.hand, gesture: e.data.gesture })), moves: events.filter((e) => e.kind === 'move').length, dropped: pageState.dropped,
       thumb: events.filter((e) => e.kind === 'input:thumb').map((e) => ({ t: e.t, hand: e.data.hand, intent: e.data.intent, source: e.data.source })), played: events.filter((e) => e.kind === 'play:start').map((e) => e.data), pageErrors,
     sessionAudio: sessionAudio && { parts: sessionAudio.map((p) => ({ part: p.part, pieces: p.pieces, bytes: p.bytes })), lost: events.filter((e) => e.kind === 'session-audio:lost').map((e) => e.data), dropping: Date.now() < network.dropUntil, droppedRequests: network.dropped },
-    secondVoice: SECOND_VOICE > 0 ? { every: SECOND_VOICE, voice: otherVoice.voice || 'default', level: OTHER_LEVEL, spoken: otherVoice.spoken } : null };
+    secondVoice: SECOND_VOICE > 0 ? { every: SECOND_VOICE, voice: otherVoice.voice || 'default', level: OTHER_LEVEL, spoken: otherVoice.spoken } : null,
+    selfCheck: { ran: selfCheck.ran, ok: selfCheck.ok, thumb: selfCheck.thumb, hz: selfCheck.hz, gestures: selfCheck.gestures, invalid: selfCheck.invalid } };
+}
+
+// ---- the self-check: is this emulation to be trusted? ---------------------------
+// Every gesture in the library, one clip each, under the chosen thumb reading. For each: what the clip is known to carry
+// for that reading (its `expect` or `ours` intents, or its `meta` labels), what the page registered, and what it did to
+// the wearer (metres along the gaze, degrees turned). Clips that carry nothing for this reading are reported as such and
+// do not count. Then the rig goes back to where it was, and the check's events are left out of /checker/state.
+const stillRig = async () => { let last = null; for (let i = 0; i < 25; i++) { const rig = await page.evaluate(() => { const r = window.__glossy.rig; return [r.position.x, r.position.z, r.rotation.y]; }); if (last && rig.every((v, k) => Math.abs(v - last[k]) < 0.002)) return rig; last = rig; await page.waitForTimeout(200); } return last; };
+async function runSelfCheck() {
+  const t0 = Date.now(), frames0 = await page.evaluate(() => window.__body.frames);
+  await setControls({ thumbSource: THUMB });
+  const rig0 = await page.evaluate(() => { const r = window.__glossy.rig; return [r.position.x, r.position.y, r.position.z, r.rotation.y]; });
+  for (const [name, clips] of Object.entries(GESTURES)) {
+    const i = THUMB === 'meta' ? clips.findIndex((c) => c.meta?.length) : clips.findIndex((c) => (c.expect || c.ours || []).length);
+    if (i < 0) { selfCheck.gestures[name] = { carries: 'nothing for this reading', clips: clips.length }; continue; }
+    const c = clips[i], expected = THUMB === 'meta' ? c.meta.map((m) => m.gesture) : (c.expect || c.ours);
+    // each gesture starts where the session began, so that one that carries the wearer into furniture does not hide the next
+    await page.evaluate((r) => { const g = window.__glossy; g.rig.position.set(r[0], r[1], r[2]); g.rig.rotation.y = r[3]; }, rig0);
+    const before = await checkerState(), yaw = before.page.head.yaw * Math.PI / 180, fwd = [-Math.sin(yaw), -Math.cos(yaw)];
+    const rigA = await stillRig();
+    await act({ gesture: { name, clip: i }, wait: 600 }, true);
+    const rigB = await stillRig(), after = await checkerState();
+    const seen = THUMB === 'meta' ? after.micro.slice(before.micro.length).filter((m) => m.hand === c.hand).map((m) => m.gesture) : after.thumb.slice(before.thumb.length).filter((x) => x.hand === c.hand).map((x) => x.intent);
+    const along = (rigB[0] - rigA[0]) * fwd[0] + (rigB[1] - rigA[1]) * fwd[1], turned = (rigB[2] - rigA[2]) * 180 / Math.PI;
+    const effect = Math.abs(turned) > 1 ? `turned ${turned.toFixed(0)}°` : Math.abs(along) > 0.02 ? `${along > 0 ? 'forward' : 'back'} ${Math.abs(along).toFixed(2)} m` : 'none';
+    const did = after.moves > before.moves ? `${after.moves - before.moves} move${after.moves - before.moves > 1 ? 's' : ''}` : 'no move';   // what the page commanded, whatever the furniture then allowed
+    const registered = expected.every((g) => seen.includes(g));
+    selfCheck.gestures[name] = { hand: c.hand, clip: i, expected, registered: seen, did, effect, ok: registered };
+    if (!registered) selfCheck.invalid.push(`${name}: the page registered [${seen.join(', ')}] where the clip carries [${expected.join(', ')}]`);
+  }
+  const frames1 = await page.evaluate(() => window.__body.frames);
+  selfCheck.hz = +((frames1 - frames0) / ((Date.now() - t0) / 1000)).toFixed(1);
+  if (selfCheck.hz < MIN_HZ) selfCheck.invalid.push(`${selfCheck.hz} frames a second, under ${MIN_HZ}: the page's thumb detector needs the headset's rate`);
+  // back to where the wearer stood, with nothing left of the check in the state the checker reads
+  await page.evaluate((r) => { const g = window.__glossy; g.rig.position.set(r[0], r[1], r[2]); g.rig.rotation.y = r[3]; }, rig0);
+  await page.evaluate(() => window.__glossy.log.flush?.());
+  selfCheck.until = await page.evaluate(() => Math.round(performance.now()));
+  lastCount = null;
+  selfCheck.ran = true; selfCheck.ok = selfCheck.invalid.length === 0;
+  for (const [name, g] of Object.entries(selfCheck.gestures)) console.log(`  ${g.ok === false ? 'FAIL' : g.ok ? 'ok  ' : '--  '} ${name.padEnd(22)} ${g.carries ? g.carries : `${g.hand} hand: registered ${g.registered.join(',') || 'nothing'}; ${g.did}; ${g.effect}`}`);
+  console.log(`  ${selfCheck.hz} frames a second; thumb reading: ${THUMB}`);
+  const useful = Object.entries(selfCheck.gestures).filter(([, g]) => g.effect && g.effect !== 'none').map(([name, g]) => `${name} (${g.effect.replace(/ [\d.]+ m$/, '').replace(/ -?\d+°$/, (m) => m.includes('-') ? ' right' : ' left')})`);
+  console.log(`  for an actor's brief, NAMES: ${useful.join(', ') || 'none moved the wearer'}`);
+  if (!selfCheck.ok) { console.error(`self-check FAILED, so this emulation is not to be trusted:\n  ${selfCheck.invalid.join('\n  ')}`); await shutdown(); process.exit(1); }
+}
+if (SELF_CHECK) {
+  if (Object.keys(GESTURES).length) { console.log('self-check: every gesture in the library, once'); await runSelfCheck(); }
+  else { await setControls({ thumbSource: THUMB }); selfCheck.ran = true; }
 }
 
 const server = http.createServer(async (req, res) => {
@@ -510,7 +580,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.url === '/checker/set' && req.method === 'POST') {   // a setting on the page, by the id of its control: {"thumbSource":"meta","locoHand":"left"}
       let body = ''; for await (const c of req) body += c;
-      return send(200, await page.evaluate((set) => Object.fromEntries(Object.entries(set).map(([id, v]) => { const el = document.getElementById(id); if (!el) return [id, null]; if (el.type === 'checkbox') el.checked = !!v; else el.value = String(v); el.dispatchEvent(new Event('change', { bubbles: true })); return [id, el.type === 'checkbox' ? el.checked : el.value]; })), JSON.parse(body || '{}')));
+      return send(200, await setControls(JSON.parse(body || '{}')));
     }
     if (req.url === '/checker/act' && req.method === 'POST') {   // the same body, plus the replay of a recorded trace
       let body = ''; for await (const c of req) body += c;
@@ -519,4 +589,4 @@ const server = http.createServer(async (req, res) => {
     send(404, { error: 'unknown' });
   } catch (e) { if (stopping) res.destroy(); else send(500, { error: String(e.message || e) }); }
 });
-server.listen(PORT, '127.0.0.1', () => console.log(`headset driver ready on 127.0.0.1:${PORT}, frames in ${OUT}`));
+server.listen(PORT, '127.0.0.1', () => console.log(`headset driver ready on 127.0.0.1:${PORT}, frames in ${OUT}${selfCheck.ran ? `, self-check ${selfCheck.ok ? 'ok' : 'FAILED'}${selfCheck.hz ? ` at ${selfCheck.hz} frames a second` : ''}, thumb reading: ${THUMB}` : ', no self-check'}`));
