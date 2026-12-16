@@ -27,7 +27,7 @@ Each command is one JSON object sent with `curl -s localhost:PORT/act -d '<json>
 - Head: `{"look":{"yaw":30,"pitch":-10}}` sets where you look, in degrees. Yaw positive is to your left, pitch positive is up. `{"look":{"byYaw":-20}}` turns relative to now. You are standing, so you can turn all the way round.
 - Hands: `{"hand":{"side":"left","at":[-0.2,-0.3,0.35]}}` moves a hand. `at` is in metres relative to your head: to your right, up, and forward. `[0.2,-0.3,0.4]` is a right hand held in front of your chest; your mouth is about `[0,-0.09,0.06]`. Hands rest at about `[±0.2,-0.55,0.25]`. Reach is an arm's length.
   - `"pose":"point"` or `"pose":"default"` sets the hand shape.
-  - `"pointAt":[u,v]` aims that hand's pointing ray at the thing you see at pixel (u,v) of your last frame. Optional `"depth":<metres>` if the thing is not about 2 m away. Your hand wobbles a little, as a real one does.
+  - `"pointAt":[u,v]` aims that hand's pointing ray at the thing you see at pixel (u,v) of your last frame. Leave the distance to the body: it judges how far the thing at that pixel is, as two eyes would. Do not add a `"depth"` field with a guess: a wrong guess points the hand beside the thing while the ray still looks right from your eye (16 Dec 2026, an actor's guesses of 0.8 and 0.9 m for a mark 1.14 m away put the ray 5 degrees off it, and three pinches missed). Your hand wobbles a little, as a real one does.
   - `"pinch":true` closes thumb and index finger; `"pinch":false` opens them. A quick pinch is two commands.
   - `"hand"` may be a list, to move both hands at once.
 - Thumb: `{"gesture":"<name>"}` moves a thumb once, as a recorded person did it. The names you may use: NAMES.
