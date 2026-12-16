@@ -7,7 +7,7 @@
 //   node test/embodied/driver.mjs [--port 3400] [--api-port 3310] [--vite-port 5384] [--out test-results/embodied]
 //        [--repo <checkout to serve>] [--gestures <library.json>] [--author <name>] [--steady-hands]
 //        [--hz 90] [--draw-every 9] [--whisper-model ~/.cache/whisper-cpp/ggml-large-v3-turbo-q5_0.bin]
-//        [--room-noise <rms>] [--second-voice <seconds>] [--thumb ours|meta] [--no-self-check] [--min-hz 70]
+//        [--room-noise <rms>] [--second-voice <seconds>] [--thumb ours|meta] [--no-self-check] [--min-hz 70] [--gl metal|swiftshader]
 //   curl -s localhost:3400/act -d '{"look":{"yaw":30,"pitch":-10}}'
 //   curl -s localhost:3400/act -d '{"hand":{"side":"right","pose":"point","pointAt":[640,420]}}'
 //   curl -s localhost:3400/act -d '{"say":"The lamp on the table is broken."}'
@@ -46,6 +46,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pinchStep, pinchDelay, PINCH_CONTACT_M, PINCH_RELEASE_M, PINCH_DELAY_MS } from './pinch-rule.mjs';
+import { comfort, framesOf } from './comfort-rules.mjs';
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
 const arg = (name, dflt) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : dflt; };
@@ -68,6 +69,13 @@ const WHISPER = arg('whisper-model', path.join(os.homedir(), '.cache/whisper-cpp
 const THUMB = arg('thumb', 'meta');   // which thumb reading drives travel on the page: its own detector on the tracked joints, or the headset's labels
 if (!['ours', 'meta'].includes(THUMB)) { console.error('--thumb takes ours or meta'); process.exit(1); }
 const SELF_CHECK = !process.argv.includes('--no-self-check'), MIN_HZ = Number(arg('min-hz', 70));
+// How Chromium draws: on the graphics chip through ANGLE's Metal backend (the default), or in software (swiftshader, as the
+// Playwright suite does). Measured 16 Dec 2026 on an M5 Max, the same session in the house model: Metal held 90 frames a
+// second at about 30% of one core across all processes; software drawing gave 85 to 89 at about nine cores, and two such
+// jobs at once starved each other on the old laptop. The frames differ by 1 to 6% RMSE (edges and shading), nothing a
+// reading of them notices. --gl swiftshader is for a machine without a graphics chip Chromium can use.
+const GL = arg('gl', 'metal');
+if (!['swiftshader', 'metal'].includes(GL)) { console.error('--gl takes swiftshader or metal'); process.exit(1); }
 fs.mkdirSync(OUT, { recursive: true });
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-embodied-'));
 
@@ -97,7 +105,7 @@ await up(`http://localhost:${API_PORT}/api/health`);
 await up(`http://localhost:${VITE_PORT}/`);
 
 // ---- the page: emulated headset, a body, and a microphone that is silent until the body speaks ----
-browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--use-gl=angle', `--use-angle=${GL}`, ...(GL === 'swiftshader' ? ['--enable-unsafe-swiftshader'] : []), '--ignore-gpu-blocklist'] });
 const page = await browser.newPage({ viewport: { width: W, height: H }, permissions: ['microphone'] });
 const pageErrors = [];
 page.on('pageerror', (e) => pageErrors.push(e.message));
@@ -495,7 +503,7 @@ async function act(cmd, checker = false) {
 let lastCount = null;
 const selfCheck = { ran: false, ok: true, thumb: THUMB, hz: null, gestures: {}, invalid: [], until: 0 };   // `until`: page time; events up to it are the check's own
 async function checkerState() {
-  const pageState0 = await page.evaluate(() => { const g = window.__glossy, B = window.__body; return { lastReplay: B.lastReplay, dropped: B.dropped, frames: B.frames, status: g.status, markers: g.markers.size, pending: g.pending, playingId: g.playingId, handsPresent: g.handsPresent, chatListening: g.chat.listening, session: g.session, rig: [g.rig.position.x, g.rig.position.z, g.rig.rotation.y, g.rig.position.y], head: B.head, hands: { left: { at: B.hands.left.at, pose: B.hands.left.pose, pinch: B.hands.left.pinch }, right: { at: B.hands.right.at, pose: B.hands.right.pose, pinch: B.hands.right.pinch } } }; });
+  const pageState0 = await page.evaluate(() => { const g = window.__glossy, B = window.__body; return { lastReplay: B.lastReplay, dropped: B.dropped, frames: B.frames, status: g.status, logSession: g.log.session, markers: g.markers.size, pending: g.pending, playingId: g.playingId, handsPresent: g.handsPresent, chatListening: g.chat.listening, session: g.session, rig: [g.rig.position.x, g.rig.position.z, g.rig.rotation.y, g.rig.position.y], head: B.head, hands: { left: { at: B.hands.left.at, pose: B.hands.left.pose, pinch: B.hands.left.pinch }, right: { at: B.hands.right.at, pose: B.hands.right.pose, pinch: B.hands.right.pinch } } }; });
   // frames a second since the last call here: the page's detectors depend on the rate, and a busy machine lowers it
   const at = Date.now(), pageState = { ...pageState0, hz: lastCount ? +((pageState0.frames - lastCount.frames) / ((at - lastCount.at) / 1000)).toFixed(1) : null }; lastCount = { frames: pageState0.frames, at };
   await page.evaluate(() => window.__glossy.log.flush?.());
@@ -504,13 +512,19 @@ async function checkerState() {
   const listOrNull = async (p) => { try { const v = await get(p); return Array.isArray(v) ? v : null; } catch { return null; } };
   const [annotations, allEvents, sessionAudio] = await Promise.all([get('annotations'), get('events'), listOrNull('session-audio')]);
   const events = allEvents.filter((e) => e.t > selfCheck.until);
+  // the comfort proxies (comfort-rules.mjs) over the page's own trace of this session, less the self-check's part; null until a trace has been posted
+  const trace = await (async () => { try { const r = await fetch(`http://localhost:${API_PORT}/api/projects/${project.id}/traces/${pageState.logSession}`); return r.ok ? framesOf(await r.text()).filter((f) => f.t > selfCheck.until) : null; } catch { return null; } })();
+  const comfortNow = trace && trace.length > 1 ? comfort(trace) : null;
+  const fps = events.filter((e) => e.kind === 'stats' && e.data?.fps != null).map((e) => e.data.fps);
   const kinds = {}; for (const e of events) kinds[e.kind] = (kinds[e.kind] || 0) + 1;
   return { page: pageState, annotations: annotations.map((a) => ({ id: a.id, author: a.author, at: a.anchor && [a.anchor.x, a.anchor.y, a.anchor.z], objectId: a.anchor?.objectId, ms: a.durationMs, transcript: a.transcript, source: a.poseSource })), events: kinds,
     recordStarts: events.filter((e) => e.kind === 'record:start').map((e) => ({ t: e.t, source: e.data.source })), micro: events.filter((e) => e.kind === 'input:microgesture').map((e) => ({ t: e.t, hand: e.data.hand, gesture: e.data.gesture })), moves: events.filter((e) => e.kind === 'move').length, dropped: pageState.dropped,
       thumb: events.filter((e) => e.kind === 'input:thumb').map((e) => ({ t: e.t, hand: e.data.hand, intent: e.data.intent, source: e.data.source })), played: events.filter((e) => e.kind === 'play:start').map((e) => e.data), pageErrors,
     sessionAudio: sessionAudio && { parts: sessionAudio.map((p) => ({ part: p.part, pieces: p.pieces, bytes: p.bytes })), lost: events.filter((e) => e.kind === 'session-audio:lost').map((e) => e.data), dropping: Date.now() < network.dropUntil, droppedRequests: network.dropped },
     secondVoice: SECOND_VOICE > 0 ? { every: SECOND_VOICE, voice: otherVoice.voice || 'default', level: OTHER_LEVEL, spoken: otherVoice.spoken } : null,
-    selfCheck: { ran: selfCheck.ran, ok: selfCheck.ok, thumb: selfCheck.thumb, hz: selfCheck.hz, gestures: selfCheck.gestures, invalid: selfCheck.invalid } };
+    selfCheck: { ran: selfCheck.ran, ok: selfCheck.ok, thumb: selfCheck.thumb, hz: selfCheck.hz, gestures: selfCheck.gestures, invalid: selfCheck.invalid },
+    // how the view was carried and turned artificially so far, with the page's own frame rate by the second (min and mean): the proxies for comfort
+    comfort: comfortNow && { ...comfortNow, fps: fps.length ? { min: Math.min(...fps), mean: Math.round(fps.reduce((a, b) => a + b, 0) / fps.length), seconds: fps.length } : null } };
 }
 
 // ---- the self-check: is this emulation to be trusted? ---------------------------

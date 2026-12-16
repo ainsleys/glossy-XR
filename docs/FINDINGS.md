@@ -71,3 +71,4 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 These are limits of `test/embodied/driver.mjs`, not faults in the page. They mark what a run in the emulated headset cannot show.
 
 - Its speech comes from a text-to-speech voice, so its timing differs from a person's speech.
+- It cannot feel discomfort or nausea. `test/embodied/comfort-rules.mjs` reads the motions known to bring them on out of the session trace (artificial carriage and its bouts, jolts, smooth rotation, height bumps, carriage sideways to or against the line of sight) with the frame rate, and `/checker/state` reports them as `comfort`. The thresholds are proxies, not measurements on people; a worn session is the check on them.
