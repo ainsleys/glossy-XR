@@ -99,11 +99,15 @@ const xrPanel = (() => {
   // drawn: the rows last drawn, as { kind, l }, so a test reads what is on the panel and not only what was asked for.
   const HELD_ROWS = 2;
   let drawn = [];
-  function draw(question, { held = '', current = '', sign = '' } = {}, hint = '', recording = false, level = 0) {
-    const key = [question, held, current, sign, hint, recording ? 'R' : '', recording ? Math.round(level * 10) : ''].join('\n');
+  // signTarget: where the sign row is drawn, in canvas pixels from the top, while it carries the unread-message sign
+  // (signKeep). Only then is the row a pick target (aimSign in capture.js). signHot draws it brighter.
+  let signTarget = null;
+  function draw(question, { held = '', current = '', sign = '', signKeep = false, signHot = false } = {}, hint = '', recording = false, level = 0) {
+    const key = [question, held, current, sign, signKeep ? 'K' : '', signHot ? 'H' : '', hint, recording ? 'R' : '', recording ? Math.round(level * 10) : ''].join('\n');
     if (key === shown) return;
     shown = key;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    signTarget = null;
     if (!question && !held && !current && !sign && !hint) { drawn = []; mesh.visible = false; tex.needsUpdate = true; return; }
     // The lines stack from the top and the dark background is drawn only behind them, so one line of status covers one
     // line's worth of the view (14 Dec 2026: the panel hid the thing being talked about). Every text wraps, so no line
@@ -115,32 +119,48 @@ const xrPanel = (() => {
       question: lines(question, Q, 3).map((l) => ({ kind: 'question', l, font: Q, color: '#fff', h: 56 })),
       held: lines(held, S, HELD_ROWS).map((l) => ({ kind: 'held', l, font: S, color: '#9f9', h: 50 })),
       current: lines(current, S).map((l) => ({ kind: 'status', l, font: S, color: recording ? '#ff6b6b' : '#9f9', h: 50 })),
-      sign: lines(sign, G, 1).map((l) => ({ kind: 'sign', l, font: G, color: '#8a9bb0', h: 46 })),
+      sign: lines(sign, G, 1).map((l) => ({ kind: 'sign', l, font: G, color: signHot ? '#fff' : signKeep ? '#9fd3ff' : '#8a9bb0', h: 46 })),
       hint: lines(hint, H, 3).map((l) => ({ kind: 'hint', l, font: H, color: '#9ab', h: 38 })),
     };
     const pad = 44 + (recording ? 16 : 0);
     const high = () => Object.values(parts).flat().reduce((n, r) => n + r.h, 0) + (parts.hint.length ? 12 : 0) + pad;
-    for (const k of ['sign', 'hint', 'held', 'question']) while (parts[k].length && high() > canvas.height) parts[k].pop();
+    // The listening sign goes first. The unread-message sign goes last, after the question: it is the only way back to a
+    // reply that has hidden.
+    for (const k of signKeep ? ['hint', 'held', 'question', 'sign'] : ['sign', 'hint', 'held', 'question']) while (parts[k].length && high() > canvas.height) parts[k].pop();
     while (parts.current.length > 1 && high() > canvas.height) parts.current.pop();   // a status line taller than the whole panel: its end goes
     const rows = [...parts.question, ...parts.held, ...parts.current, ...parts.sign];
     const all = parts.hint.length ? [...rows, { gap: 12 }, ...parts.hint] : rows;
-    drawn = all.filter((r) => !r.gap).map(({ kind, l }) => ({ kind, l }));
+    drawn = all.filter((r) => !r.gap).map(({ kind, l }) => (kind === 'sign' && signKeep ? { kind, l, target: true, hot: signHot } : { kind, l }));
     const height = Math.min(canvas.height, all.reduce((n, r) => n + (r.h || r.gap), 0) + pad);
     ctx.fillStyle = recording ? 'rgba(70,0,0,0.7)' : 'rgba(0,0,0,0.62)';
     ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(0, 0, canvas.width, height, 28); else ctx.rect(0, 0, canvas.width, height); ctx.fill();
     let y = 22;
-    for (const r of all) { if (r.gap) { y += r.gap; continue; } y += r.h; ctx.font = r.font; ctx.fillStyle = r.color; ctx.fillText(r.l, 40, y - r.h * 0.22); }
+    for (const r of all) {
+      if (r.gap) { y += r.gap; continue; }
+      if (r.kind === 'sign' && signKeep) {
+        signTarget = { top: y, bottom: y + r.h };
+        if (signHot) { ctx.fillStyle = 'rgba(159,211,255,0.25)'; ctx.fillRect(24, y + 2, canvas.width - 48, r.h - 4); }
+      }
+      y += r.h; ctx.font = r.font; ctx.fillStyle = r.color; ctx.fillText(r.l, 40, y - r.h * 0.22);
+    }
     if (recording) { ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(40, height - 22, W, 6); ctx.fillStyle = '#ff6b6b'; ctx.fillRect(40, height - 22, W * Math.min(1, level), 6); }
     tex.needsUpdate = true; mesh.visible = true;
   }
   // rows: what is drawn, by kind, each kind's rows joined with a space (the text as wrapped back together).
   const byKind = () => Object.fromEntries(['question', 'held', 'status', 'sign', 'hint'].map((k) => [k, drawn.filter((r) => r.kind === k).map((r) => r.l).join(' ')]));
-  return { mesh, draw, get text() { return shown; }, get rows() { return drawn.map((r) => ({ ...r })); }, get drawn() { return byKind(); }, get held() { return panelHeld && { ...panelHeld }; } };
+  return { mesh, draw, height: canvas.height, get signTarget() { return signTarget && { ...signTarget }; }, get text() { return shown; }, get rows() { return drawn.map((r) => ({ ...r })); }, get drawn() { return byKind(); }, get held() { return panelHeld && { ...panelHeld }; } };
 })();
 // The chat panel: a second board in the headset, above the status panel,
 // carrying the conversation with the laptop. A pinch on it starts a
 // spoken message; a pause, or another pinch, sends it. The laptop's lines
 // arrive over the socket (POST /api/projects/:id/chat) and appear here.
+// It hangs at eye level in front of everything, so it is shown only while a message records or is on its way, and for a
+// time after the last message or reply arrived or the wearer opened it (shownAt and showMs, set by showChat). The time is
+// CHAT_SHOW_MS, or CHAT_MS_PER_WORD for each word of the newest line if that is longer. Then the panel hides.
+// unread counts the replies from the laptop since the wearer last opened the panel. While the panel is hidden and unread
+// is above 0, the status panel shows a sign in its sign row. Aiming the right ray at that row and pinching opens the
+// panel again (aimSign and openChat in capture.js).
+const CHAT_SHOW_MS = 8000, CHAT_MS_PER_WORD = 350;
 const chatPanel = (() => {
   const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 716;
   const ctx = canvas.getContext('2d');
@@ -188,7 +208,7 @@ const chatPanel = (() => {
     ctx.fillText(line, 24, canvas.height - 40);
     tex.needsUpdate = true;
   }
-  return { mesh, messages, draw, get hot() { return hot; }, set hot(v) { hot = v; } };
+  return { mesh, messages, draw, shownAt: 0, showMs: CHAT_SHOW_MS, unread: 0, signHot: false, get hot() { return hot; }, set hot(v) { hot = v; } };
 })();
 
 const SAY_NAME_MS = 30_000;
@@ -198,8 +218,10 @@ const learned = { note: false, travel: false, turn: false, back: false, play: fa
 function forgetLearned() { for (const k of Object.keys(learned)) learned[k] = false; }
 function updateXrPanel() {
   if (!renderer.xr.isPresenting) { if (xrPanel.mesh.visible) xrPanel.draw(''); chatPanel.mesh.visible = false; return; }
-  chatPanel.mesh.visible = chatPanel.messages.length > 0 || !!messaging || chatPanel.hot;
-  if (chatPanel.mesh.visible) chatPanel.draw(messaging ? 'listening' : chatPanel.messages.some((m) => m.role === 'visitor' && m.status === 'pending' && m.mine) ? 'transcribing' : 'idle', chatPanel.hot);
+  const sending = chatPanel.messages.some((m) => m.role === 'visitor' && m.status === 'pending' && m.mine);
+  chatPanel.mesh.visible = !!messaging || sending || (chatPanel.messages.length > 0 && performance.now() - chatPanel.shownAt < chatPanel.showMs);
+  if (!chatPanel.mesh.visible) chatPanel.hot = false;
+  if (chatPanel.mesh.visible) chatPanel.draw(messaging ? 'listening' : sending ? 'transcribing' : 'idle', chatPanel.hot);
   const qs = questions(), q = currentQuestion();
   const question = q ? `${qIndex + 1}/${qs.length} · ${q.text}` : qs.length && qIndex >= qs.length ? T('hint.allAnswered') : '';
   const hands = handsPresent();
@@ -234,7 +256,10 @@ function updateXrPanel() {
   if (micState !== 'ready' && !noteRunning()) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
   else if (!hud.consent.checked && !noteRunning()) hint = T('hint.consentNeeded');   // an open microphone, but the box was unticked when the label changed
   const current = hud.status.textContent, held = panelHeld && performance.now() < panelHeld.until && panelHeld.text !== current ? panelHeld.text : '';
-  xrPanel.draw(question, { held, current, sign: listeningSign() ? T('status.alwaysListening') : '' }, hint, hud.rec.classList.contains('on'), level);
+  // The sign row: the unread-message sign while it shows, else the listening sign.
+  const unread = !chatPanel.mesh.visible && chatPanel.unread > 0 ? T(plural('status.chatUnread', chatPanel.unread), { n: chatPanel.unread }) : '';
+  const listen = listeningSign() ? T('status.alwaysListening') : '';
+  xrPanel.draw(question, { held, current, sign: unread || listen, signKeep: !!unread, signHot: !!unread && chatPanel.signHot }, hint, hud.rec.classList.contains('on'), level);
 }
 
 // The sign that the always-on recording is listening: shown while it may record and nobody is speaking, on its own row
@@ -272,5 +297,5 @@ function forgetHint() { shownHint = null; }
 export {
   LANG_OVERRIDE, LANG, T, applyHtmlStrings, setLANG, forgetHint,
   statusLine, fill, setStatus, say, esc, fmtDur, whenOf, linksOf, describeRecord,
-  xrPanel, chatPanel, learned, forgetLearned, forgetHeld, updateXrPanel, renderHint,
+  xrPanel, chatPanel, CHAT_SHOW_MS, CHAT_MS_PER_WORD, learned, forgetLearned, forgetHeld, updateXrPanel, renderHint,
 };

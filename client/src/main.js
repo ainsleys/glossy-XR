@@ -43,7 +43,7 @@ import {
   micState, readyMic, reopenMic, level, levelNode, measureLevel, updateLevel, recorder,
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
   beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
-  messaging, onChat, beginMessage, endMessage, toggleMessage, updateMessage, aimChat,
+  messaging, onChat, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
   wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
 } from './capture.js';
 import { LAYERS, MARKER_RADIUS, PLAY_DISTANCE, DEFAULT_TRANSFORM } from './config.js';
@@ -51,7 +51,7 @@ import {
   markers, markerGroup, fullDistance, updateFullDistance, addMarker, removeMarker, clearMarkers, updateCount, recolour,
   applyLayerFilter, inTime, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
   armDelete, pickForPinch, hoverId, updateHover, forgetHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
-  forgetBands, raycaster, aimRay, aimMarker, aimPoint,
+  forgetBands, raycaster, aimRay, aimMarker, aimPoint, playsNotes, inView,
 } from './playback.js';
 
 // BVH-accelerated raycasts for every mesh: anchoring, hover, and collision
@@ -418,7 +418,7 @@ async function openProject(id) {
   hud.visitorLink.href = `?project=${id}&mode=visitor${langQ}`;
   hud.reviewLink.href = `/review.html?project=${id}`;
   log.setProject(id); log('project:open', { id, name: project.name, assets: (project.assets || []).length });
-  chatPanel.messages.length = 0; chatApi.list(id).then((rows) => { for (const m of rows.slice(-20)) onChat(m); }).catch(() => {});
+  chatPanel.messages.length = 0; chatApi.list(id).then((rows) => { for (const m of rows.slice(-20)) onChat(m, { history: true }); }).catch(() => {});
   selectedId = null;
   clearMarkers();
   net.join(id);
@@ -584,10 +584,16 @@ for (let i = 0; i < 2; i++) {
     new THREE.LineBasicMaterial({ color: 0x88ccff, transparent: true, opacity: 0.5 }),
   ));
   ctrl.addEventListener('selectstart', () => {
-    if (aimChat(ctrl)) return toggleMessage();              // a pinch on the chat panel talks to the laptop
-    if (xrHands.left === ctrl || ctrl.userData.handedness === 'left') return toggleMessage();   // hands: the left pinch talks, anywhere; the right pinch selects or records (the wearer, 21 Oct: aiming at the box was hard)
-    const hit = pickForPinch(ctrl);
-    if (hit) { play(hit); if (playingId === hit) learned.play = true; } else if (!handsPresent() || recordMode() === 'pinch') beginRecording(ctrl);   // with hands, the pinch records only when that is the chosen way
+    if (!playsNotes(ctrl)) return toggleMessage();           // hands: the left pinch talks, anywhere; the right pinch selects or records (the wearer, 21 Oct: aiming at the box was hard)
+    const onPanel = aimChat(ctrl);
+    if (messaging && onPanel) return toggleMessage();       // a pinch on the panel while a message records sends it
+    if (aimSign(ctrl)) return openChat();                   // the unread-message sign on the status panel opens the chat panel, and does nothing else
+    // A note under the ray comes before the chat panel, which hangs in front of everything. Over the panel only a note
+    // the ray is on now counts (aimMarker), not one it held a moment ago (pickForPinch's memory).
+    const hit = onPanel ? aimMarker(ctrl) : pickForPinch(ctrl);
+    if (hit) { play(hit); if (playingId === hit) learned.play = true; return; }
+    if (onPanel) return toggleMessage();                    // a pinch on the chat panel talks to the laptop
+    if (!handsPresent() || recordMode() === 'pinch') beginRecording(ctrl);   // with hands, the pinch records only when that is the chosen way
   });
   ctrl.addEventListener('connected', (e) => { ctrl.userData.handedness = e.data?.handedness; });
   ctrl.addEventListener('selectend', () => releaseRecording(ctrl));
@@ -766,7 +772,7 @@ if (import.meta.env.DEV) window.__glossy = {
   visibleIds: () => [...markers.values()].filter((m) => m.mesh.visible).map((m) => m.record.id),
   fullIds: () => [...markers.values()].filter((m) => m.mesh.visible && m.mesh.userData.full !== false).map((m) => m.record.id),
   nearestId: () => { camera.getWorldPosition(tmpV); let best = null, bd = Infinity; for (const m of markers.values()) { if (!m.mesh.visible) continue; const d = m.mesh.position.distanceTo(tmpV); if (d < bd) { bd = d; best = m.record.id; } } return best; },
-  get pending() { return pendingMarkers.size; },
+  get pending() { return pendingMarkers.size; }, get frames() { return frames; }, aimSign, openChat,
   get interview() { return { on: hud.interview.checked, index: qIndex, question: currentQuestion()?.text || null, total: questions().length }; },
   autoFit, frameAll, applyTransform, aimPoint, aimMarker, floorBelow, spawnInside, focusMarker, play, endRecording,
   ghost, viewpoint: { get visible() { return viewpoint.visible; }, get headShown() { return viewpoint.headShown; }, get position() { return viewpoint.position; }, get forward() { return viewpoint.forward; } }, xrHands, get handsPresent() { return handsPresent(); }, log, microgesture: (hand, gesture) => queuedMicro.push([hand, gesture]),
@@ -789,8 +795,10 @@ if (import.meta.env.DEV) window.__glossy = {
 
 const clock = new THREE.Clock();
 const near = new THREE.Vector3();
+let frames = 0;                      // frames run, for tests that must see the loop run before checking that something did not happen
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
+  frames++;
 
   updateDesktopMove(dt);
 
@@ -802,13 +810,14 @@ renderer.setAnimationLoop(() => {
   renderHint();
 
   // approach: the nearest visible marker within PLAY_DISTANCE is previewed; it
-  // plays only with autoplay on (once per approach, active layer only)
+  // plays only with autoplay on (once per approach, active layer only). Only a marker in front of the head is previewed
+  // (inView); autoplay still plays one on approach from any side.
   camera.getWorldPosition(near);
   let bestId = null, bestD = PLAY_DISTANCE;
   for (const { mesh, sound, record } of markers.values()) {
     if (!mesh.visible) continue;
     const d = mesh.position.distanceTo(near);
-    if (d < bestD) { bestD = d; bestId = record.id; }
+    if (d < bestD && inView(mesh.position, near, record.id === nearId)) { bestD = d; bestId = record.id; }
     if (hud.autoplay.checked && record.layer === hud.layer.value && sound.buffer) {
       if (d < PLAY_DISTANCE && !sound.isPlaying && !mesh.userData.played) { mesh.userData.played = true; play(record.id); }
       if (d > PLAY_DISTANCE * 1.5) mesh.userData.played = false;
@@ -818,7 +827,10 @@ renderer.setAnimationLoop(() => {
   voiceStart(performance.now());
   sessionCapture(performance.now());
   updateMessage(performance.now());
-  if (renderer.xr.isPresenting) { let h = false; for (const c of xrControllers) if (aimChat(c)) { h = true; break; } chatPanel.hot = h; }
+  if (renderer.xr.isPresenting) {
+    let h = false; for (const c of xrControllers) if (aimChat(c)) { h = true; break; } chatPanel.hot = h;
+    chatPanel.signHot = xrControllers.some((c) => playsNotes(c) && aimSign(c));   // the sign is drawn brighter on the next frame
+  }
   if (ghost.visible) ghost.update(performance.now() - playStartedAt);
   if (viewpoint.visible) viewpoint.update(performance.now() - playStartedAt, near);   // `near` is the listener's head, filled above
 

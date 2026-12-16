@@ -11,7 +11,7 @@ import * as THREE from 'three';
 import { HandTrace } from './hands.js';
 import { VoiceRecorder, SessionAudio } from './recorder.js';
 import { annotations as annotationsApi, chat as chatApi } from './api.js';
-import { T, say, setStatus, fmtDur, statusLine, chatPanel, learned } from './panel.js';
+import { T, say, setStatus, fmtDur, statusLine, chatPanel, xrPanel, CHAT_SHOW_MS, CHAT_MS_PER_WORD, learned } from './panel.js';
 import { _from, _probe } from './travel.js';
 import { MARKER_RADIUS, QUIET_PEAK, SILENT_PEAK } from './config.js';
 import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus, headAim, nearObjects } from './playback.js';
@@ -329,12 +329,25 @@ async function endRecording(reason = 'release') {
 // chat panel. While one records, clips stand down (no voice start, no pinch).
 let messaging = null, msgQuiet = 0;
 const MSG_STOP_MS = 1500, MSG_MIN_MS = 700;
-function onChat(m) {
+// Show the chat panel from now, for CHAT_SHOW_MS or CHAT_MS_PER_WORD for each word of the newest line, whichever is longer.
+function showChat() {
+  const newest = chatPanel.messages[chatPanel.messages.length - 1];
+  const words = String(newest?.text || '').split(/\s+/).filter(Boolean).length;
+  chatPanel.shownAt = performance.now(); chatPanel.showMs = Math.max(CHAT_SHOW_MS, CHAT_MS_PER_WORD * words);
+}
+// The wearer opens the panel again, from the sign on the status panel: the replies count as read.
+function openChat() { showChat(); chatPanel.unread = 0; log('chat:open'); }
+function onChat(m, { history = false } = {}) {
   if (m.session && m.session !== log.session) return;          // for another page
   const i = chatPanel.messages.findIndex((x) => x.id === m.id);
   if (i >= 0) chatPanel.messages[i] = { ...chatPanel.messages[i], ...m }; else chatPanel.messages.push(m);
   if (chatPanel.messages.length > 40) chatPanel.messages.splice(0, chatPanel.messages.length - 40);
-  if (m.role === 'operator') { log('chat:received', { id: m.id }); say('status.chatReceived', {}, { hold: 2500 }); }
+  if (history) return;
+  if (m.role === 'operator' && i < 0) chatPanel.unread++;
+  // A new message or reply, or a change to one, shows the panel again. Not while a note plays: the panel would cover
+  // the view, so only the sign on the status panel shows, and the status line keeps the note.
+  if (!playingId) showChat();
+  if (m.role === 'operator') { log('chat:received', { id: m.id }); if (!playingId) say('status.chatReceived', {}, { hold: 2500 }); }
 }
 async function beginMessage() {
   // The always-on recording gives the microphone up for a message. A note that is running is ended and saved first;
@@ -346,6 +359,7 @@ async function beginMessage() {
   } finally { sess.hold = false; }
   if (messaging || recorder.isRecording || starting) return;
   messaging = { startedAt: performance.now() }; msgQuiet = 0;
+  chatPanel.unread = 0;                                         // the panel shows while the message records: what was there is seen
   try { await recorder.start(); } catch (e) { messaging = null; say('status.micBlockedShort', { error: e.message }, { hold: 3000 }); return; }
   if (!messaging) { recorder.stop(); return; }                 // ended before the mic was ready
   messaging.startedAt = performance.now();
@@ -356,16 +370,18 @@ async function beginMessage() {
 async function endMessage() {
   if (!messaging) return;
   const started = messaging.startedAt; messaging = null;
+  showChat();                                                   // the panel stays up while the message is stopped and sent
   const clip = await recorder.stop();
   if (!clip) { say('status.nothingHeard', {}, { hold: 2000 }); return; }
   const local = { id: 'local-' + Date.now(), role: 'visitor', text: '', status: 'pending', mine: true };
-  chatPanel.messages.push(local);
+  chatPanel.messages.push(local); showChat();
   say('status.sent', {}, { hold: 1500 });
   try {
     const row = await chatApi.sendAudio(project.id, clip.blob, { session: log.session });
     Object.assign(local, row, { mine: true });
     log('chat:sent', { id: row.id, ms: clip.durationMs });
   } catch (e) { local.status = 'failed'; say('status.messageFailed', { error: e.message }, { hold: 3000 }); }
+  showChat();                                                   // sent or failed: readable from here
 }
 const toggleMessage = () => (messaging ? endMessage() : beginMessage());
 function updateMessage(now) {
@@ -378,6 +394,17 @@ function aimChat(source) {
   if (!chatPanel.mesh.visible) return false;
   aimRay(source);
   return raycaster.intersectObject(chatPanel.mesh, false).length > 0;
+}
+// Whether the ray is on the unread-message sign of the status panel. The panel hangs from the head; the ray is tested
+// against its plane, and the hit's height on the canvas against the sign row (xrPanel.signTarget, set while it is drawn).
+function aimSign(source) {
+  const row = xrPanel.signTarget;
+  if (!row || !xrPanel.mesh.visible) return false;
+  aimRay(source);
+  const hit = raycaster.intersectObject(xrPanel.mesh, false)[0];
+  if (!hit?.uv) return false;
+  const y = (1 - hit.uv.y) * xrPanel.height;
+  return y >= row.top && y <= row.bottom;
 }
 
 // The wrist microphone (the wearer, 21 Oct: chosen over arm-then-talk and touch-the-thing). A small
@@ -645,6 +672,6 @@ export {
   micState, readyMic, reopenMic, level, levelNode, measureLevel, updateLevel, recorder, attachLevel,
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
   beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
-  messaging, onChat, beginMessage, endMessage, toggleMessage, updateMessage, aimChat,
+  messaging, onChat, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
   wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
 };

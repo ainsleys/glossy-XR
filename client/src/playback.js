@@ -12,9 +12,9 @@ import { plural } from '../../shared/strings.js';
 import { GENERIC_NAME } from '../../shared/name-words.js';   // exporters' names such as mesh_0 and Object_12, which say nothing about the thing
 import { describeHands } from './hands.js';
 import { annotations as annotationsApi } from './api.js';
-import { MARKER_RADIUS, PLAY_DISTANCE, BLOOM_MS, DELETE_ARM_MS, MAX_FULL, OLD_AFTER_DAYS } from './config.js';
-import { LANG, T, say, setStatus, esc, fmtDur, whenOf, linksOf, describeRecord } from './panel.js';
-import { recOpts, starting, noteRunning, endRecording, setReleaseAt } from './capture.js';
+import { MARKER_RADIUS, PLAY_DISTANCE, NEAR_VIEW_DEG, NEAR_KEEP_DEG, BLOOM_MS, DELETE_ARM_MS, MAX_FULL, OLD_AFTER_DAYS } from './config.js';
+import { LANG, T, say, setStatus, statusLine, esc, fmtDur, whenOf, linksOf, describeRecord } from './panel.js';
+import { recOpts, starting, noteRunning, endRecording, setReleaseAt, messaging } from './capture.js';
 import {
   scene, camera, renderer, listener, hud, log, VISITOR, project, loaded, room, assetsRoot, xrControllers, crosshair,
   captured, handsPresent, recordMode, ghost, viewpoint,
@@ -242,7 +242,7 @@ function layoutBunches(now) {
   const dt = bunchClock ? Math.min(0.1, (now - bunchClock) / 1000) : 0; bunchClock = now;
   const ease = 1 - Math.exp(-dt * BUNCH_EASE);
   _bx.set(1, 0, 0).applyQuaternion(tmpQ); _by.set(0, 1, 0).applyQuaternion(tmpQ);
-  const sources = renderer.xr.isPresenting ? xrControllers : captured() ? [camera] : [];
+  const sources = renderer.xr.isPresenting ? xrControllers.filter(playsNotes) : captured() ? [camera] : [];   // only the ray that plays opens a bunch
   for (const b of bunches.values()) {
     const n = b.ids.length, d = Math.max(0.2, b.centre.distanceTo(tmpV));
     const r = THREE.MathUtils.clamp(0.012 * d, 0.02, 0.15), spread = 2 * Math.sin(Math.PI / n);
@@ -339,6 +339,7 @@ function leadIn(buffer) {
   leadIns.set(buffer, lead); return lead;
 }
 let playingId = null;
+const PLAYING_KEYS = new Set(['status.playing', 'status.playingOn', 'status.hoverStop']);   // status lines about the note that is playing
 function stopAll(reason = 'other') {
   ghost.hide(); viewpoint.hide();
   if (playingId) log('play:stop', { id: playingId, reason });
@@ -354,11 +355,12 @@ function play(id) {
   const m = markers.get(id);
   if (!m) return;
   if (!m.sound.buffer) return say('status.audioLoading', {}, { hold: 1000 });
+  if (messaging) return;                                     // a message to the laptop is recording: a note would play into it. It is sent first.
   if (recOpts.via === 'session' && noteRunning()) { setReleaseAt(performance.now()); endRecording('playback'); }   // the always-on note ends here, so the played clip is not recorded into it
   if (listener.context.state === 'suspended') listener.context.resume();
   if (playingId === id) { stopAll('click'); say('status.stopped'); return; }   // click the playing marker again to stop
   stopAll('other');
-  m.sound.onEnded = () => { m.sound.isPlaying = false; ghost.hide(); viewpoint.hide(); if (playingId === id) { log('play:stop', { id, reason: 'ended' }); playingId = null; m.mesh.userData.playing = false; m.mesh.material.emissiveIntensity = 0.35; renderList(); } };
+  m.sound.onEnded = () => { m.sound.isPlaying = false; ghost.hide(); viewpoint.hide(); if (playingId === id) { log('play:stop', { id, reason: 'ended' }); playingId = null; m.mesh.userData.playing = false; m.mesh.material.emissiveIntensity = 0.35; renderList(); if (PLAYING_KEYS.has(statusLine?.key)) refreshIdleStatus(); } };   // the "playing" line goes with the sound; any other line stays
   // A clip can open with seconds of nothing (the microphone came up before the words did), and a listener takes
   // that for a clip that does not play. Start a little before the first sound.
   const lead = leadIn(m.sound.buffer);
@@ -382,7 +384,7 @@ function play(id) {
 let armedDelete = null;   // { id, timer }
 function armDelete(id, message) {
   if (!markers.has(id)) return;
-  if (VISITOR) return say('status.eraseAtDesk');
+  if (VISITOR) return say('status.eraseAskHost');
   if (armedDelete?.id === id) { clearTimeout(armedDelete.timer); armedDelete = null; return deleteAnnotation(id); }
   if (armedDelete) clearTimeout(armedDelete.timer);
   armedDelete = { id, timer: setTimeout(() => { if (armedDelete?.id === id) { armedDelete = null; renderList(); } }, DELETE_ARM_MS) };
@@ -399,7 +401,10 @@ async function deleteAnnotation(id) {
   } catch (e) { setStatus('delete failed: ' + e.message); }
 }
 
-// Hover: the marker under the crosshair (desktop) or either controller ray (XR)
+// Hover: the marker under the crosshair (desktop) or under the ray of the hand or controller that plays (XR).
+// A left select starts a message (main.js), with hands and with controllers alike, so the left ray gives no play
+// label and opens no bunch (layoutBunches). Its aim memory is still kept up to date.
+const playsNotes = (source) => source.userData.handedness !== 'left';
 // Closing thumb and finger moves the hand, and the ray with it: a mark that was aimed at steadily could lose the
 // pinch to its neighbour in the last moment (14 Dec 2026). So each hand's ray has its own short memory: a mark it
 // held for a quarter second keeps that hand's pinch for half a second after the ray slips off it. The memory is
@@ -421,7 +426,7 @@ function pickForPinch(source) {
 let hoverId = null;
 function updateHover() {
   let id = null;
-  if (renderer.xr.isPresenting) { const now = performance.now(); for (const c of xrControllers) { const hit = rememberAim(c, now); if (hit && !id) id = hit; } }
+  if (renderer.xr.isPresenting) { const now = performance.now(); for (const c of xrControllers) { const hit = rememberAim(c, now); if (hit && !id && playsNotes(c)) id = hit; } }
   else if (captured()) id = aimMarker(camera);
   if (id === hoverId) return;
   const prev = markers.get(hoverId);
@@ -439,6 +444,19 @@ function updateHover() {
 // can read it before deciding to play. Playing takes a click or trigger; the
 // autoplay toggle restores play-on-approach for guided walks.
 let nearId = null;
+// In the headset, whether a point is within NEAR_VIEW_DEG of the head's forward direction, seen from `head`. A note
+// behind the wearer is not "near": its label would ask for a pinch at something the wearer cannot see. The note that is
+// near already (`kept`) stays near out to NEAR_KEEP_DEG, so the label does not come and go at the edge. On the flat page
+// every direction counts, as before: there the near label only previews the note.
+const NEAR_VIEW_COS = Math.cos(THREE.MathUtils.degToRad(NEAR_VIEW_DEG)), NEAR_KEEP_COS = Math.cos(THREE.MathUtils.degToRad(NEAR_KEEP_DEG));
+const _look = new THREE.Vector3(), _toNote = new THREE.Vector3();
+function inView(point, head, kept = false) {
+  if (!renderer.xr.isPresenting) return true;
+  camera.getWorldDirection(_look);
+  _toNote.copy(point).sub(head);
+  const d = _toNote.length();
+  return d < 1e-6 || _toNote.dot(_look) / d >= (kept ? NEAR_KEEP_COS : NEAR_VIEW_COS);
+}
 function setNear(id) {
   if (id === nearId) return;
   const prev = markers.get(nearId);
@@ -842,5 +860,5 @@ export {
   markers, markerGroup, fullDistance, updateFullDistance, addMarker, removeMarker, clearMarkers, updateCount, recolour,
   applyLayerFilter, inTime, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
   armDelete, pickForPinch, hoverId, updateHover, forgetHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
-  forgetBands, raycaster, aimRay, aimMarker, aimPoint, headAim, nearObjects,
+  forgetBands, raycaster, aimRay, aimMarker, aimPoint, headAim, nearObjects, playsNotes, inView,
 };

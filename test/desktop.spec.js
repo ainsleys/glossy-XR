@@ -438,7 +438,7 @@ test('visitor mode hides the operator controls, asks the script without a toggle
   await aimAtMarker(page, a.id);
   await page.keyboard.press('Delete');
   await page.keyboard.press('Delete');
-  await expect.poll(() => status(page)).toMatch(/desk/);
+  await expect.poll(() => status(page)).toMatch(/host/);
   await page.waitForTimeout(300);
   expect(await markerCount(page)).toBe(1);
   expect(await listAnnotations(request, project.id)).toHaveLength(1);

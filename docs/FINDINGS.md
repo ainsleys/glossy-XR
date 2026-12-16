@@ -42,10 +42,10 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 
 | Finding | How it was seen | Severity |
 |---|---|---|
-| A pinch at close range moves the ray off the note. | Emulated headset run | Medium |
-| A note played from across the room is very quiet. | Emulated headset run | Medium |
-| The left hand's ray can take the hover label away from the right hand's ray. | Emulated headset run | Low |
-| A note's text card may block the ray to the note's mark. | Not yet reproduced | Low |
+| Closing the hand for a pinch turns the ray, so a pinch can miss the note it was aimed at. Whether it misses depends on how far the hand turns while it closes. This happens at every distance, not only at close range. | Emulated headset run | Medium |
+| A note played from across the room is very quiet. A note at 3.5 m plays at about 13% of its level at 0.6 m. | Emulated headset run | Medium |
+| There is no way to go to the next note on one object. Each note in a bunch must be aimed at in turn. | Emulated headset run | Medium |
+| Nothing shows how much of a playing note is left. | Emulated headset run | Low |
 
 ## How a note is shown
 
@@ -62,6 +62,7 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 | Finding | How it was seen | Severity |
 |---|---|---|
 | A hint disappears for good after it is used once. | Not recorded | Low |
+| With controllers, the sign for an unread message says to pinch. The right trigger is what opens the chat panel there. | Code review | Low |
 | The back hint on a headset that uses the page's own thumb reading, and the colour of a held line while a note records, have no test. | Not yet tested | Low |
 | Two tests failed once under machine load and passed in every later run: the pose-sample count in the trigger test, and the stop distance in the thumb test. | Test runs | Low |
 
