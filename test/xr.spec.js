@@ -1196,8 +1196,8 @@ test('in the headset with hands: a pinch takes the note the ray held when the ra
   expect(r.pick).toBe(id);                                         // and the pinch still takes it
 });
 
-// Moving from one note to its neighbour on purpose: the pinch is the neighbour's once the ray has settled on it (just over
-// 100 ms here, against a 100 ms window for a slip). Until 17 Dec 2026 the window was 250 ms, and a pinch 200 to 300 ms
+// Moving from one note to its neighbour on purpose: the pinch is the neighbour's once the ray has rested on it (about
+// 170 ms here, against a 100 ms window for a slip). Until 17 Dec 2026 the window was 250 ms, and a pinch 200 to 300 ms
 // after arriving on the neighbour played the note the ray came from; this test fails with that window.
 test('in the headset with hands: a pinch on a neighbour the ray moved to on purpose plays the neighbour, not the note before', async ({ page, request }) => {
   const { project, id: first } = await savedNote(page, request, 'xr-pinch-neighbour');
@@ -1217,7 +1217,7 @@ test('in the headset with hands: a pinch on a neighbour the ray moved to on purp
     const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
   }, id);
   await aimOn(first); await expect.poll(() => pickOf(page, 'right')).toBe(first); await page.waitForTimeout(500);   // held: the memory has the first
-  await aimOn(second); await expect.poll(() => pickOf(page, 'right')).toBe(second); await page.waitForTimeout(110);
+  await aimOn(second); await expect.poll(() => pickOf(page, 'right')).toBe(second); await page.waitForTimeout(160);   // the memory is written a frame after the pick is seen: well past 100 ms, well short of the old 250
   const pick = await page.evaluate(() => { const g = window.__glossy; for (let i = 0; i < 2; i++) { const c = g.renderer.xr.getController(i); if (c.userData.handedness === 'right') return g.pickForPinch(c); } });
   expect(pick).toBe(second);
 });

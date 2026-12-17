@@ -405,35 +405,40 @@ async function deleteAnnotation(id) {
 // A left select starts a message (main.js), with hands and with controllers alike, so the left ray gives no play
 // label and opens no bunch (layoutBunches). Its aim memory is still kept up to date.
 const playsNotes = (source) => source.userData.handedness !== 'left';
-// Closing thumb and finger moves the hand, and the ray with it: a mark that was aimed at steadily could lose the
-// pinch to its neighbour in the last moment (14 Dec 2026). So each hand's ray has its own short memory: a mark it
-// held for a quarter second keeps that hand's pinch for half a second after the ray slips off it. The memory is
-// used only where a pinch cannot start a recording (hands, with the wrist microphone or the voice as the way to
+// Closing thumb and finger moves the hand, and the ray with it: a mark that was aimed at steadily could lose the pinch
+// to its neighbour or to nothing in the last moment (14 Dec 2026). So each hand's ray has its own short memory, written
+// by the hover pass once a frame: the mark the ray is on and since when, and the mark it last left and when. The memory
+// is used only where a pinch cannot start a recording (hands, with the wrist microphone or the voice as the way to
 // record); with controllers, or with the pinch as the way to record, the pinch acts on what the ray is on now.
-// The memory is written by the hover pass, once a frame. The select arrives before that pass, so when the ray leaves the
-// mark in the same frame as the pinch, the memory has not seen it go: the pinch reads the ray off the mark and the
-// memory still on it (17 Dec 2026: in the emulated headset, two of six replays of one real pinch missed this way, the
-// other four had the slip a frame earlier and were saved). A mark the ray is still on in the memory, held a quarter
-// second, is therefore the pinch's as well.
-const aimMemory = new Map();                            // controller -> { id, since, was: { id, until } }
-// A slip during the pinch takes a frame or two (measured 17 Dec 2026: 12 ms). A ray that has been on a neighbour longer
-// than SLIP_MS was moved there on purpose, and the pinch is the neighbour's; off onto nothing, the held note keeps the
-// pinch for the whole of HOLD_MS, since nothing competes for it.
-const HOLD_MS = 250, KEEP_MS = 500, SLIP_MS = 100;
+// A ray that has rested on a mark for SETTLE_MS is there on purpose; a slip during the pinch takes a frame or two (12 ms,
+// measured 17 Dec 2026). The select arrives before the frame's hover pass, so a slip in the same frame is one the memory
+// has not seen: the ray reads off the mark while the memory still has it on (in the emulated headset two of six replays
+// of one real pinch missed this way). A mark the ray left for nothing keeps the pinch for HOLD_MS; one it left for a
+// neighbour, only for a slip's time, since the neighbour may be where the wearer went on purpose.
+const aimMemory = new Map();                            // controller -> { id, since, seen, was: { id, left } }
+const SETTLE_MS = 100, HOLD_MS = 250;
 function rememberAim(source, now) {
-  let h = aimMemory.get(source); if (!h) aimMemory.set(source, h = { id: null, since: 0, was: null });
+  let h = aimMemory.get(source); if (!h) aimMemory.set(source, h = { id: null, since: now, seen: now, was: null });
   const id = aimMarker(source);
-  if (id !== h.id) { if (h.id && now - h.since > HOLD_MS) h.was = { id: h.id, until: now + KEEP_MS }; h.id = id; h.since = now; }
+  if (id !== h.id) { if (h.id && now - h.since >= SETTLE_MS) h.was = { id: h.id, left: now }; h.id = id; h.since = now; }
+  h.seen = now;
   return id;
 }
 function pickForPinch(source) {
   const now = performance.now(), hit = aimMarker(source), h = aimMemory.get(source);
+  const live = (id) => !!id && !!markers.get(id)?.mesh.visible;   // a mark hidden by the time filter is not a target
   // The log says what the pinch saw: the mark under the ray now, the one the memory has the ray on and for how long, the
-  // one it slipped off a moment ago, and which the pinch took, so a missed pinch in a trace can be read without guessing.
-  const taken = (id, why) => { log('pinch', { hand: source.userData.handedness, hit, on: h?.id ?? null, onMs: h ? Math.round(now - h.since) : null, was: h?.was?.id ?? null, hands: handsPresent(), mode: recordMode(), took: id, why }); return id; };
-  if (!handsPresent() || recordMode() === 'pinch' || !h) return taken(hit, 'now');
-  if (hit !== h.id && h.id && markers.has(h.id) && now - h.since > HOLD_MS) return taken(h.id, 'left this frame');   // the ray left a held mark in this very frame
-  if (h.was && now < h.was.until && markers.has(h.was.id) && hit !== h.was.id && now - h.since < (hit ? SLIP_MS : HOLD_MS)) return taken(h.was.id, 'held');   // slipped off a held mark a moment ago, onto nothing or onto a neighbour
+  // one it last left and how long ago, and which the pinch took, so a missed pinch in a trace can be read without guessing.
+  const taken = (id, why) => { log('pinch', { hand: source.userData.handedness, hit, on: h?.id ?? null, onMs: h ? Math.round(now - h.since) : null, was: h?.was?.id ?? null, leftMs: h?.was ? Math.round(now - h.was.left) : null, hands: handsPresent(), mode: recordMode(), took: id, why }); return id; };
+  if (!handsPresent() || recordMode() === 'pinch' || !h || now - h.seen > HOLD_MS) return taken(hit, 'now');   // no memory, or a stale one (frames stalled)
+  const w = h.was;
+  if (hit === h.id) {   // the ray is where the hover pass last saw it
+    if (hit && w && live(w.id) && now - w.left < SETTLE_MS) return taken(w.id, 'held');   // onto this neighbour a moment ago, off a mark held on purpose: a slip
+    return taken(hit, 'now');
+  }
+  // The ray moved since the hover pass last looked, a frame ago: off the mark the memory has it on, or onto a mark.
+  if (live(h.id) && now - h.since >= SETTLE_MS) return taken(h.id, 'left this frame');   // the mark it rested on, left in this frame, onto nothing or onto a neighbour
+  if (w && live(w.id) && w.id !== hit && now - w.left < (hit ? SETTLE_MS : HOLD_MS)) return taken(w.id, 'held');   // left a held mark a moment ago, for nothing or, within a slip's time, for a neighbour
   return taken(hit, 'now');
 }
 let hoverId = null;
