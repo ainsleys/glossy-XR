@@ -28,13 +28,39 @@ function collidables() {
 // chest height (14 Dec 2026: travel went through the chest and the table). A ray straight down from just under
 // head height at the place the body is going; anything it meets higher than a step is in the way.
 const HEAD_CLEAR = 1.5;
-/** The same, unless the head is already over such a thing (leaning over a table to look): then every way out would be refused. */
-function lowObstacleAhead(x, z, floorY) { return lowObstacle(x, z, floorY) && !lowObstacle(_head.x, _head.z, floorY); }
+/** The same, unless the head is already over such a thing (leaning over a table to look): then every way out would be refused. Gives the thing's name, or null. */
+function lowObstacleAhead(x, z, floorY) { const by = lowObstacle(x, z, floorY); return by && !lowObstacle(_head.x, _head.z, floorY) ? by : null; }
 function lowObstacle(x, z, floorY) {
-  const targets = collidables(); if (!targets.length) return false;
+  const targets = collidables(); if (!targets.length) return null;
   _from.set(x, floorY + HEAD_CLEAR, z);
   walkRay.set(_from, _down); walkRay.far = HEAD_CLEAR - STEP_UP;
-  return walkRay.intersectObjects(targets, true).some((h) => h.object.type !== 'GridHelper');
+  const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
+  return hit ? hit.object.name || 'something' : null;
+}
+// Something in the way of travel along `dir` within `far` of where the person stands: a ray at hip height and one at
+// knee height, from the head's place on the floor. The hip ray alone passed over anything lower than a metre, and the
+// test for low things looks straight down, which an open bowl or basin lets through: on 16 Dec 2026 the emulated
+// wearer pushed into the 0.68 m brazier of a house model and stood inside it. The knee ray is above the height of a
+// step (STEP_UP), so a step is still climbed. The nearest hit, with the thing's name, or null.
+// The knee ray can start inside a closed low thing when the head is over it (leaning over a chest to look), and the
+// models are drawn on both sides, so it would meet the chest's inside and refuse every way out. A face the ray leaves
+// (its normal along the ray) is therefore not in the way of the knee ray. The hip ray is read as before.
+const PROBE_HEIGHTS = [1.0, 0.5];
+function aheadHit(dir, far, targets) {
+  let best = null;
+  for (const h of PROBE_HEIGHTS) {
+    walkRay.set(_probe.set(_head.x, rig.position.y + h, _head.z), dir); walkRay.far = far;
+    const hit = walkRay.intersectObjects(targets, true).find((x) => x.object.type !== 'GridHelper' && (h >= 1.0 || !leaving(x, dir)));
+    if (hit && (!best || hit.distance < best.distance)) best = hit;
+  }
+  return best;
+}
+const leaving = (hit, dir) => !!hit.face && _n.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).dot(dir) > 0;
+/** The name of what a ray hit: the mesh's, or the nearest named thing it is part of (a model's parts are often unnamed). */
+function nameOf(hit) {
+  if (!hit) return null;
+  for (let o = hit.object; o && o.type !== 'Scene'; o = o.parent) if (o.name) return o.name;
+  return 'something';
 }
 // floor height under a point, searching from knee height upward so small steps are climbable
 function floorBelow(pos) {
@@ -93,9 +119,7 @@ function updateSticks(dt, now) {
   _sv.copy(_fwd).multiplyScalar(-ly).addScaledVector(_sr, lx).multiplyScalar(STICK_SPEED * Math.min(1, mag) * dt / Math.max(mag, 1e-6));
   const targets = collidables();
   if (targets.length && _sv.lengthSq() > 0) {
-    walkRay.set(_probe.set(_head.x, rig.position.y + 1.0, _head.z), _sv.clone().normalize()); walkRay.far = _sv.length() + BODY_RADIUS;
-    const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
-    if (hit) return;
+    if (aheadHit(_sv.clone().normalize(), _sv.length() + BODY_RADIUS, targets)) return;
     _sr.copy(_sv).normalize().multiplyScalar(BODY_RADIUS * 0.7);
     if (lowObstacleAhead(_head.x + _sv.x + _sr.x, _head.z + _sv.z + _sr.z, rig.position.y)) return;
   }
@@ -138,23 +162,23 @@ function stepRig(sign, metres = STEP_M) {
   settleGlide();
   headWorld();
   const dir = _fwd.clone().multiplyScalar(sign);
-  let dist = metres;
+  let dist = metres, blockedBy = null;
   const targets = collidables();
   if (targets.length) {
-    walkRay.set(_probe.set(_head.x, rig.position.y + 1.0, _head.z), dir); walkRay.far = metres + BODY_RADIUS;   // at hip height, from where the person stands
-    const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
-    if (hit) dist = Math.max(0, hit.distance - BODY_RADIUS);
-    for (let d = 0.1; d <= dist + 1e-6; d += 0.15) if (lowObstacleAhead(_head.x + dir.x * (d + BODY_RADIUS * 0.7), _head.z + dir.z * (d + BODY_RADIUS * 0.7), rig.position.y)) { dist = Math.max(0, d - 0.15); break; }
+    const hit = aheadHit(dir, metres + BODY_RADIUS, targets);   // from where the person stands
+    if (hit) { dist = Math.max(0, hit.distance - BODY_RADIUS); blockedBy = nameOf(hit); }
+    for (let d = 0.1; d <= dist + 1e-6; d += 0.15) { const low = lowObstacleAhead(_head.x + dir.x * (d + BODY_RADIUS * 0.7), _head.z + dir.z * (d + BODY_RADIUS * 0.7), rig.position.y); if (low) { dist = Math.max(0, d - 0.15); blockedBy = low; break; } }
   }
-  if (dist < 0.05 && sign > 0) learned.blocked = true;   // forward only: the hint for going back follows
-  if (dist < 0.05) { say('status.inTheWay', {}, { hold: 1000 }); log('move', { kind: 'step', by: 0, blocked: true }); return; }
+  if (dist < 0.1 && sign > 0) learned.blocked = true;    // forward only: the hint for going back follows
+  // under a tenth of a metre is a refusal, not a step: a push that stopped at a thing leaves a gap of up to one frame's travel
+  if (dist < 0.1) { say('status.inTheWay', {}, { hold: 1000 }); log('move', { kind: 'step', by: 0, blocked: true, blockedBy }); return; }
   const to = rig.position.clone().addScaledVector(dir, dist);
   const floor = floorBelow(_probe.set(_head.x + dir.x * dist, rig.position.y + EYE_HEIGHT, _head.z + dir.z * dist));
   if (floor !== null) to.y = floor;
   learned.travel = true;
   if (sign < 0) learned.back = true;
   startGlide(to, rig.rotation.y);
-  log('move', { kind: 'step', by: +(sign * dist).toFixed(2), gaze: [+_fwd.x.toFixed(2), +_fwd.z.toFixed(2)], yaw: +((rig.rotation.y * 180) / Math.PI).toFixed(0) });
+  log('move', { kind: 'step', by: +(sign * dist).toFixed(2), gaze: [+_fwd.x.toFixed(2), +_fwd.z.toFixed(2)], yaw: +((rig.rotation.y * 180) / Math.PI).toFixed(0), ...(blockedBy ? { shortenedBy: blockedBy } : {}) });
 }
 /** Turn in place: the rig rotates about the vertical axis through the head, so the person pivots where they stand. */
 function turnRig(deg) {
@@ -222,10 +246,10 @@ function updateCruise(dt) {
   _vel.copy(_pushDir).multiplyScalar(v * dt);
   const targets = collidables();
   if (targets.length) {
-    walkRay.set(_probe.set(_head.x, rig.position.y + 1.0, _head.z), _vel.clone().normalize()); walkRay.far = Math.abs(v * dt) + BODY_RADIUS;
-    const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
+    const hit = aheadHit(_vel.clone().normalize(), Math.abs(v * dt) + BODY_RADIUS, targets);
     const lead = BODY_RADIUS * 0.7 / Math.max(1e-6, Math.abs(v * dt));
-    if (hit || lowObstacleAhead(_head.x + _vel.x * (1 + lead), _head.z + _vel.z * (1 + lead), rig.position.y)) { if (v > 0) learned.blocked = true; push = 0; stoppedAt = performance.now(); say('status.inTheWay', {}, { hold: 1000 }); return; }   // stopped by a thing: a brake in the next moment is not a step back either
+    const blockedBy = nameOf(hit) || lowObstacleAhead(_head.x + _vel.x * (1 + lead), _head.z + _vel.z * (1 + lead), rig.position.y);
+    if (blockedBy) { if (v > 0) learned.blocked = true; push = 0; stoppedAt = performance.now(); say('status.inTheWay', {}, { hold: 1000 }); log('move', { kind: 'push', by: 0, blocked: true, blockedBy }); return; }   // the log says what stopped the push, as it does for a step
   }
   rig.position.add(_vel);
   const floor = floorBelow(_probe.set(_head.x + _vel.x, rig.position.y + EYE_HEIGHT, _head.z + _vel.z));

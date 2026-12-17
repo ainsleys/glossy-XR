@@ -141,13 +141,15 @@ export function roomObj(boxes = []) {
   quad('wall-south', [[-3, 0, 3], [-3, 3, 3], [3, 3, 3], [3, 0, 3]]);
   quad('wall-east', [[3, 0, -3], [3, 0, 3], [3, 3, 3], [3, 3, -3]]);
   quad('wall-west', [[-3, 0, -3], [-3, 3, -3], [-3, 3, 3], [-3, 0, 3]]);
-  for (const { name, parts, centre, size } of boxes) {
+  // `open: true` leaves the top face out: a basin or a brazier, with sides and a bottom and nothing over it
+  for (const { name, parts, centre, size, open } of boxes) {
     lines.push(`o ${name}`);
-    for (const { centre: [x, y, z], size: [sx, sy, sz] } of parts || [{ centre, size }]) {
+    for (const { centre: [x, y, z], size: [sx, sy, sz], open: partOpen = open } of parts || [{ centre, size }]) {
       const k = v.length;
       for (const dx of [-1, 1]) for (const dy of [-1, 1]) for (const dz of [-1, 1]) { const p = [x + (dx * sx) / 2, y + (dy * sy) / 2, z + (dz * sz) / 2]; v.push(p); lines.push(`v ${p.join(' ')}`); }
       // corners are numbered by (dx, dy, dz) bits: 0 = (-,-,-), 1 = (-,-,+), 2 = (-,+,-), 3 = (-,+,+), 4 = (+,-,-) …
-      for (const t of [[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]]) lines.push(`f ${t.map((i) => k + i + 1).join(' ')}`);
+      const top = [[2, 3, 7], [2, 7, 6]];
+      for (const t of [[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], ...(partOpen ? [] : top), [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]]) lines.push(`f ${t.map((i) => k + i + 1).join(' ')}`);
     }
   }
   return Buffer.from(lines.join('\n') + '\n');
