@@ -1233,17 +1233,21 @@ test('in the headset with hands: a pinch takes the note the ray left for nothing
   }, id);
   await expect.poll(() => pickOf(page, 'right')).toBe(id);
   await page.waitForTimeout(500);                                 // held longer than the quarter second the memory asks
-  await page.evaluate(() => {                                     // the hand swings 12 degrees, onto nothing
+  // The swing, the wait for the hover pass and the pick happen inside the page in one go, and the time they took is
+  // measured there: the memory forgets in wall-clock time (a quarter second), the test waits in frames, and on a
+  // machine drawing slowly in software three frames can take longer than that (17 Dec 2026, an older laptop).
+  const r = await page.evaluate(async () => {
     const g = window.__glossy, h = window.__xr.hands.right, V = g.camera.position.constructor, Q = g.camera.quaternion.constructor;
     const q = new Q(h.quaternion.x, h.quaternion.y, h.quaternion.z, h.quaternion.w).multiply(new Q().setFromAxisAngle(new V(0, 1, 0), 12 * Math.PI / 180));
-    h.quaternion.set(q.x, q.y, q.z, q.w);
-  });
-  await frames(page, 3);                                          // the hover pass has seen the ray on nothing
-  const r = await page.evaluate(() => {
-    const g = window.__glossy; let c = null; for (let i = 0; i < 2; i++) if (g.renderer.xr.getController(i).userData.handedness === 'right') c = g.renderer.xr.getController(i);
-    return { pick: g.pickForPinch(c), aim: g.aimMarker(c) };
+    const t0 = performance.now(), f0 = g.frames;
+    h.quaternion.set(q.x, q.y, q.z, q.w);                         // the hand swings 12 degrees, onto nothing
+    while (g.frames < f0 + 3) await new Promise((res) => setTimeout(res, 5));   // the hover pass has seen the ray on nothing
+    let c = null; for (let i = 0; i < 2; i++) if (g.renderer.xr.getController(i).userData.handedness === 'right') c = g.renderer.xr.getController(i);
+    return { pick: g.pickForPinch(c), aim: g.aimMarker(c), elapsedMs: Math.round(performance.now() - t0) };
   });
   expect(r.aim).toBeNull();                                        // the ray is off the note
+  console.log(`three frames and the pick took ${r.elapsedMs} ms`);   // printed on a pass too, to compare machines
+  test.skip(r.elapsedMs > 200, `three frames took ${r.elapsedMs} ms here, past the quarter second the memory keeps; this machine cannot run the test's premise`);
   expect(r.pick).toBe(id);                                         // and the pinch, within a quarter second, still takes it
   // by the memory of the mark it left, with the hover pass having seen the ray on nothing: not by the same-frame path
   await expect.poll(async () => (await events()).filter((e) => e.kind === 'pinch').at(-1)?.data).toMatchObject({ took: id, why: 'held', on: null, hit: null });
