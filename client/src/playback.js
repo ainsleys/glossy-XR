@@ -812,6 +812,7 @@ function headAim(source, near) {
   aimRay(source);
   const hit = aimHit();
   const plain = aimResult(hit, source);
+  plain.hit = !!hit;                                           // false: the point is only a fixed distance along the ray
   const idx = objectIndex();
   const centre = hit && idx.byNode.get(namedNode(hit.object));
   if (centre) { plain.size = largest(centre.box); if (centre.background) plain.background = true; }

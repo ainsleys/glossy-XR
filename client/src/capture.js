@@ -222,7 +222,7 @@ async function beginRecording(source, opts = {}) {
   anchorSource = source;
   poseStart();
   if (renderer.xr.isPresenting) handTrace.start();          // hands, if the headset tracks them, travel with the clip
-  cursor.visible = !opts.parent && !silent;
+  if (!silent) cursorAs(opts.parent ? null : 'record');      // a listening clip begun again keeps the aim mark it had
   if (!silent) { hud.rec.classList.add('on'); crosshair.classList.add('rec'); }
   const q = currentQuestion();
   recPeak = 0; voicedReset();
@@ -246,7 +246,8 @@ function resetRecordingUi() {
   voiceArmed = false;                                         // whatever ended this clip, wait for a pause before speech can start another
   clearInterval(pose.timer); pose.timer = null;
   handTrace.reset();
-  cursor.visible = false; anchorSource = null; recOpts = {};
+  if (cursor.userData.kind !== 'aim') cursorAs(null);        // the aim mark outlives a listening clip begun again; trackRecording hides it
+  anchorSource = null; recOpts = {};
   hud.rec.classList.remove('on'); crosshair.classList.remove('rec');
 }
 
@@ -626,7 +627,7 @@ function sessionCapture(now) {
       sess.spokeAt = sess.above; sess.quiet = 0;              // a voice: from here this clip is a note
       voiced.floor = sess.floor;                               // the room's level when the voice began
       log('record:start', { source: 'session', layer: hud.layer.value, presenting: true, hands: handsPresent(), leadMs: Math.round(sess.spokeAt - recorder.startedAt) });
-      cursor.visible = true; hud.rec.classList.add('on');
+      cursorAs('record'); hud.rec.classList.add('on');
       recStatusBase = dwell.lead ? T('status.talkingAbout', { object: dwell.lead }) : T('status.talking'); recSecs = -1;
     } else if (!sess.above) {
       // Begin again only out of real silence. A soft first syllable is under VOICE_START, and a clip begun again in
@@ -645,6 +646,19 @@ function sessionCapture(now) {
   if (now - sess.spokeAt > SESSION_MAX_MS) { releaseAt = now; endRecording('cap'); }
 }
 
+// The cursor's two looks. 'record': the red cursor of a note being recorded. 'aim': while the always-on recording only
+// listens, a small dim grey mark where a note would go, so the wearer sees what the head is aimed at before speaking
+// (16 Dec 2026: a first-time wearer took the target to be the exact centre of the view). null hides it.
+function cursorAs(kind) {
+  if (cursor.userData.kind !== kind) {
+    cursor.userData.kind = kind;
+    cursor.material = kind === 'aim' ? cursor.userData.aimMaterial : cursor.userData.recordMaterial;
+    cursor.scale.setScalar(kind === 'aim' ? 0.5 : 1);
+    cursor.renderOrder = kind === 'aim' ? 997 : 0;
+  }
+  cursor.visible = !!kind;
+}
+
 // Once a frame, from the animation loop in main.js: hand joints into the clip, the cursor and the dwell rule while
 // recording, and the recording UI reset when the microphone track ended.
 function trackRecording() {
@@ -654,14 +668,21 @@ function trackRecording() {
     // at, which may be a thin object beside that hit (headAim). Objects near the ray are kept for the words rule: in the
     // always-recording mode from when the voice begins, and with the wrist microphone for the whole clip.
     const head = headNote(recOpts.via) && !recOpts.parent;
+    // The cursor sits where the note would go: on the thin object when the cone chose one (about), else where the ray
+    // hit. While only listening it is the aim mark, shown when hands are seen and something is aimed at, and hidden
+    // while a note plays or the chat board is open.
     const { plain, about } = head ? headAim(anchorSource, listening() ? null : near) : { plain: aimPoint(anchorSource) };
-    cursor.position.copy(plain.point);
+    cursor.position.copy(head ? about.point : plain.point);
+    if (listening()) cursorAs(head && handsPresent() && !playingId && !chatPanel.mesh.visible && (plain.hit || about.by === 'cone') ? 'aim' : null);
     if (head && dwellSample(about, levelNode ? measureLevel() : 1, performance.now()) && !listening()) {   // the panel names the thing the note is now about
       recStatusBase = T('status.talkingAbout', { object: dwell.lead }); recSecs = -1;
     }
   }
   else if (anchorSource && !starting && !recorder.isRecording && recOpts.via === 'session' && !sess.spokeAt) resetRecordingUi();   // only listening: nothing was lost, and sessionCapture asks for the microphone again
   else if (anchorSource && !starting && !recorder.isRecording) { log('record:end', { reason: 'track-ended', source: recOpts.via }); resetRecordingUi(); say('status.micStoppedNothingSaved', {}, { hold: 3000 }); }   // the track ended under us (a hold, or the hover text replaces it in the same frame)
+  // The listening clip is begun again every few seconds, and the aim mark stays through that. It goes when the
+  // always-on recording stops (sess.hands is cleared then), when the hands are lost, a note plays or the chat panel shows.
+  if (cursor.userData.kind === 'aim' && !(renderer.xr.isPresenting && recordMode() === 'session' && sess.hands && handsPresent() && !playingId && !chatPanel.mesh.visible)) cursorAs(null);
 }
 
 // play() in playback.js ends the always-on note before a clip plays and records the release time through this

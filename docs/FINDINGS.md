@@ -23,6 +23,7 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 | Background is decided against the whole model: an object whose box spans more than half of the model's extent on two axes. In a model of several rooms, the wall of one room may span less than that, so it is not background. When the head ray hits such a wall, the cone does not run, and a thin object in front of it loses the note as before. | Code review | Unknown |
 | A speaker who is only a little louder than a noisy room gets no live note, and the page does not say so. The words are still in the session recording. | Code review | Medium |
 | Uneven noise, such as a street or other voices, can start a note. It can also hold a note open until the 90 second limit. | Code review | Medium |
+| Whisper wrote an object's name as a commoner word that sounds the same (an instrument's name came back as a common word), so the words rule could not match the object. The names of the objects near the head ray now go to the local model as a prompt, and a test clip went from "liar" and "sensor" to "lyre" and "censer". Only one synthetic voice and one pair of words were tried; a name that is not near the head ray during the note gets no help, and an English-only checkpoint gets no prompt. A transcript that repeats only the prompt's names would pass the words rule; it was not seen in ten probe decodes (speech, silence, noise, Turkish) but is not guarded against. | Emulated headset run, 16 Dec 2026; unit test on a `say` clip | Medium |
 | Another person talking in the room becomes a note. With a second voice at 0.35 of the wearer's level and no room noise, each of 7 sentences started a note, and each was transcribed and attached to what the head faced. Lower levels have not been measured. | Emulated headset run (`--second-voice 8`) | High |
 | A sentence that names two things attaches the note to one of them. | Emulated headset run | Medium |
 | If the headset is taken off during a note, the frame loop stops. The note does not end until the headset is worn again. | Code review; not yet reproduced | Low |
@@ -57,12 +58,14 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 | The card "near: point and pinch to play" appears when the wearer is not aiming at anything. | Not recorded | Low |
 | A note's length includes the listening lead-in and the closing pause. So the "saved" line gives a longer time than the speech took. | Not recorded | Low |
 | Terms such as "gesture" and "with your hand movements" are shown without an explanation. | Not recorded | Low |
+| In the always-recording mode nothing showed where a note would go until a voice began, and a first-time wearer took the target to be the exact centre of the view. A small grey mark now shows the head's aim while the page listens and turns into the red cursor when the voice begins; on a thin object chosen by the cone both sit on the object. Whether the mark is visible enough, or too busy, has not been judged in a worn session. | Emulated headset run, 16 Dec 2026 | Medium |
 
 ## Hints and the panel
 
 | Finding | How it was seen | Severity |
 |---|---|---|
 | A hint disappears for good after it is used once. | Not recorded | Low |
+| The status panel below the line of sight covered what the wearer looked down at on a table or the floor. It now moves above the line of sight past 25 degrees down and comes back below past 15 degrees down. While the chat panel shows, the status panel stays below, since the chat panel hangs where it would go. The thresholds have not been tried in a worn session. | Emulated headset run, 16 Dec 2026 | Medium |
 | With controllers, the sign for an unread message says to pinch. The right trigger is what opens the chat panel there. | Code review | Low |
 | The back hint on a headset that uses the page's own thumb reading, and the colour of a held line while a note records, have no test. | Not yet tested | Low |
 | Two tests failed once under machine load and passed in every later run: the pose-sample count in the trigger test, and the stop distance in the thumb test. | Test runs | Low |
