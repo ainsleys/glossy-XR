@@ -2,7 +2,7 @@
 // travel (a 220 ms turn, a 220 ms one-metre step, a decaying push), and the motions the proxies are meant to catch.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { comfort, gazeOnFloor, RULES } from '../embodied/comfort-rules.mjs';
+import { comfort, gazeOnFloor, RULES, rates, makeReference, againstReference, RATE_KEYS, MIN_METRES } from '../embodied/comfort-rules.mjs';
 
 const Q0 = [0, 0, 0, 1], Q_LEFT90 = [0, Math.SQRT1_2, 0, Math.SQRT1_2];
 const rotY = (v, yaw) => { const c = Math.cos(yaw), s = Math.sin(yaw); return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c]; };
@@ -105,4 +105,49 @@ test('a line that is not JSON is left out of the frames, not fatal', async () =>
   const { framesOf } = await import('../embodied/comfort-rules.mjs');
   const frames = framesOf('{"t":0,"head":[0,1.6,0,0,0,0,1],"rig":[0,0,0,0]}\n{"t":50,"head":[0,1.6,0,0,0,0,1],"rig":[0\n{"t":100,"head":[0,1.6,0,0,0,0,1],"rig":[0,0,0,0]}\n');
   assert.deepEqual(frames.map((f) => f.t), [0, 100]);
+});
+
+test('the metres carried are the length of the artificial path', () => {
+  const c = comfort(trace(3, (t) => ({ rig: [0, 0, -(t < 1 ? 0 : t < 1.22 ? ease((t - 1) / 0.22) : 1), 0] })));   // the one-metre step
+  assert.ok(Math.abs(c.moving.metres - 1) < 0.05, String(c.moving.metres));
+  assert.equal(comfort(trace(3, () => ({ rig: [0, 0, 0, 0] }))).moving.metres, 0);
+});
+
+test('rates are by the minute and by the metre carried, and per-metre rates are null when nothing was carried', () => {
+  const still = rates(comfort(trace(30, () => ({ rig: [0, 0, 0, 0] }))));
+  assert.equal(still.carriedSPerM, null); assert.equal(still.joltsPerM, null); assert.equal(still.joltsPerMin, 0);
+  const z = (t) => (t < 1 ? 0 : -1.2 * (1 - Math.exp(-(t - 1) / 1.0)));   // a push of about 1.1 m over a few seconds
+  const c = comfort(trace(60, (t) => ({ rig: [0, 0, z(t), 0] }))), r = rates(c);
+  assert.ok(c.jolts >= 1); assert.equal(r.joltsPerMin, +(c.jolts / 1).toFixed(2));   // a one-minute trace
+  assert.ok(Math.abs(r.carriedSPerM - c.moving.seconds / c.moving.metres) < 0.01);
+  for (const k of RATE_KEYS) assert.ok(k in r, k);
+});
+
+test('a reference takes its envelope from the sessions that travelled, and a run beyond it is named', () => {
+  const still = comfort(trace(30, () => ({ rig: [0, 0, 0, 0] })));
+  const gentle = comfort(trace(60, (t) => ({ rig: [0, 0, -(t < 1 ? 0 : t < 1.22 ? ease((t - 1) / 0.22) : 1), 0] })));   // one step in a minute
+  const ref = makeReference([{ id: 'aaaaaaaa', result: still }, { id: 'bbbbbbbb', result: gentle }], 'made up');
+  assert.equal(ref.travelled, 1);
+  assert.equal(ref.sessions.length, 2);
+  assert.equal(ref.envelope.longestBoutS, gentle.moving.longestS, 'the still session contributes nothing');
+  const long = comfort(trace(60, (t) => ({ rig: [0, 0, -Math.max(0, Math.min(6, t - 1)), 0] })));   // carried for six seconds at 1 m/s
+  const a = againstReference(long, ref);
+  assert.ok(a.beyond.some((l) => l.startsWith('longestBoutS')), a.beyond.join('; '));
+  assert.ok(a.beyond.some((l) => /beyond the most in a worn session, .* times\)/.test(l)), a.beyond.join('; '));
+  assert.deepEqual(againstReference(gentle, ref).beyond, [], 'a run like the worn session is within it');
+  assert.equal(againstReference(gentle, null).beyond.length, 0, 'no reference, nothing beyond');
+});
+
+test('per-metre rates need a metre carried, and a reference that rests on no session puts nothing beyond', () => {
+  assert.equal(MIN_METRES, 1);
+  const creep = comfort(trace(10, (t) => ({ rig: [0, 0, -(t < 1 ? 0 : t < 1.22 ? 0.06 * ease((t - 1) / 0.22) : 0.06), 0] })));   // six centimetres
+  assert.ok(creep.moving.metres > 0 && creep.moving.metres < MIN_METRES);
+  assert.equal(rates(creep).joltsPerM, null);
+  const stillRef = makeReference([{ id: 'aaaaaaaa', result: comfort(trace(30, () => ({ rig: [0, 0, 0, 0] }))) }]);
+  assert.equal(stillRef.travelled, 0);
+  const long = comfort(trace(60, (t) => ({ rig: [0, 0, -Math.max(0, Math.min(6, t - 1)), 0] })));
+  assert.deepEqual(againstReference(long, stillRef).beyond, []);
+  for (const bad of [null, undefined, 42, 'x', [], {}, { envelope: null }, { envelope: 'abc', travelled: 3 }, { envelope: { peakSpeed: '0.1' }, travelled: 3 }]) {
+    const a = againstReference(long, bad); assert.deepEqual(a.beyond, [], JSON.stringify(bad)); assert.equal(typeof a.sessions, 'number');
+  }
 });

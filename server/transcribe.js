@@ -22,6 +22,12 @@
 // throws counts as a refusal. A primary error or a language fallback never
 // reaches it. Only `openai` is accepted.
 //
+// Names as a prompt: a job may pass `names`, the names of the objects that came
+// near the head ray while the note was spoken. They are given to Whisper as the
+// text that came before the clip, so it prefers those spellings ("lyre" rather
+// than "liar"). The prompt guides the decoder only and is not part of the text
+// that comes back.
+//
 //   GLOSSY_TRANSCRIBE      local (default) | openai | none
 //   GLOSSY_TRANSCRIBE_FALLBACK  unset (default) | openai: the secondary backend; any other value is ignored
 //   GLOSSY_WHISPER_MODEL   HF id, default onnx-community/whisper-base_timestamped
@@ -35,6 +41,7 @@
 
 import { execFile } from 'node:child_process';
 import { looksRepetitive, unclearReason } from '../shared/text.js';
+import { GENERIC_NAME } from '../shared/name-words.js';
 export { looksRepetitive };
 import fs from 'node:fs';
 import os from 'node:os';
@@ -65,6 +72,74 @@ export async function decodeToPcm(file) {
 
 async function ffmpegAvailable() {
   try { await run(FFMPEG, ['-version']); return true; } catch { return false; }
+}
+
+// ---- names as a prompt --------------------------------------------------------
+
+// At most this many names go into a prompt, and at most this many tokens of
+// them. Whisper's decoder holds 448 tokens in all, prompt and transcript
+// together, so a long prompt would leave too little room for the words.
+export const PROMPT_MAX_NAMES = 20;
+export const PROMPT_MAX_TOKENS = 60;
+
+/**
+ * The prompt text for a list of object names: each name split into words at
+ * hyphens, underscores, dots, spaces and lower-to-upper case changes (as
+ * shared/name-words.js splits them), digits dropped, lower case, and the names
+ * joined with commas. Exporter names such as mesh_0 are left out, and a name
+ * that comes twice (lamp_1 and lamp_2) is kept once. Returns '' when no name
+ * is left. Spelling and accents are kept, since they are what Whisper should copy;
+ * only the case is lowered, since capitals in the prompt came back as capitals
+ * in the middle of a sentence.
+ */
+export function promptText(names) {
+  // lower case without a locale: the Turkish one turns the I of a name typed in English into a dotless ı
+  const lower = (w) => w.toLowerCase();
+  const seen = new Set(), out = [];
+  for (const name of Array.isArray(names) ? names : []) {
+    if (!name || GENERIC_NAME.test(String(name))) continue;
+    const words = String(name)
+      .replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2')
+      .split(/[^\p{L}\p{N}\p{M}]+/u)
+      .map((w) => lower(w.replace(/\p{N}+/gu, '')))
+      .filter(Boolean);
+    const phrase = words.join(' ');
+    if (!phrase || seen.has(phrase)) continue;
+    seen.add(phrase);
+    out.push(phrase);
+    if (out.length >= PROMPT_MAX_NAMES) break;
+  }
+  return out.join(', ');
+}
+
+/**
+ * The decoder start for a prompted clip: <|startofprev|>, the tokens of the
+ * names, then the usual <|startoftranscript|> <|xx|> <|transcribe|>. Names are
+ * dropped from the end until their tokens fit in PROMPT_MAX_TOKENS. Returns
+ * null when there are no names or the tokenizer lacks one of the special tokens.
+ */
+export function promptIds(tokenizer, names, language) {
+  const encode = (s) => tokenizer.encode(s, { add_special_tokens: false });
+  const special = (t) => { const ids = encode(t); return ids.length === 1 ? ids[0] : null; };
+  const prev = special('<|startofprev|>'), start = special('<|startoftranscript|>'), lang = special(`<|${language}|>`), task = special('<|transcribe|>');
+  if ([prev, start, lang, task].some((id) => id === null || id === undefined)) return null;
+  const list = promptText(names).split(', ').filter(Boolean);
+  while (list.length) {
+    const ids = encode(' ' + list.join(', '));
+    if (ids.length <= PROMPT_MAX_TOKENS) return [prev, ...ids, start, lang, task];
+    list.pop();
+  }
+  return null;
+}
+
+/**
+ * The options for the second decode of a transcript that repeats itself: repeated trigrams forbidden, and no prompt.
+ * The n-gram rule counts the prompt's tokens too, so with the prompt a name of three tokens or more would be
+ * forbidden in the transcript.
+ */
+export function retryOptions(opts) {
+  const { decoder_input_ids, ...rest } = opts;
+  return { ...rest, no_repeat_ngram_size: 3 };
 }
 
 // ---- backends ---------------------------------------------------------------
@@ -107,14 +182,16 @@ function localBackend(log) {
   return {
     name: 'local', model: MODEL,
     warm: load,
-    async transcribe(file, { language = LANGUAGE } = {}) {
+    async transcribe(file, { language = LANGUAGE, names = [] } = {}) {
       const asr = await load();
       const audio = await decodeToPcm(file);
       const gc = asr.model.generation_config;
       if (audio.length < 1600) return { text: '', words: [], language: language || null, detected: false };
       let detected = false, fallback = false;
       if (!gc?.is_multilingual) {
-        // English-only checkpoint (whisper-*.en): the library refuses language/task options, and the answer is always English
+        // English-only checkpoint (whisper-*.en): the library refuses language/task options, and the answer is always English.
+        // Names are not given as a prompt here: the decoder start of these checkpoints has no language or task token,
+        // and a prompt for them has not been tried.
         const out = await asr(audio, { return_timestamps: 'word', chunk_length_s: 30 });
         return { text: out.text.trim(), words: wordsOf(out), language: 'en', detected: false, fallback: !!language && language !== 'en' };
       }
@@ -128,13 +205,17 @@ function localBackend(log) {
         detected = !!language;
         if (!language) { language = 'en'; fallback = true; }       // no language tokens to score against
       }
-      let out = await asr(audio, { return_timestamps: 'word', chunk_length_s: 30, language, task: 'transcribe' });
+      // The pipeline does not take prompt_ids, but it passes decoder_input_ids on to generate, and a decoder start that
+      // carries the names works the same way. The text that comes back holds only what was decoded after the prompt.
+      const prompt = promptIds(asr.tokenizer, names, language);
+      const opts = { return_timestamps: 'word', chunk_length_s: 30, language, task: 'transcribe', ...(prompt ? { decoder_input_ids: prompt } : {}) };
+      let out = await asr(audio, opts);
       let retried = false;
       if (looksRepetitive(out.text)) {                            // decode once more with repeated trigrams forbidden
         retried = true;
-        try { out = await asr(audio, { return_timestamps: 'word', chunk_length_s: 30, language, task: 'transcribe', no_repeat_ngram_size: 3 }); } catch {}
+        try { out = await asr(audio, retryOptions(opts)); } catch {}
       }
-      return { text: out.text.trim(), words: wordsOf(out), language, detected, heard: detected ? null : heard, fallback, retried };
+      return { text: out.text.trim(), words: wordsOf(out), language, detected, heard: detected ? null : heard, fallback, retried, prompted: !!prompt };
     },
   };
 }
@@ -145,7 +226,7 @@ function openaiBackend() {
   return {
     name: 'openai', model: 'whisper-1',
     warm: async () => { if (!key) throw new Error('OPENAI_API_KEY is not set'); },
-    async transcribe(file, { language = LANGUAGE } = {}) {
+    async transcribe(file, { language = LANGUAGE, names = [] } = {}) {
       if (!key) throw new Error('OPENAI_API_KEY is not set');
       const fd = new FormData();
       fd.append('file', new Blob([fs.readFileSync(file)]), path.basename(file));
@@ -153,6 +234,8 @@ function openaiBackend() {
       fd.append('response_format', 'verbose_json');
       fd.append('timestamp_granularities[]', 'word');
       if (language) fd.append('language', language);
+      const prompt = promptText(names);
+      if (prompt) fd.append('prompt', prompt);                     // the API's own prompt field does what the local decoder start does
       const res = await fetch(`${base}/audio/transcriptions`, { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: fd });
       if (!res.ok) throw new Error(`openai ${res.status}: ${(await res.text()).slice(0, 200)}`);
       const j = await res.json();
