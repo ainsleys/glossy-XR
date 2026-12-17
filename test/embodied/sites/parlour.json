@@ -1,0 +1,80 @@
+{
+  "about": "Site for test/embodied/nightly.mjs: the parlour that test/fixtures/assemble-interiors.mjs builds from Poly Haven models (CC0) into ~/xr-annotation/test-assets/interiors/parlour. Thin targets are small or thin objects at the centres of their boxes from objects.json: the oil lamp 0.4 m in front of the cabinet, a teacup on the coffee table, the second of four brass vases on a shelf board, and a picture on the west wall. Large targets are the sofa and the cabinet. Wall points are bare spots on the east and south walls at 1.6 m. No gesture library, so the travel step is skipped.",
+  "model": "~/xr-annotation/test-assets/interiors/parlour/parlour.glb",
+  "ports": {
+    "driver": 3490,
+    "api": 3400,
+    "vite": 5490
+  },
+  "gl": "metal",
+  "playbackTasks": "A",
+  "thin": {
+    "targets": {
+      "lamp": [
+        1.343,
+        0.236,
+        -0.9
+      ],
+      "teacup-1": [
+        -0.12,
+        0.429,
+        -0.45
+      ],
+      "brass-vase-2": [
+        -2.34,
+        1.325,
+        0.33
+      ],
+      "picture-1": [
+        -2.487,
+        1.57,
+        -0.75
+      ]
+    },
+    "large": {
+      "sofa": [
+        0,
+        0.398,
+        -1.641
+      ],
+      "cabinet": [
+        2.162,
+        0.591,
+        -0.9
+      ]
+    },
+    "walls": {
+      "wall-east": [
+        2.5,
+        1.6,
+        0.8
+      ],
+      "wall-south": [
+        0.6,
+        1.6,
+        2
+      ]
+    },
+    "offsetsDeg": [
+      0,
+      3,
+      -3,
+      6,
+      -6,
+      9,
+      -9
+    ],
+    "sentence": "This one has a small mark on it."
+  },
+  "speech": {
+    "pose": {
+      "yaw": 0,
+      "pitch": -15
+    },
+    "sentences": [
+      "The teapot on the table looks like it has a crack.",
+      "Someone left the lamp on again.",
+      "These chairs by the wall need new covers."
+    ]
+  }
+}
