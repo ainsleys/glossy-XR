@@ -81,3 +81,28 @@ test('a rise of 15 cm in a tenth of a second is a bump; the floor followed gentl
   assert.equal(comfort(trace(3, (t) => ({ rig: [0, t < 1 ? 0 : Math.min(0.15, (t - 1) * 1.5), 0, 0] }))).bumps, 1);
   assert.equal(comfort(trace(3, (t) => ({ rig: [0, Math.min(0.15, t * 0.01), 0, 0] }))).bumps, 0);   // 1 cm a second
 });
+
+test('a gap in the trace is not a bout: the session left and came back somewhere else', () => {
+  const f = (t, x) => ({ t, head: [0, 1.6, 0, ...Q0], rig: [x, 0, 0, 0] });
+  const c = comfort([f(0, 0), f(50, 0), f(10_050, 1), f(10_100, 1)]);
+  assert.deepEqual([c.moving.bouts, c.moving.longestS, c.moving.share, c.jolts, c.flags.length], [0, 0, 0, 0, 0]);
+  // and a push on either side of the gap is two bouts, not one that spans it
+  const push = (t0, x0) => Array.from({ length: 21 }, (_, i) => f(t0 + i * 50, x0 + i * 0.05));
+  const c2 = comfort([...push(0, 0), ...push(10_000, 5)]);
+  assert.equal(c2.moving.bouts, 2);
+  assert.ok(c2.moving.longestS < 1.1, `longest ${c2.moving.longestS}`);
+});
+
+test('looking straight down while pushed forward is not carriage backward or sideways', () => {
+  const Q_DOWN = [-Math.SQRT1_2, 0, 0, Math.SQRT1_2];   // pitched -90 degrees
+  assert.deepEqual(gazeOnFloor([0, 1.6, 0, ...Q_DOWN], 0).map((v) => Math.round(v * 1000) / 1000 + 0), [0, -1]);   // the body faces -z
+  const c = comfort(trace(2, (t) => ({ rig: [0, 0, -t, 0], q: Q_DOWN })));
+  assert.deepEqual([c.backward, c.sideways], [0, 0]);
+  assert.ok(c.moving.seconds > 1.5);
+});
+
+test('a line that is not JSON is left out of the frames, not fatal', async () => {
+  const { framesOf } = await import('../embodied/comfort-rules.mjs');
+  const frames = framesOf('{"t":0,"head":[0,1.6,0,0,0,0,1],"rig":[0,0,0,0]}\n{"t":50,"head":[0,1.6,0,0,0,0,1],"rig":[0\n{"t":100,"head":[0,1.6,0,0,0,0,1],"rig":[0,0,0,0]}\n');
+  assert.deepEqual(frames.map((f) => f.t), [0, 100]);
+});

@@ -11,7 +11,8 @@ import { comfort, framesOf } from './comfort-rules.mjs';
 const arg = (name, dflt) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : dflt; };
 const file = process.argv.slice(2).find((a) => !a.startsWith('--') && process.argv[process.argv.indexOf(a) - 1]?.startsWith('--') === false);
 let text;
-if (file && fs.existsSync(file)) text = fs.readFileSync(file, 'utf8');
+if (file && !fs.existsSync(file)) { console.error(`no such file: ${file}`); process.exit(1); }
+if (file) text = fs.readFileSync(file, 'utf8');
 else {
   const api = `http://localhost:${arg('api-port', 3310)}`;
   let project = arg('project', null);

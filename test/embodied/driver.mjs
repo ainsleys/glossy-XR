@@ -70,9 +70,9 @@ const THUMB = arg('thumb', 'meta');   // which thumb reading drives travel on th
 if (!['ours', 'meta'].includes(THUMB)) { console.error('--thumb takes ours or meta'); process.exit(1); }
 const SELF_CHECK = !process.argv.includes('--no-self-check'), MIN_HZ = Number(arg('min-hz', 70));
 // How Chromium draws: on the graphics chip through ANGLE's Metal backend (the default), or in software (swiftshader, as the
-// Playwright suite does). Measured 16 Dec 2026 on an M5 Max, the same session in the house model: Metal held 90 frames a
-// second at about 30% of one core across all processes; software drawing gave 85 to 89 at about nine cores, and two such
-// jobs at once starved each other on the old laptop. The frames differ by 1 to 6% RMSE (edges and shading), nothing a
+// Playwright suite does). Measured 16 Dec 2026 on an Apple-silicon Mac, the same session and scene both ways: Metal held 90
+// frames a second at about 30% of one core across all processes; software drawing gave 85 to 89 at about nine cores, and
+// two such jobs at once starve each other. The frames differ by 1 to 6% RMSE (edges and shading), nothing a
 // reading of them notices. --gl swiftshader is for a machine without a graphics chip Chromium can use.
 const GL = arg('gl', 'metal');
 if (!['swiftshader', 'metal'].includes(GL)) { console.error('--gl takes swiftshader or metal'); process.exit(1); }
@@ -535,7 +535,6 @@ async function checkerState() {
 const stillRig = async () => { let last = null; for (let i = 0; i < 25; i++) { const rig = await page.evaluate(() => { const r = window.__glossy.rig; return [r.position.x, r.position.z, r.rotation.y]; }); if (last && rig.every((v, k) => Math.abs(v - last[k]) < 0.002)) return rig; last = rig; await page.waitForTimeout(200); } return last; };
 async function runSelfCheck() {
   const t0 = Date.now(), frames0 = await page.evaluate(() => window.__body.frames);
-  await setControls({ thumbSource: THUMB });
   const rig0 = await page.evaluate(() => { const r = window.__glossy.rig; return [r.position.x, r.position.y, r.position.z, r.rotation.y]; });
   for (const [name, clips] of Object.entries(GESTURES)) {
     const i = THUMB === 'meta' ? clips.findIndex((c) => c.meta?.length) : clips.findIndex((c) => (c.expect || c.ours || []).length);
@@ -543,7 +542,7 @@ async function runSelfCheck() {
     const c = clips[i], expected = THUMB === 'meta' ? c.meta.map((m) => m.gesture) : (c.expect || c.ours);
     // each gesture starts where the session began, so that one that carries the wearer into furniture does not hide the next
     await page.evaluate((r) => { const g = window.__glossy; g.rig.position.set(r[0], r[1], r[2]); g.rig.rotation.y = r[3]; }, rig0);
-    const before = await checkerState(), yaw = before.page.head.yaw * Math.PI / 180, fwd = [-Math.sin(yaw), -Math.cos(yaw)];
+    const before = await checkerState(), yaw = before.page.head.yaw * Math.PI / 180 + rig0[3], fwd = [-Math.sin(yaw), -Math.cos(yaw)];   // the gaze on the floor in the scene: the head's yaw in the rig, and the rig's
     const rigA = await stillRig();
     await act({ gesture: { name, clip: i }, wait: 600 }, true);
     const rigB = await stillRig(), after = await checkerState();
@@ -570,9 +569,18 @@ async function runSelfCheck() {
   console.log(`  for an actor's brief, NAMES: ${useful.join(', ') || 'none moved the wearer'}`);
   if (!selfCheck.ok) { console.error(`self-check FAILED, so this emulation is not to be trusted:\n  ${selfCheck.invalid.join('\n  ')}`); await shutdown(); process.exit(1); }
 }
+// The thumb reading is set whether or not the check runs. A page without that control (an older checkout) cannot be
+// told, and travel would not read the thumb as --thumb says: the check fails on it, and without the check it is a warning.
+{
+  const set = await setControls({ thumbSource: THUMB });
+  if (set.thumbSource !== THUMB) {
+    const why = `the page did not take --thumb ${THUMB}: its thumbSource control answered ${JSON.stringify(set.thumbSource)}`;
+    if (SELF_CHECK) selfCheck.invalid.push(why); else console.error(`WARNING: ${why}`);
+  }
+}
 if (SELF_CHECK) {
   if (Object.keys(GESTURES).length) { console.log('self-check: every gesture in the library, once'); await runSelfCheck(); }
-  else { await setControls({ thumbSource: THUMB }); selfCheck.ran = true; }
+  else { selfCheck.ran = true; selfCheck.ok = selfCheck.invalid.length === 0; if (!selfCheck.ok) { console.error(`self-check FAILED:\n  ${selfCheck.invalid.join('\n  ')}`); await shutdown(); process.exit(1); } }
 }
 
 const server = http.createServer(async (req, res) => {
