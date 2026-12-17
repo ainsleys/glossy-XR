@@ -1045,7 +1045,14 @@ const aimAtSign = (page) => page.evaluate(() => {
   const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
   return true;
 });
-const pinch = async (page, side) => { await page.evaluate((side) => window.__xr.hands[side].updatePinchValue(1), side); await page.waitForTimeout(200); await page.evaluate((side) => window.__xr.hands[side].updatePinchValue(0), side); };
+// The emulator reads the pinch once a frame, so a release and the next pinch within one frame are no release at all: the
+// page saw one long pinch and the second pinch did nothing (17 Dec 2026: two runs in four of the pinch control test under
+// Metal, where the next pinch followed the release by 15 ms). A pinch ends only after two frames have shown the release.
+const pinch = async (page, side) => {
+  await page.evaluate((side) => window.__xr.hands[side].updatePinchValue(1), side);
+  await page.waitForTimeout(200);
+  await page.evaluate((side) => { window.__xr.hands[side].updatePinchValue(0); const s = window.__glossy.renderer.xr.getSession(); return s && new Promise((r) => s.requestAnimationFrame(() => s.requestAnimationFrame(r))); }, side);
+};
 const chatShown = (page) => page.evaluate(() => window.__glossy.chat.panel.mesh.visible);
 const listeningToMessage = (page) => page.evaluate(() => window.__glossy.chat.listening);
 const playingNow = (page) => page.evaluate(() => window.__glossy.playingId);
