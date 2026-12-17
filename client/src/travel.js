@@ -42,17 +42,26 @@ function lowObstacle(x, z, floorY) {
 // test for low things looks straight down, which an open bowl or basin lets through: on 16 Dec 2026 the emulated
 // wearer pushed into the 0.68 m brazier of a house model and stood inside it. The knee ray is above the height of a
 // step (STEP_UP), so a step is still climbed. The nearest hit, with the thing's name, or null.
+// The knee ray can start inside a closed low thing when the head is over it (leaning over a chest to look), and the
+// models are drawn on both sides, so it would meet the chest's inside and refuse every way out. A face the ray leaves
+// (its normal along the ray) is therefore not in the way of the knee ray. The hip ray is read as before.
 const PROBE_HEIGHTS = [1.0, 0.5];
 function aheadHit(dir, far, targets) {
   let best = null;
   for (const h of PROBE_HEIGHTS) {
     walkRay.set(_probe.set(_head.x, rig.position.y + h, _head.z), dir); walkRay.far = far;
-    const hit = walkRay.intersectObjects(targets, true).find((x) => x.object.type !== 'GridHelper');
+    const hit = walkRay.intersectObjects(targets, true).find((x) => x.object.type !== 'GridHelper' && (h >= 1.0 || !leaving(x, dir)));
     if (hit && (!best || hit.distance < best.distance)) best = hit;
   }
   return best;
 }
-const nameOf = (hit) => (hit && (hit.object.name || 'something')) || null;
+const leaving = (hit, dir) => !!hit.face && _n.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).dot(dir) > 0;
+/** The name of what a ray hit: the mesh's, or the nearest named thing it is part of (a model's parts are often unnamed). */
+function nameOf(hit) {
+  if (!hit) return null;
+  for (let o = hit.object; o && o.type !== 'Scene'; o = o.parent) if (o.name) return o.name;
+  return 'something';
+}
 // floor height under a point, searching from knee height upward so small steps are climbable
 function floorBelow(pos) {
   const targets = collidables(); if (!targets.length) return null;
@@ -160,8 +169,9 @@ function stepRig(sign) {
     if (hit) { dist = Math.max(0, hit.distance - BODY_RADIUS); blockedBy = nameOf(hit); }
     for (let d = 0.1; d <= dist + 1e-6; d += 0.15) { const low = lowObstacleAhead(_head.x + dir.x * (d + BODY_RADIUS * 0.7), _head.z + dir.z * (d + BODY_RADIUS * 0.7), rig.position.y); if (low) { dist = Math.max(0, d - 0.15); blockedBy = low; break; } }
   }
-  if (dist < 0.05 && sign > 0) learned.blocked = true;   // forward only: the hint for going back follows
-  if (dist < 0.05) { say('status.inTheWay', {}, { hold: 1000 }); log('move', { kind: 'step', by: 0, blocked: true, blockedBy }); return; }
+  if (dist < 0.1 && sign > 0) learned.blocked = true;    // forward only: the hint for going back follows
+  // under a tenth of a metre is a refusal, not a step: a push that stopped at a thing leaves a gap of up to one frame's travel
+  if (dist < 0.1) { say('status.inTheWay', {}, { hold: 1000 }); log('move', { kind: 'step', by: 0, blocked: true, blockedBy }); return; }
   const to = rig.position.clone().addScaledVector(dir, dist);
   const floor = floorBelow(_probe.set(_head.x + dir.x * dist, rig.position.y + EYE_HEIGHT, _head.z + dir.z * dist));
   if (floor !== null) to.y = floor;

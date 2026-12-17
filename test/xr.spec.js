@@ -1821,3 +1821,22 @@ test('in the headset: a push and a step stop at an open basin instead of going i
   expect(await headZ()).toBeCloseTo(z1, 1);
   expect((await moves()).at(-1)).toMatchObject({ kind: 'step', by: 0, blocked: true, blockedBy: 'basin' });
 });
+
+// Leaning over a closed low thing (a chest, a table) puts the knee-height check inside it. The models are drawn on both
+// sides, so the inside of the chest would be in the way of every step. A face the check leaves is not in the way: with
+// the head over a 0.6 m chest, a step back is a whole step.
+const CHEST = { name: 'chest', centre: [0, 0.3, 0.6], size: [0.8, 0.6, 0.8] };
+test('in the headset: with the head over a closed chest, a step back is not refused by the inside of the chest', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { project, face } = await thinRoom(page, request, 'xr-travel-lean', [CHEST]);
+  const moves = async () => { await page.evaluate(() => window.__glossy.log.flush()); return (await (await request.get(`${API}/api/projects/${project.id}/events`)).json()).filter((e) => e.kind === 'move').map((e) => e.data); };
+  await face(0); await page.waitForTimeout(300);
+  await page.evaluate(() => { const el = document.querySelector('#locoMode'); el.value = 'steps'; el.dispatchEvent(new Event('change')); });
+  await page.waitForTimeout(300);
+  const z0 = await page.evaluate(() => window.__glossy.rig.position.z);
+  await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-left'));   // a step back, out from over the chest
+  await expect.poll(() => page.evaluate(() => window.__glossy.rig.position.z), { timeout: 5000 }).toBeGreaterThan(z0 + 0.9);
+  const last = (await moves()).at(-1);
+  expect(last).toMatchObject({ kind: 'step', by: -1 });
+  expect(last.blocked).toBeUndefined(); expect(last.shortenedBy).toBeUndefined();
+});
