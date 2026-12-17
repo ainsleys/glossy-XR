@@ -19,6 +19,7 @@ export class VoiceRecorder {
     this.startedAt = 0;
     this.opening = null;     // the getUserMedia request in flight: a second init() waits on it instead of asking again (and releasing the first stream)
     this.stopping = false;   // between stop() and the clip being built: a start in that time would empty the clip's chunks
+    this.lastStop = null;    // { durationMs, bytes } of the last stop, whether or not it gave a clip
     this.mimeType = PREFERRED.find((t) => window.MediaRecorder?.isTypeSupported(t)) || '';
     this.agc = 'default';    // the autoGainControl constraint: default leaves it out and the browser decides; on or off asks for it. Read at the next stream.
   }
@@ -89,6 +90,7 @@ export class VoiceRecorder {
         clearTimeout(guard); this.stopping = false;
         const blob = new Blob(this.chunks, { type: rec.mimeType || this.mimeType || 'audio/webm' });
         this.chunks = [];
+        this.lastStop = { durationMs, bytes: blob.size };   // what the last stop found, for a caller that gets null: too short, or empty
         resolve(durationMs < 300 || !blob.size ? null : { blob, durationMs });
       };
       const guard = setTimeout(done, 2000);                     // a recorder on a dead track may never report stop
