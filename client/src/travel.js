@@ -134,14 +134,14 @@ function updateGlide() {
 }
 /** One step along the gaze (sign +1 forward, -1 back), shortened by whatever is in the way, landing on the floor there. */
 function settleGlide() { if (!glide) return; rig.position.copy(glide.toPos); rig.rotation.y = glide.toRot; glide = null; }   // a swipe mid-glide: land, then move again, never drop it
-function stepRig(sign) {
+function stepRig(sign, metres = STEP_M) {
   settleGlide();
   headWorld();
   const dir = _fwd.clone().multiplyScalar(sign);
-  let dist = STEP_M;
+  let dist = metres;
   const targets = collidables();
   if (targets.length) {
-    walkRay.set(_probe.set(_head.x, rig.position.y + 1.0, _head.z), dir); walkRay.far = STEP_M + BODY_RADIUS;   // at hip height, from where the person stands
+    walkRay.set(_probe.set(_head.x, rig.position.y + 1.0, _head.z), dir); walkRay.far = metres + BODY_RADIUS;   // at hip height, from where the person stands
     const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
     if (hit) dist = Math.max(0, hit.distance - BODY_RADIUS);
     for (let d = 0.1; d <= dist + 1e-6; d += 0.15) if (lowObstacleAhead(_head.x + dir.x * (d + BODY_RADIUS * 0.7), _head.z + dir.z * (d + BODY_RADIUS * 0.7), rig.position.y)) { dist = Math.max(0, d - 0.15); break; }
@@ -173,9 +173,9 @@ function turnRig(deg) {
 // you, the floor is followed. Speeds are gentle: 0.7, 1.2, 1.8 m/s.
 // Scooter (the wearer, 21 Oct: "looking should only control where you're going while you're actively
 // steering"): a forward swipe is a push along where you are looking at that moment; the push fades
-// over a couple of seconds and carries you about two metres; swipe again to keep going or to change
+// within three seconds and carries you about a metre; swipe again to keep going or to change
 // course (the new push takes the new gaze). Between pushes looking around does not steer. A back
-// swipe, or a thumb tap, brakes. Left and right swipes do nothing here: with the head steering they
+// swipe, or a thumb tap, brakes; at rest it is a short step back. Left and right swipes do nothing here: with the head steering they
 // are not needed, and on the Quest 2 they were the most often misreported gesture (21 Oct: 62 right
 // swipes in a stretch where few were meant), each one then a 30° spin.
 // Turning without a body turn (seated, or a cramped room): two swipes the same way within 700 ms
@@ -193,25 +193,30 @@ function acrossTurn(intent) {
   armedTurn = { gesture: intent, at: now };
   turnRig(sign * TURN_DEG);
 }
-const PUSH = 1.2, PUSH_MAX = 2.0, PUSH_TAU = 1.5;      // m/s per swipe, cap, decay time constant
+// A push fades with a time constant of a second and ends under 0.1 m/s: one push carries about 1.1 m in 2.5 s. Until
+// 17 Dec 2026 it was 1.5 s and 0.03 m/s, about 1.8 m over 5.5 s, most of it a slow creep that the comfort proxies flagged
+// as one long bout and an actor called "not a short way" for placing oneself by a thing. Pushes still add up, to PUSH_MAX.
+const PUSH = 1.2, PUSH_MAX = 2.0, PUSH_TAU = 1.0, PUSH_END = 0.1;      // m/s per swipe, cap, decay time constant, speed at which a push ends
+// A brake at rest is a short step back, a glide like a step, not a reverse push: a reverse push carried the wearer
+// backward for about five seconds, which the comfort proxies flag (backward carriage is among the stronger triggers).
+const BACKUP_M = 0.5;
 let push = 0;                                           // current speed, m/s
 const _pushDir = new THREE.Vector3(0, 0, -1);
-const BACKUP_REST_MS = 800;                             // a brake backs you up only once you have been still this long
+const BACKUP_REST_MS = 800;                             // a brake backs you up only once you have been still this long (after a brake, or after a push faded out)
 let stoppedAt = 0;
 function kick(dir) {
   const now = performance.now();
   if (dir > 0) { headWorld(); _pushDir.copy(_fwd); push = Math.min(PUSH_MAX, Math.max(0, push) + PUSH); stoppedAt = 0; learned.travel = true; }
   else if (Math.abs(push) > 0.05) { push = 0; stoppedAt = now; }   // moving: brake
   else if (stoppedAt && now - stoppedAt < BACKUP_REST_MS) { log('input:ignored', { intent: 'brake', reason: 'just stopped', afterMs: Math.round(now - stoppedAt) }); return; }   // the recogniser fires brakes in bursts (21 Oct: five in 1.5 s); a burst stops you, it does not bounce you back
-  else { headWorld(); _pushDir.copy(_fwd); push = -0.8; stoppedAt = 0; }  // at rest: back up a little, the way you are facing (the wearer, 21 Oct: "I should be able to back up")
-  if (push < 0) learned.back = true;
+  else { stoppedAt = 0; return stepRig(-1, BACKUP_M); }  // at rest: a short step back, the way you are facing (the wearer, 21 Oct: "I should be able to back up"); it logs itself
   log('move', { kind: 'push', by: +push.toFixed(2), dir: [+_pushDir.x.toFixed(2), +_pushDir.z.toFixed(2)] });
 }
 const _vel = new THREE.Vector3();
 function updateCruise(dt) {
   if (!push || !renderer.xr.isPresenting) return;
   push *= Math.exp(-dt / PUSH_TAU);
-  if (Math.abs(push) < 0.03) { push = 0; return; }
+  if (Math.abs(push) < PUSH_END) { push = 0; stoppedAt = performance.now(); return; }   // faded out: a brake in the next moment is a brake that came late, not a step back
   headWorld();
   const v = push;
   _vel.copy(_pushDir).multiplyScalar(v * dt);

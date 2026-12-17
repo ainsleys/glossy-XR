@@ -35,6 +35,7 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 | Finding | How it was seen | Severity |
 |---|---|---|
 | The distance travelled for one thumb swipe varies from about 1 m to nearly 2 m. | Emulated headset runs | Medium |
+| A push used to fade over about five seconds (1.5 s time constant, ending under 0.03 m/s) and a brake at rest was a reverse push of 0.8 m/s: in a 34 s sequence of three pushes, a turn and three back-ups the view was carried 56% of the time, one bout lasted 5.7 s, and 8.6 s of it was backward. With a push fading over a second and ending at 0.1 m/s (about 1.1 m) and the back-up a half-metre glide of 220 ms: 25%, 2.5 s, 0.9 s backward. The glides are counted as jolts (24 against 11): a short dash in place of a long slow carriage is the trade, and the jolt count is a proxy that reads a glide as a jolt, not a measure of discomfort. | Emulated headset runs with the comfort proxies, 17 Dec 2026 | Design choice, measured |
 | The wearer can stand inside a low tray and can enter a narrow gap between chairs. This is partly a property of the model. | Emulated headset run | Low |
 | One run reported that, for one frame after travel, the view still faced the old direction. | Not yet reproduced | Unknown |
 
