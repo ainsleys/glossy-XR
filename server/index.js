@@ -67,7 +67,9 @@ function queueTranscription(record) {
     const a = db.annotations.get(record.project, record.id), p = db.projects.get(record.project);
     return !!(a && a.consent && a.cloudConsent && p?.cloudFallback);
   };
-  transcriber.enqueue(record.id, file, { language, allowCloud }, (err, result) => {
+  // the names of the objects that came near the head ray during the note go to Whisper as a prompt, so it spells them as the model does
+  const names = (record.nearObjects || []).map((o) => o?.objectId).filter(Boolean);
+  transcriber.enqueue(record.id, file, { language, allowCloud, names }, (err, result) => {
     const cur = db.annotations.get(record.project, record.id);
     if (!cur) return;                                        // deleted while queued
     const unclear = err ? null : unclearReason(result.text);      // the model looped, or transcribed silence as a subtitle credit: keep the raw text in meta, store no transcript

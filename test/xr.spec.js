@@ -1681,6 +1681,116 @@ test('in the headset: a note about a thin object in front of a wall attaches to 
   await thinNotes(page, request, 'xr-thin');
 });
 
+// The status panel hangs below the line of sight. Looking down at a table or the floor put it on the thing looked at
+// (16 Dec 2026), so past 25 degrees down it moves above the line of sight, and it comes back below only once the head
+// rises past 15 degrees down. panelY is the panel's height in the camera's frame.
+const panelY = (page) => page.evaluate(() => window.__glossy.xrPanel.mesh.position.y);
+test('in the headset: the status panel moves above the line of sight when the head looks down, and back below when it rises', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { face } = await thinRoom(page, request, 'xr-panel-up', [VASE]);
+  await expect.poll(() => page.evaluate(() => window.__glossy.session.listening), { timeout: 15_000 }).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.mesh.visible), { timeout: 10_000 }).toBe(true);   // the listening sign is on it
+  await face(0, 0); await page.waitForTimeout(400);
+  expect(await panelY(page)).toBeLessThan(-0.15);
+  await face(0, -35); await page.waitForTimeout(400);
+  expect(await panelY(page)).toBeGreaterThan(0.15);
+  await face(0, -22); await page.waitForTimeout(400);
+  expect(await panelY(page)).toBeGreaterThan(0.15);            // 22 degrees down is not yet past the way back
+  await face(0, 0); await page.waitForTimeout(400);
+  expect(await panelY(page)).toBeLessThan(-0.15);
+  await face(0, -22); await page.waitForTimeout(400);
+  expect(await panelY(page)).toBeLessThan(-0.15);              // nor past the way up
+  expect(await page.evaluate(() => window.__glossy.xrPanel.mesh.visible)).toBe(true);
+});
+
+// While the always-on recording listens, a small grey mark shows where the head is aimed, where a note would go: a
+// first-time wearer took the target to be the exact centre of the view (16 Dec 2026). When a voice begins it is the
+// red cursor. Where the cone takes a thin object beside the ray, the mark and the cursor sit on that object.
+const cursorNow = (page) => page.evaluate(() => {
+  const g = window.__glossy, hit = g.aimPoint(g.camera).point;
+  return { ...g.cursor, hit: hit.toArray() };
+});
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const nearBox = (p, { centre, size }, tol) => p.every((v, i) => Math.abs(v - centre[i]) <= size[i] / 2 + tol);
+test('in the headset, always recording: an aim mark shows where the head is aimed while the page listens, and becomes the red cursor when a voice begins', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const { face, mic } = await thinRoom(page, request, 'xr-aim-mark', [VASE]);
+  await face(-20); await page.waitForTimeout(400);             // the wall, 20 degrees right of the vase
+  await expect.poll(() => page.evaluate(() => window.__glossy.session.listening), { timeout: 15_000 }).toBe(true);
+  await expect.poll(async () => { const c = await cursorNow(page); return c.visible && c.kind; }, { timeout: 10_000 }).toBe('aim');
+  const wall = await cursorNow(page);
+  expect(dist(wall.position, wall.hit), JSON.stringify(wall)).toBeLessThan(0.05);
+  expect(wall.hit[2]).toBeCloseTo(-3, 1);                      // the hit is on the wall
+  expect(wall.scale).toBe(0.5);
+  // 8 s of silence: the listening clip is begun again every few seconds, and the mark stays on through every restart
+  const watch = await page.evaluate(() => new Promise((res) => {
+    const g = window.__glossy, starts = new Set([g.recorder.startedAt]); let off = 0, n = 0;
+    const id = setInterval(() => { starts.add(g.recorder.startedAt); n++; if (!(g.cursor.visible && g.cursor.kind === 'aim')) off++; }, 20);
+    setTimeout(() => { clearInterval(id); res({ starts: starts.size, off, n }); }, 8000);
+  }));
+  expect(watch.starts, JSON.stringify(watch)).toBeGreaterThanOrEqual(3);
+  expect(watch.off, JSON.stringify(watch)).toBe(0);
+  await mic(true);
+  await expect.poll(() => page.evaluate(() => window.__glossy.session.speaking), { timeout: 15_000, intervals: [50] }).toBe(true);
+  await expect.poll(async () => { const c = await cursorNow(page); return c.visible && c.kind; }, { timeout: 2000 }).toBe('record');
+  expect((await cursorNow(page)).scale).toBe(1);
+  await mic(false);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
+});
+// The mark hides while a note plays and while the chat panel shows, and comes back after the note.
+const aimShown = async (page) => { const c = await page.evaluate(() => window.__glossy.cursor); return c.visible && c.kind === 'aim'; };
+test('in the headset, always recording: the aim mark hides while a note plays and while the chat panel shows', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const { project, face, speak } = await thinRoom(page, request, 'xr-aim-mark-hide', [VASE]);
+  await face(-20); await page.waitForTimeout(400);
+  await expect.poll(() => page.evaluate(() => window.__glossy.session.listening), { timeout: 15_000 }).toBe(true);
+  const note = await speak();
+  await expect.poll(() => aimShown(page), { timeout: 10_000 }).toBe(true);
+  // the note plays: the mark is off on every sample while it plays
+  const playing = await page.evaluate(async (id) => {
+    const g = window.__glossy, m = g.markers.get(id), sleep = (n) => new Promise((r) => setTimeout(r, n));
+    while (!m.sound.buffer) await sleep(20);
+    g.play(id);
+    let on = 0, n = 0; const t0 = performance.now();
+    await sleep(100);                                          // the frame after play() hides it
+    while (g.playingId === id && performance.now() - t0 < 1500) { n++; if (g.cursor.visible) on++; await sleep(20); }
+    return { on, n };
+  }, note.id);
+  expect(playing.n, JSON.stringify(playing)).toBeGreaterThan(5);
+  expect(playing.on, JSON.stringify(playing)).toBe(0);
+  await page.evaluate(() => window.__glossy.play(window.__glossy.playingId));   // stop it
+  await expect.poll(() => aimShown(page), { timeout: 10_000 }).toBe(true);
+  // a reply from the laptop shows the chat panel: the mark goes while it shows
+  expect((await reply(request, project, 'hello there')).status()).toBe(201);
+  await expect.poll(() => chatShown(page)).toBe(true);
+  await frames(page, 5);
+  const chat = await page.evaluate(async () => {
+    const g = window.__glossy, sleep = (n) => new Promise((r) => setTimeout(r, n));
+    let on = 0, n = 0;
+    for (let i = 0; i < 50 && g.chat.panel.mesh.visible; i++) { n++; if (g.cursor.visible) on++; await sleep(20); }
+    return { on, n };
+  });
+  expect(chat.n, JSON.stringify(chat)).toBeGreaterThan(5);
+  expect(chat.on, JSON.stringify(chat)).toBe(0);
+});
+test('in the headset, always recording: with a thin object 5 degrees beside the head ray, the aim mark and the cursor sit on the object, not the wall', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const { face, mic } = await thinRoom(page, request, 'xr-aim-mark-thin', [VASE]);
+  await face(5); await page.waitForTimeout(400);               // the centre ray passes the vase's pole and hits the wall
+  await expect.poll(() => page.evaluate(() => window.__glossy.session.listening), { timeout: 15_000 }).toBe(true);
+  await expect.poll(async () => { const c = await cursorNow(page); return c.visible && c.kind; }, { timeout: 10_000 }).toBe('aim');
+  const aimed = await cursorNow(page);
+  expect(nearBox(aimed.position, POLE, 0.05), JSON.stringify(aimed)).toBe(true);
+  expect(dist(aimed.position, aimed.hit)).toBeGreaterThan(0.5);   // not on the wall behind
+  await mic(true);
+  await expect.poll(() => page.evaluate(() => window.__glossy.session.speaking), { timeout: 15_000, intervals: [50] }).toBe(true);
+  await expect.poll(async () => { const c = await cursorNow(page); return c.visible && c.kind; }, { timeout: 2000 }).toBe('record');
+  const recording = await cursorNow(page);
+  expect(nearBox(recording.position, POLE, 0.05), JSON.stringify(recording)).toBe(true);
+  await mic(false);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
+});
+
 // Opening another project and coming back loads the same model again, with the same ids and positions. The objects
 // found before were those of the first load: the cone did not run, and a note 5 degrees beside the vase stayed on the
 // wall. The page has found the objects once in the headset, and leaves the headset before the other project opens.
