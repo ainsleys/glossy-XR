@@ -432,7 +432,7 @@ function pickForPinch(source) {
   const taken = (id, why) => { log('pinch', { hand: source.userData.handedness, hit, on: h?.id ?? null, onMs: h ? Math.round(now - h.since) : null, was: h?.was?.id ?? null, leftMs: h?.was ? Math.round(now - h.was.left) : null, hands: handsPresent(), mode: recordMode(), took: id, why }); return id; };
   if (!handsPresent() || recordMode() === 'pinch' || !h || now - h.seen > HOLD_MS) return taken(hit, 'now');   // no memory, or a stale one (frames stalled)
   const w = h.was;
-  if (hit === h.id) {   // the ray is where the hover pass last saw it
+  if (hit && hit === h.id) {   // the ray is on the mark the hover pass last saw it on (on nothing, as both, is not a match: the mark just left still counts below)
     if (hit && w && live(w.id) && now - w.left < SETTLE_MS) return taken(w.id, 'held');   // onto this neighbour a moment ago, off a mark held on purpose: a slip
     return taken(hit, 'now');
   }
