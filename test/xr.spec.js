@@ -1170,6 +1170,58 @@ test('the headset panel: with no room, the unread-message sign is still drawn, a
   expect(full.target).not.toBeNull();
 });
 
+// The pinch's pick when the ray leaves the note in the same frame as the pinch (17 Dec 2026: in the emulated headset two of
+// six replays of one real pinch missed this way). The hover pass, which writes the ray's memory, runs after the select in
+// a frame, so the memory still has the ray on the note while the pinch reads it off: a note the ray held for a quarter
+// second is the pinch's. The ray is moved and the pick read in one script, with no frame between.
+test('in the headset with hands: a pinch takes the note the ray held when the ray leaves it in the same frame', async ({ page, request }) => {
+  const { id } = await savedNote(page, request, 'xr-pinch-same-frame');
+  await place(page, [0.2, 0.3, 1.5]);
+  await page.evaluate((id) => {
+    const g = window.__glossy, m = g.markers.get(id), V = g.camera.position.constructor, M = g.camera.matrix.constructor, Q = g.camera.quaternion.constructor;
+    const p = m.mesh.getWorldPosition(new V()), from = p.clone().add(new V(0.1, 0.25, 1.0));
+    const q = new Q().setFromRotationMatrix(new M().lookAt(from, p, new V(0, 1, 0)));
+    const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
+  }, id);
+  await expect.poll(() => pickOf(page, 'right')).toBe(id);
+  await page.waitForTimeout(500);                                 // held longer than the quarter second the memory asks
+  const r = await page.evaluate((id) => {
+    const g = window.__glossy; let c = null; for (let i = 0; i < 2; i++) if (g.renderer.xr.getController(i).userData.handedness === 'right') c = g.renderer.xr.getController(i);
+    const M = g.camera.matrix.constructor;                        // a controller's pose is its matrix (matrixAutoUpdate is off)
+    c.matrix.multiply(new M().makeRotationY(12 * Math.PI / 180)); c.updateMatrixWorld(true);   // 12 degrees off: past the 7 degrees a chosen mark is kept
+    const pick = g.pickForPinch(c), aim = g.aimMarker(c);
+    return { pick, aim };
+  }, id);
+  expect(r.aim).toBeNull();                                        // the ray is off the note
+  expect(r.pick).toBe(id);                                         // and the pinch still takes it
+});
+
+// Moving from one note to its neighbour on purpose: the pinch is the neighbour's once the ray has rested on it (about
+// 170 ms here, against a 100 ms window for a slip). Until 17 Dec 2026 the window was 250 ms, and a pinch 200 to 300 ms
+// after arriving on the neighbour played the note the ray came from; this test fails with that window.
+test('in the headset with hands: a pinch on a neighbour the ray moved to on purpose plays the neighbour, not the note before', async ({ page, request }) => {
+  const { project, id: first } = await savedNote(page, request, 'xr-pinch-neighbour');
+  const at = await page.evaluate(() => { const [m] = window.__glossy.markers.values(); return m.record.anchor; });
+  const { writeToneWav } = await import('./fixtures/tone.js');
+  const wav = writeToneWav(path.join(os.tmpdir(), 'glossy-neighbour-2s.wav'), 2);
+  const res = await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: {
+    audio: { name: 'clip.wav', mimeType: 'audio/wav', buffer: fs.readFileSync(wav) }, x: String(at.x + 0.4), y: String(at.y), z: String(at.z), author: 'Second', consent: 'true', durationMs: '2000',
+  } });
+  const second = (await res.json()).id;
+  await expect.poll(() => page.evaluate((id) => !!window.__glossy.markers.get(id)?.sound.buffer, second), { timeout: 10_000 }).toBe(true);
+  await place(page, [0.2, 0.3, 1.5]);
+  const aimOn = (id) => page.evaluate((id) => {
+    const g = window.__glossy, m = g.markers.get(id), V = g.camera.position.constructor, M = g.camera.matrix.constructor, Q = g.camera.quaternion.constructor;
+    const p = m.mesh.getWorldPosition(new V()), from = p.clone().add(new V(0.1, 0.25, 1.0));
+    const q = new Q().setFromRotationMatrix(new M().lookAt(from, p, new V(0, 1, 0)));
+    const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
+  }, id);
+  await aimOn(first); await expect.poll(() => pickOf(page, 'right')).toBe(first); await page.waitForTimeout(500);   // held: the memory has the first
+  await aimOn(second); await expect.poll(() => pickOf(page, 'right')).toBe(second); await page.waitForTimeout(160);   // the memory is written a frame after the pick is seen: well past 100 ms, well short of the old 250
+  const pick = await page.evaluate(() => { const g = window.__glossy; for (let i = 0; i < 2; i++) { const c = g.renderer.xr.getController(i); if (c.userData.handedness === 'right') return g.pickForPinch(c); } });
+  expect(pick).toBe(second);
+});
+
 test('in the headset with hands: a right pinch starts a note and a second one stops it; a pinch on another note moves to it; a note that has ended starts again from the start', async ({ page, request }) => {
   test.setTimeout(120_000);
   const { project, id: first, events } = await savedNote(page, request, 'xr-pinch-control');
@@ -1191,7 +1243,10 @@ test('in the headset with hands: a right pinch starts a note and a second one st
     const q = new Q().setFromRotationMatrix(new M().lookAt(from, p, new V(0, 1, 0)));
     const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
   }, id);
-  const onNote = async (id) => { await aimOn(id); await expect.poll(() => pickOf(page, 'right')).toBe(id); await expect.poll(async () => (await drawn(page)).status).toMatch(/— pinch to (play|stop)$/); };
+  // A person settles on a note before pinching. Within 100 ms of arriving the pinch still goes to the note the ray just
+  // left (a slip during the pinch), and this test used to pinch 200 to 300 ms after arriving, on either side of the old
+  // 250 ms window: it failed one run in two (17 Dec 2026).
+  const onNote = async (id) => { await aimOn(id); await expect.poll(() => pickOf(page, 'right')).toBe(id); await expect.poll(async () => (await drawn(page)).status).toMatch(/— pinch to (play|stop)$/); await page.waitForTimeout(300); };
   // In the page, every 10 ms: the most notes heard at once.
   await page.evaluate(() => { const g = window.__glossy; window.__mostPlaying = 0; setInterval(() => { const n = [...g.markers.values()].filter((m) => m.sound.isPlaying).length; if (n > window.__mostPlaying) window.__mostPlaying = n; }, 10); });
 
