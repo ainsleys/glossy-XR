@@ -1170,6 +1170,32 @@ test('the headset panel: with no room, the unread-message sign is still drawn, a
   expect(full.target).not.toBeNull();
 });
 
+// The pinch's pick when the ray leaves the note in the same frame as the pinch (17 Dec 2026: in the emulated headset two of
+// six replays of one real pinch missed this way). The hover pass, which writes the ray's memory, runs after the select in
+// a frame, so the memory still has the ray on the note while the pinch reads it off: a note the ray held for a quarter
+// second is the pinch's. The ray is moved and the pick read in one script, with no frame between.
+test('in the headset with hands: a pinch takes the note the ray held when the ray leaves it in the same frame', async ({ page, request }) => {
+  const { id } = await savedNote(page, request, 'xr-pinch-same-frame');
+  await place(page, [0.2, 0.3, 1.5]);
+  await page.evaluate((id) => {
+    const g = window.__glossy, m = g.markers.get(id), V = g.camera.position.constructor, M = g.camera.matrix.constructor, Q = g.camera.quaternion.constructor;
+    const p = m.mesh.getWorldPosition(new V()), from = p.clone().add(new V(0.1, 0.25, 1.0));
+    const q = new Q().setFromRotationMatrix(new M().lookAt(from, p, new V(0, 1, 0)));
+    const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
+  }, id);
+  await expect.poll(() => pickOf(page, 'right')).toBe(id);
+  await page.waitForTimeout(500);                                 // held longer than the quarter second the memory asks
+  const r = await page.evaluate((id) => {
+    const g = window.__glossy; let c = null; for (let i = 0; i < 2; i++) if (g.renderer.xr.getController(i).userData.handedness === 'right') c = g.renderer.xr.getController(i);
+    const M = g.camera.matrix.constructor;                        // a controller's pose is its matrix (matrixAutoUpdate is off)
+    c.matrix.multiply(new M().makeRotationY(12 * Math.PI / 180)); c.updateMatrixWorld(true);   // 12 degrees off: past the 7 degrees a chosen mark is kept
+    const pick = g.pickForPinch(c), aim = g.aimMarker(c);
+    return { pick, aim };
+  }, id);
+  expect(r.aim).toBeNull();                                        // the ray is off the note
+  expect(r.pick).toBe(id);                                         // and the pinch still takes it
+});
+
 test('in the headset with hands: a right pinch starts a note and a second one stops it; a pinch on another note moves to it; a note that has ended starts again from the start', async ({ page, request }) => {
   test.setTimeout(120_000);
   const { project, id: first, events } = await savedNote(page, request, 'xr-pinch-control');

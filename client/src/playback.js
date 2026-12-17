@@ -410,18 +410,28 @@ const playsNotes = (source) => source.userData.handedness !== 'left';
 // held for a quarter second keeps that hand's pinch for half a second after the ray slips off it. The memory is
 // used only where a pinch cannot start a recording (hands, with the wrist microphone or the voice as the way to
 // record); with controllers, or with the pinch as the way to record, the pinch acts on what the ray is on now.
+// The memory is written by the hover pass, once a frame. The select arrives before that pass, so when the ray leaves the
+// mark in the same frame as the pinch, the memory has not seen it go: the pinch reads the ray off the mark and the
+// memory still on it (17 Dec 2026: in the emulated headset, two of six replays of one real pinch missed this way, the
+// other four had the slip a frame earlier and were saved). A mark the ray is still on in the memory, held a quarter
+// second, is therefore the pinch's as well.
 const aimMemory = new Map();                            // controller -> { id, since, was: { id, until } }
+const HOLD_MS = 250, KEEP_MS = 500;
 function rememberAim(source, now) {
   let h = aimMemory.get(source); if (!h) aimMemory.set(source, h = { id: null, since: 0, was: null });
   const id = aimMarker(source);
-  if (id !== h.id) { if (h.id && now - h.since > 250) h.was = { id: h.id, until: now + 500 }; h.id = id; h.since = now; }
+  if (id !== h.id) { if (h.id && now - h.since > HOLD_MS) h.was = { id: h.id, until: now + KEEP_MS }; h.id = id; h.since = now; }
   return id;
 }
 function pickForPinch(source) {
   const now = performance.now(), hit = aimMarker(source), h = aimMemory.get(source);
-  if (!handsPresent() || recordMode() === 'pinch' || !h?.was) return hit;
-  if (now < h.was.until && markers.has(h.was.id) && hit !== h.was.id && now - h.since < 250) return h.was.id;   // slipped off a held mark a moment ago, onto nothing or onto a neighbour
-  return hit;
+  // The log says what the pinch saw: the mark under the ray now, the one the memory has the ray on and for how long, the
+  // one it slipped off a moment ago, and which the pinch took, so a missed pinch in a trace can be read without guessing.
+  const taken = (id, why) => { log('pinch', { hand: source.userData.handedness, hit, on: h?.id ?? null, onMs: h ? Math.round(now - h.since) : null, was: h?.was?.id ?? null, hands: handsPresent(), mode: recordMode(), took: id, why }); return id; };
+  if (!handsPresent() || recordMode() === 'pinch' || !h) return taken(hit, 'now');
+  if (hit !== h.id && h.id && markers.has(h.id) && now - h.since > HOLD_MS) return taken(h.id, 'left this frame');   // the ray left a held mark in this very frame
+  if (h.was && now < h.was.until && markers.has(h.was.id) && hit !== h.was.id && now - h.since < HOLD_MS) return taken(h.was.id, 'held');   // slipped off a held mark a moment ago, onto nothing or onto a neighbour
+  return taken(hit, 'now');
 }
 let hoverId = null;
 function updateHover() {
