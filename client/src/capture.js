@@ -373,7 +373,12 @@ async function endMessage() {
   const started = messaging.startedAt; messaging = null;
   showChat();                                                   // the panel stays up while the message is stopped and sent
   const clip = await recorder.stop();
-  if (!clip) { say('status.nothingHeard', {}, { hold: 2000 }); return; }
+  if (!clip) {   // under 300 ms (a second pinch right after the first, as happens) or nothing in it: logged, not sent. The
+    // wearer is told "nothing heard" in both cases; a line of its own for the short case waits for a Turkish reader's sign-off.
+    const ms = recorder.lastStop?.durationMs ?? 0;
+    log('chat:discarded', { reason: ms > 0 && ms < 300 ? 'short' : 'empty', ms });
+    say('status.nothingHeard', {}, { hold: 2000 }); return;
+  }
   const local = { id: 'local-' + Date.now(), role: 'visitor', text: '', status: 'pending', mine: true };
   chatPanel.messages.push(local); showChat();
   say('status.sent', {}, { hold: 1500 });

@@ -1086,6 +1086,7 @@ test('in the headset: with a reply on the chat panel, a right pinch whose ray cr
   // the panel hides once its time has passed, not before, and stays hidden
   const hide = await untilChatHides(page);
   expect(hide.showMs).toBe(8000);                                // four words: the shortest time
+  expect(Number.isFinite(hide.elapsed)).toBe(true);
   expect(hide.elapsed).toBeGreaterThanOrEqual(hide.showMs);
   await frames(page);
   expect(await chatShown(page)).toBe(false);
@@ -1112,9 +1113,12 @@ test('in the headset: while a message records, a right pinch on the chat panel s
   await frames(page, 5);
   expect(await playingNow(page)).toBeNull();
   expect(await listeningToMessage(page)).toBe(true);
+  // a message under 300 ms is too short to send; at 90 frames a second the steps above take less than that (17 Dec 2026, under Metal)
+  await page.waitForFunction(() => { const r = window.__glossy.recorder; return r.isRecording && performance.now() - r.startedAt > 400; });
   await pinch(page, 'right');
   await expect.poll(() => listeningToMessage(page), { timeout: 5000 }).toBe(false);
   await expect.poll(async () => (await events()).some((e) => e.kind === 'chat:sent'), { timeout: 15_000 }).toBe(true);
+  expect((await events()).find((e) => e.kind === 'chat:sent').data.ms).toBeGreaterThanOrEqual(300);
   expect(await playingNow(page)).toBeNull();
   expect((await events()).some((e) => e.kind === 'play:start')).toBe(false);
 });
@@ -1129,6 +1133,7 @@ test('in the headset: a long reply stays longer; once it hides a sign says so, a
   expect((await drawn(page)).sign).not.toBe(unreadSign(1));       // no sign while the panel shows
   const hide = await untilChatHides(page);
   expect(hide.showMs).toBe(30 * 350);                            // 350 ms a word, longer than 8 s
+  expect(Number.isFinite(hide.elapsed)).toBe(true);
   expect(hide.elapsed).toBeGreaterThanOrEqual(hide.showMs);
   await expect.poll(async () => (await drawn(page)).sign).toBe(unreadSign(1));
   // a right pinch at nothing does not open it
@@ -1145,6 +1150,7 @@ test('in the headset: a long reply stays longer; once it hides a sign says so, a
   expect(await listeningToMessage(page)).toBe(false);             // that pinch did nothing else
   expect((await events()).some((e) => e.kind === 'chat:listen' || e.kind === 'play:start')).toBe(false);
   const again = await untilChatHides(page);
+  expect(Number.isFinite(again.elapsed)).toBe(true);
   expect(again.elapsed).toBeGreaterThanOrEqual(30 * 350);
   expect((await drawn(page)).sign).not.toBe(unreadSign(1));       // read: no sign
 });
@@ -1152,6 +1158,8 @@ test('in the headset: a long reply stays longer; once it hides a sign says so, a
 test('in the headset: a reply that comes while a note plays does not show the chat panel; the sign shows it is there', async ({ page, request }) => {
   test.setTimeout(90_000);
   const { project, id } = await savedNote(page, request, 'xr-chat-during-play');
+  // the panel has never been shown: its show time must not read as "just now" while the page clock is young (it did, as 0, under Metal)
+  expect(await page.evaluate(() => window.__glossy.chat.panel.shownAt === -Infinity)).toBe(true);
   await place(page, [0, 0.3, 1.5]);
   await page.evaluate((id) => window.__glossy.play(id), id);
   await expect.poll(async () => (await drawn(page)).status).toMatch(/^▶ /);
@@ -1202,6 +1210,36 @@ test('in the headset with hands: a pinch takes the note the ray held when the ra
   }, id);
   expect(r.aim).toBeNull();                                        // the ray is off the note
   expect(r.pick).toBe(id);                                         // and the pinch still takes it
+});
+
+// The ray left the note for nothing a few frames before the select, as a fast pinch swings it: the memory holds the note
+// for a quarter second. Found 17 Dec 2026 in the recorded-pinch measurement: with the ray on nothing the memory's "on"
+// was nothing too, that read as "still where it was", and the note it had just left was never consulted.
+test('in the headset with hands: a pinch takes the note the ray left for nothing a few frames before', async ({ page, request }) => {
+  const { id, events } = await savedNote(page, request, 'xr-pinch-left-for-nothing');
+  await place(page, [0.2, 0.3, 1.5]);
+  await page.evaluate((id) => {
+    const g = window.__glossy, m = g.markers.get(id), V = g.camera.position.constructor, M = g.camera.matrix.constructor, Q = g.camera.quaternion.constructor;
+    const p = m.mesh.getWorldPosition(new V()), from = p.clone().add(new V(0.1, 0.25, 1.0));
+    const q = new Q().setFromRotationMatrix(new M().lookAt(from, p, new V(0, 1, 0)));
+    const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
+  }, id);
+  await expect.poll(() => pickOf(page, 'right')).toBe(id);
+  await page.waitForTimeout(500);                                 // held longer than the quarter second the memory asks
+  await page.evaluate(() => {                                     // the hand swings 12 degrees, onto nothing
+    const g = window.__glossy, h = window.__xr.hands.right, V = g.camera.position.constructor, Q = g.camera.quaternion.constructor;
+    const q = new Q(h.quaternion.x, h.quaternion.y, h.quaternion.z, h.quaternion.w).multiply(new Q().setFromAxisAngle(new V(0, 1, 0), 12 * Math.PI / 180));
+    h.quaternion.set(q.x, q.y, q.z, q.w);
+  });
+  await frames(page, 3);                                          // the hover pass has seen the ray on nothing
+  const r = await page.evaluate(() => {
+    const g = window.__glossy; let c = null; for (let i = 0; i < 2; i++) if (g.renderer.xr.getController(i).userData.handedness === 'right') c = g.renderer.xr.getController(i);
+    return { pick: g.pickForPinch(c), aim: g.aimMarker(c) };
+  });
+  expect(r.aim).toBeNull();                                        // the ray is off the note
+  expect(r.pick).toBe(id);                                         // and the pinch, within a quarter second, still takes it
+  // by the memory of the mark it left, with the hover pass having seen the ray on nothing: not by the same-frame path
+  await expect.poll(async () => (await events()).filter((e) => e.kind === 'pinch').at(-1)?.data).toMatchObject({ took: id, why: 'held', on: null, hit: null });
 });
 
 // Moving from one note to its neighbour on purpose: the pinch is the neighbour's once the ray has rested on it (about
