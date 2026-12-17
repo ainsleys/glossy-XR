@@ -1086,6 +1086,7 @@ test('in the headset: with a reply on the chat panel, a right pinch whose ray cr
   // the panel hides once its time has passed, not before, and stays hidden
   const hide = await untilChatHides(page);
   expect(hide.showMs).toBe(8000);                                // four words: the shortest time
+  expect(Number.isFinite(hide.elapsed)).toBe(true);
   expect(hide.elapsed).toBeGreaterThanOrEqual(hide.showMs);
   await frames(page);
   expect(await chatShown(page)).toBe(false);
@@ -1112,9 +1113,12 @@ test('in the headset: while a message records, a right pinch on the chat panel s
   await frames(page, 5);
   expect(await playingNow(page)).toBeNull();
   expect(await listeningToMessage(page)).toBe(true);
+  // a message under 300 ms is too short to send; at 90 frames a second the steps above take less than that (17 Dec 2026, under Metal)
+  await page.waitForFunction(() => { const r = window.__glossy.recorder; return r.isRecording && performance.now() - r.startedAt > 400; });
   await pinch(page, 'right');
   await expect.poll(() => listeningToMessage(page), { timeout: 5000 }).toBe(false);
   await expect.poll(async () => (await events()).some((e) => e.kind === 'chat:sent'), { timeout: 15_000 }).toBe(true);
+  expect((await events()).find((e) => e.kind === 'chat:sent').data.ms).toBeGreaterThanOrEqual(300);
   expect(await playingNow(page)).toBeNull();
   expect((await events()).some((e) => e.kind === 'play:start')).toBe(false);
 });
@@ -1129,6 +1133,7 @@ test('in the headset: a long reply stays longer; once it hides a sign says so, a
   expect((await drawn(page)).sign).not.toBe(unreadSign(1));       // no sign while the panel shows
   const hide = await untilChatHides(page);
   expect(hide.showMs).toBe(30 * 350);                            // 350 ms a word, longer than 8 s
+  expect(Number.isFinite(hide.elapsed)).toBe(true);
   expect(hide.elapsed).toBeGreaterThanOrEqual(hide.showMs);
   await expect.poll(async () => (await drawn(page)).sign).toBe(unreadSign(1));
   // a right pinch at nothing does not open it
@@ -1145,6 +1150,7 @@ test('in the headset: a long reply stays longer; once it hides a sign says so, a
   expect(await listeningToMessage(page)).toBe(false);             // that pinch did nothing else
   expect((await events()).some((e) => e.kind === 'chat:listen' || e.kind === 'play:start')).toBe(false);
   const again = await untilChatHides(page);
+  expect(Number.isFinite(again.elapsed)).toBe(true);
   expect(again.elapsed).toBeGreaterThanOrEqual(30 * 350);
   expect((await drawn(page)).sign).not.toBe(unreadSign(1));       // read: no sign
 });
@@ -1152,6 +1158,8 @@ test('in the headset: a long reply stays longer; once it hides a sign says so, a
 test('in the headset: a reply that comes while a note plays does not show the chat panel; the sign shows it is there', async ({ page, request }) => {
   test.setTimeout(90_000);
   const { project, id } = await savedNote(page, request, 'xr-chat-during-play');
+  // the panel has never been shown: its show time must not read as "just now" while the page clock is young (it did, as 0, under Metal)
+  expect(await page.evaluate(() => window.__glossy.chat.panel.shownAt === -Infinity)).toBe(true);
   await place(page, [0, 0.3, 1.5]);
   await page.evaluate((id) => window.__glossy.play(id), id);
   await expect.poll(async () => (await drawn(page)).status).toMatch(/^▶ /);
