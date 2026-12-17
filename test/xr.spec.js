@@ -1204,6 +1204,36 @@ test('in the headset with hands: a pinch takes the note the ray held when the ra
   expect(r.pick).toBe(id);                                         // and the pinch still takes it
 });
 
+// The ray left the note for nothing a few frames before the select, as a fast pinch swings it: the memory holds the note
+// for a quarter second. Found 17 Dec 2026 in the recorded-pinch measurement: with the ray on nothing the memory's "on"
+// was nothing too, that read as "still where it was", and the note it had just left was never consulted.
+test('in the headset with hands: a pinch takes the note the ray left for nothing a few frames before', async ({ page, request }) => {
+  const { id, events } = await savedNote(page, request, 'xr-pinch-left-for-nothing');
+  await place(page, [0.2, 0.3, 1.5]);
+  await page.evaluate((id) => {
+    const g = window.__glossy, m = g.markers.get(id), V = g.camera.position.constructor, M = g.camera.matrix.constructor, Q = g.camera.quaternion.constructor;
+    const p = m.mesh.getWorldPosition(new V()), from = p.clone().add(new V(0.1, 0.25, 1.0));
+    const q = new Q().setFromRotationMatrix(new M().lookAt(from, p, new V(0, 1, 0)));
+    const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
+  }, id);
+  await expect.poll(() => pickOf(page, 'right')).toBe(id);
+  await page.waitForTimeout(500);                                 // held longer than the quarter second the memory asks
+  await page.evaluate(() => {                                     // the hand swings 12 degrees, onto nothing
+    const g = window.__glossy, h = window.__xr.hands.right, V = g.camera.position.constructor, Q = g.camera.quaternion.constructor;
+    const q = new Q(h.quaternion.x, h.quaternion.y, h.quaternion.z, h.quaternion.w).multiply(new Q().setFromAxisAngle(new V(0, 1, 0), 12 * Math.PI / 180));
+    h.quaternion.set(q.x, q.y, q.z, q.w);
+  });
+  await frames(page, 3);                                          // the hover pass has seen the ray on nothing
+  const r = await page.evaluate(() => {
+    const g = window.__glossy; let c = null; for (let i = 0; i < 2; i++) if (g.renderer.xr.getController(i).userData.handedness === 'right') c = g.renderer.xr.getController(i);
+    return { pick: g.pickForPinch(c), aim: g.aimMarker(c) };
+  });
+  expect(r.aim).toBeNull();                                        // the ray is off the note
+  expect(r.pick).toBe(id);                                         // and the pinch, within a quarter second, still takes it
+  // by the memory of the mark it left, with the hover pass having seen the ray on nothing: not by the same-frame path
+  await expect.poll(async () => (await events()).filter((e) => e.kind === 'pinch').at(-1)?.data).toMatchObject({ took: id, why: 'held', on: null, hit: null });
+});
+
 // Moving from one note to its neighbour on purpose: the pinch is the neighbour's once the ray has rested on it (about
 // 170 ms here, against a 100 ms window for a slip). Until 17 Dec 2026 the window was 250 ms, and a pinch 200 to 300 ms
 // after arriving on the neighbour played the note the ray came from; this test fails with that window.

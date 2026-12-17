@@ -43,7 +43,7 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 
 | Finding | How it was seen | Severity |
 |---|---|---|
-| Closing the hand for a pinch turns the ray, so a pinch can miss the note it was aimed at. Whether it misses depends on how far the hand turns while it closes. This happens at every distance, not only at close range. | Emulated headset run | Medium |
+| Closing the hand for a pinch turns the ray, so a pinch can miss the note it was aimed at. Whether it misses depends on how far the hand turns while it closes. This happens at every distance, not only at close range. The page keeps the note the ray was on for a quarter second against this; with seven recorded pinches replayed at 0.6, 1, 2 and 3.5 m (17 Dec 2026) 18 of 20 play, and the two left are one clip whose ray never came within the pick cone of the note. | Emulated headset run | Low |
 | A note played from across the room is very quiet. A note at 3.5 m plays at about 13% of its level at 0.6 m. | Emulated headset run | Medium |
 | There is no way to go to the next note on one object. Each note in a bunch must be aimed at in turn. | Emulated headset run | Medium |
 | Nothing shows how much of a playing note is left. | Emulated headset run | Low |
