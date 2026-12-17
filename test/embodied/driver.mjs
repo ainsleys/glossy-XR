@@ -45,7 +45,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pinchStep, pinchDelay, PINCH_CONTACT_M, PINCH_RELEASE_M, PINCH_DELAY_MS } from './pinch-rule.mjs';
+import { pinchStep, pinchDelay, PINCH_CONTACT_M, PINCH_RELEASE_M, PINCH_DELAY_MS, PINCH_FALL_M, PINCH_FALL_MS } from './pinch-rule.mjs';
 import { comfort, framesOf, againstReference } from './comfort-rules.mjs';
 
 // The worn sessions' comfort rates (comfort-reference.mjs), beside this file when it exists, so /checker/state's `comfort.reference` says which of a run's rates lie beyond anything a wearer has been through; null without the file
@@ -122,7 +122,7 @@ await page.addInitScript((hz) => {
 }, HZ);
 await page.addInitScript({ path: path.join(REPO, 'node_modules/iwer/build/iwer.js') });
 // The pinch rule for a replayed hand, from pinch-rule.mjs, so that the page and the unit test run the same code.
-await page.addInitScript({ content: `window.__pinchRule = (() => { const PINCH_CONTACT_M = ${PINCH_CONTACT_M}, PINCH_RELEASE_M = ${PINCH_RELEASE_M}, PINCH_DELAY_MS = ${PINCH_DELAY_MS}; return { step: ${pinchStep.toString()}, delay: ${pinchDelay.toString()} }; })();` });
+await page.addInitScript({ content: `window.__pinchRule = (() => { const PINCH_CONTACT_M = ${PINCH_CONTACT_M}, PINCH_RELEASE_M = ${PINCH_RELEASE_M}, PINCH_DELAY_MS = ${PINCH_DELAY_MS}, PINCH_FALL_M = ${PINCH_FALL_M}, PINCH_FALL_MS = ${PINCH_FALL_MS}; return { step: ${pinchStep.toString()}, delay: ${pinchDelay.toString()} }; })();` });
 await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
   const dev = new IWER.XRDevice(IWER.metaQuest3);
   dev.installRuntime({ forceInstall: true });
@@ -293,7 +293,7 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
         for (let j = 0; j < 25; j++) { const pa = local(a, a[key].slice(3 * j, 3 * j + 3)), pb = local(b, b[key].slice(3 * j, 3 * j + 3)); const p = mv.at(lerp(pa, pb, k)); J[3 * j] = p[0]; J[3 * j + 1] = p[1]; J[3 * j + 2] = p[2]; }
         B.replayJoints[side] = J;
         if (pinch) {   // set here, before the emulator's frame starts, so the select comes in this same frame
-          const gap = Math.hypot(J[12] - J[27], J[13] - J[28], J[14] - J[29]), p = pin[side], c = window.__pinchRule.step(p.state, gap), e = window.__pinchRule.delay(p.delay, c, t);
+          const gap = Math.hypot(J[12] - J[27], J[13] - J[28], J[14] - J[29]), p = pin[side], c = window.__pinchRule.step(p.state, gap, t), e = window.__pinchRule.delay(p.delay, c, t);
           const at = { page: Math.round(now), t: Math.round(t), frame: i, gapMm: Math.round(gap * 10000) / 10 };
           if (c === 'start') p.contact = at;
           if (e === 'start') { p.list.push({ contact: p.contact, start: at, end: null }); p.value = 1; x.updatePinchValue(1); }
