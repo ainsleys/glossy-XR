@@ -20,6 +20,9 @@ export const STUB_PORT = Number(process.env.GLOSSY_TEST_STUB_PORT || 3101);
 // The fake microphone plays this file on a loop. On macOS it is real speech
 // from the system voice, so transcripts can be checked for words; elsewhere
 // it is a tone and transcript tests only check that the pipeline completes.
+// Two sentences with a pause between them: the headset tests unmute the microphone in that pause so a note begins at the
+// start of a sentence (micAtSentence in test/xr.spec.js). Keep at least two sentences, and no comma pause of 250 ms or
+// more inside one.
 export const SPOKEN = 'The lamp on the table is broken. The lamp on the table is broken.';
 export const SPEECH_WORDS = /lamp|table|broken/i;
 // Turkish fixture for the language test (macOS ships the Yelda voice)

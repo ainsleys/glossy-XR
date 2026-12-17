@@ -1654,13 +1654,15 @@ async function thinRoom(page, request, name, boxes, { hands = true, before = nul
       const buf = new Float32Array(an.fftSize), began = performance.now();
       try {
         await new Promise((resolve, reject) => {
-          let quiet = 0;
+          let quiet = 0, heard = false;   // sound must be heard first: a copy that delivers nothing would otherwise read as a pause at once
           const id = setInterval(() => {
             an.getFloatTimeDomainData(buf);
             let sum = 0; for (const v of buf) sum += v * v;
-            const now = performance.now();
-            if (Math.sqrt(sum / buf.length) < 0.01) { if (!quiet) quiet = now; else if (now - quiet >= 250) { clearInterval(id); resolve(); } } else quiet = 0;
-            if (now - began > 10_000) { clearInterval(id); reject(new Error('no pause between sentences on the fake microphone in 10 s')); }
+            const now = performance.now(), loud = Math.sqrt(sum / buf.length) >= 0.01;
+            if (loud) { heard = true; quiet = 0; }
+            else if (heard) { if (!quiet) quiet = now; else if (now - quiet >= 250) { clearInterval(id); resolve(); } }
+            // no pause found in 10 s (a fixture with one sentence, or a copy that stays silent): the test fails and says so, rather than unmuting at a random phase
+            if (now - began > 10_000) { clearInterval(id); reject(new Error(heard ? 'no pause between sentences on the fake microphone in 10 s' : 'the fake microphone copy delivered no sound in 10 s')); }
           }, 10);
         });
       } finally { copy.stop(); ctx.close(); }
