@@ -240,7 +240,7 @@ test('a thumb swiped along the index finger steps and turns the person, on the c
   await page.waitForTimeout(4000);
   const c2 = await pose();
   const went = Math.hypot(c1.x - c0.x, c1.z - c0.z), total = Math.hypot(c2.x - c0.x, c2.z - c0.z);
-  expect(went).toBeGreaterThan(0.4); expect(total).toBeGreaterThan(1.3); expect(total).toBeLessThan(2.1);   // one push carries about 1.8 m and has faded by four seconds
+  expect(went).toBeGreaterThan(0.4); expect(total).toBeGreaterThan(0.9); expect(total).toBeLessThan(1.4);   // one push carries about 1.1 m and has faded within three seconds
   expect(((c1.x - c0.x) * hc.dx + (c1.z - c0.z) * hc.dz) / (went * Math.hypot(hc.dx, hc.dz))).toBeGreaterThan(0.99);   // along the gaze at the push, after the turn
   // between pushes the head does not steer: turn the emulated head 90° and the course holds
   await page.evaluate((g) => window.__glossy.microgesture('left', g), L.push);
@@ -252,6 +252,14 @@ test('a thumb swiped along the index finger steps and turns the person, on the c
   const drift = Math.hypot(d1.x - d0.x, d1.z - d0.z);
   expect(((d1.x - d0.x) * hc.dx + (d1.z - d0.z) * hc.dz) / (drift * Math.hypot(hc.dx, hc.dz))).toBeGreaterThan(0.99);
   await page.evaluate(() => { window.__xr.quaternion.set(0, 0, 0, 1); });
+  // a brake while still moving (1.1 s after the push: past the return-stroke window, and before the push fades out at about 2.5 s)
+  await page.waitForTimeout(300);
+  await page.evaluate((g) => window.__glossy.microgesture('left', g), L.brake);   // brake
+  await page.waitForTimeout(100);
+  const c3 = await pose();
+  await page.waitForTimeout(500);
+  const c4 = await pose();
+  expect(Math.hypot(c4.x - c3.x, c4.z - c3.z)).toBeLessThan(0.02);                                   // stopped
   // across the finger turns at once in scooter mode too; a second swipe the same way within 700 ms tops it up to 45°
   const r0 = await pose();
   await page.evaluate((g) => window.__glossy.microgesture('right', g), L.turnLeft);
@@ -262,12 +270,6 @@ test('a thumb swiped along the index finger steps and turns the person, on the c
   await page.evaluate((g) => window.__glossy.microgesture('right', g), L.turnLeft);
   await page.waitForTimeout(400);
   expect((await pose()).rot - r0.rot).toBeCloseTo(75, 0);                                         // 30 + (30 + 15): the pair makes 45°
-  await page.evaluate((g) => window.__glossy.microgesture('left', g), L.brake);   // brake
-  await page.waitForTimeout(100);
-  const c3 = await pose();
-  await page.waitForTimeout(500);
-  const c4 = await pose();
-  expect(Math.hypot(c4.x - c3.x, c4.z - c3.z)).toBeLessThan(0.02);                                   // stopped
   // the log has the gestures and the moves
   await page.evaluate(() => window.__glossy.log.flush());
   const project = (await (await request.get(`${API}/api/projects`)).json()).find((p) => p.name === 'xr-thumb');
@@ -275,8 +277,8 @@ test('a thumb swiped along the index finger steps and turns the person, on the c
   expect(events.filter((e) => e.kind === 'input:microgesture')).toHaveLength(10);
   const moves = events.filter((e) => e.kind === 'move').map((e) => [e.data.kind, e.data.by]);
   expect(moves.slice(0, 3)).toEqual([['step', 1], ['turn', 30], ['step', -1]]);
-  expect(moves.slice(3).map((m) => m[0])).toEqual(['push', 'push', 'turn', 'turn', 'turn', 'push']);
-  expect(moves[3][1]).toBe(1.2); expect(moves[4][1]).toBeGreaterThanOrEqual(1.2); expect(moves.slice(5, 8).map((m) => m[1])).toEqual([30, 30, 15]); expect(moves[8][1]).toBe(0);
+  expect(moves.slice(3).map((m) => m[0])).toEqual(['push', 'push', 'push', 'turn', 'turn', 'turn']);
+  expect(moves[3][1]).toBe(1.2); expect(moves[4][1]).toBeGreaterThanOrEqual(1.2); expect(moves[5][1]).toBe(0); expect(moves.slice(6, 9).map((m) => m[1])).toEqual([30, 30, 15]);
 });
 
 test('the wrist microphone: raise it to the mouth and a clip starts on what you were looking at; lower it and the clip is saved; the pinch no longer records', async ({ page, request }) => {
@@ -739,7 +741,10 @@ test('in the headset, always recording: a message said with a hold time stays on
   expect(desk.lostAt).toBeNull();
   expect(desk.texts.some((s) => /talking about pot… [1-9]\d*s/.test(s))).toBe(true);   // the note went on, its line under the message
   expect(await page.evaluate(() => window.__glossy.session.speaking)).toBe(true);
-  // a push into the table while the note runs: "blocked" is held for its second
+  // a push into the table while the note runs: "blocked" is held for its second. The head steps to 0.2 m first so the
+  // table's edge (0.85 m on, less the body's 0.35 m) is within one push of about 1.1 m.
+  await page.evaluate(() => { window.__xr.position.set(0, 1.6, 0.2); });
+  await page.waitForTimeout(300);
   await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));
   const blocked = await panelKeeps(page, t('status.inTheWay'), 900);
   expect(blocked.seen).toBe(true);
@@ -919,15 +924,18 @@ test('in the headset: the hint for going back shows when travel forward is first
   const back = t('hint.back', { hand: STRINGS.en['status.hand.left'] });
   await expect.poll(() => hintOf(page)).toContain(t('hint.travel'));
   expect(await hintOf(page)).not.toContain(back);
+  await page.evaluate(() => { window.__xr.position.set(0, 1.6, 0); });              // a metre from the table's edge: within one push (about 1.1 m)
+  await page.waitForTimeout(300);
   await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));   // a push straight at the table
   await expect.poll(async () => (await drawn(page)).held + ' ' + (await drawn(page)).status).toContain(t('status.inTheWay'));
   await expect.poll(() => hintOf(page)).toBe(back);                                 // alone
   await page.waitForTimeout(1200);                                                  // past the time in which a brake is read as the push's return stroke
   const z0 = await page.evaluate(() => window.__glossy.rig.position.z);
-  await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-left'));    // a brake at rest backs up
+  await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-left'));    // a brake at rest backs up: a short step, not a reverse push
   await expect.poll(() => hintOf(page)).not.toContain(back);
-  await expect.poll(() => page.evaluate(() => window.__glossy.rig.position.z)).toBeGreaterThan(z0 + 0.1);
+  await expect.poll(() => page.evaluate(() => window.__glossy.rig.position.z)).toBeGreaterThan(z0 + 0.4);
   await page.waitForTimeout(1500);
+  expect(await page.evaluate(() => window.__glossy.rig.position.z)).toBeLessThan(z0 + 0.6);   // and no farther: half a metre, then still
   expect(await hintOf(page)).not.toContain(back);
 });
 
