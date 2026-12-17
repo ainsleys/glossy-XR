@@ -225,7 +225,7 @@ function updateCruise(dt) {
     walkRay.set(_probe.set(_head.x, rig.position.y + 1.0, _head.z), _vel.clone().normalize()); walkRay.far = Math.abs(v * dt) + BODY_RADIUS;
     const hit = walkRay.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
     const lead = BODY_RADIUS * 0.7 / Math.max(1e-6, Math.abs(v * dt));
-    if (hit || lowObstacleAhead(_head.x + _vel.x * (1 + lead), _head.z + _vel.z * (1 + lead), rig.position.y)) { if (v > 0) learned.blocked = true; push = 0; say('status.inTheWay', {}, { hold: 1000 }); return; }
+    if (hit || lowObstacleAhead(_head.x + _vel.x * (1 + lead), _head.z + _vel.z * (1 + lead), rig.position.y)) { if (v > 0) learned.blocked = true; push = 0; stoppedAt = performance.now(); say('status.inTheWay', {}, { hold: 1000 }); return; }   // stopped by a thing: a brake in the next moment is not a step back either
   }
   rig.position.add(_vel);
   const floor = floorBelow(_probe.set(_head.x + _vel.x, rig.position.y + EYE_HEIGHT, _head.z + _vel.z));
