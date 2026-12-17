@@ -1,13 +1,17 @@
 // One command that measures the emulated headset and writes a dated report. It starts the headset driver
-// (test/embodied/driver.mjs) with a model, runs the playback measurements (playback-baseline.mjs), plays a travel
-// sequence and reads the comfort proxies (comfort-rules.mjs), aims at named objects and speaks, speaks a few sentences
-// from one pose, stops the driver, and with --suite runs the Playwright suite. Each step writes its own JSON file in the
+// (test/embodied/driver.mjs) with a model, runs the playback measurements (playback-baseline.mjs), aims at named objects
+// and speaks, speaks a few sentences from one pose, plays a travel sequence and reads the comfort proxies
+// (comfort-rules.mjs), stops the driver, and with --suite runs the Playwright suite. Each step writes its own JSON file in the
 // out folder; summary.json holds the numbers and summary.md sets them beside the previous run's, so that drift shows.
 //
 //   node test/embodied/nightly.mjs --site <site.json> --out <folder> [--previous <folder>] [--skip a,b] [--suite]
 //
-// Steps, in order: driver, playback, travel, thin, speech, quit, suite. --skip takes any of them by name. With the driver
-// step skipped, the other steps talk to a driver that is already running on the site's ports.
+// Steps, in order: driver, playback, thin, speech, travel, quit, suite. --skip takes any of them by name. With the driver
+// step skipped, the other steps talk to a driver that is already running on the site's ports. Travel comes last among
+// the measurements because it carries the wearer away (about 2 m on a real site) and the driver has no way back to the
+// start: thin and speech aim from where the wearer stands, so they run from the start position, as a hand measurement
+// does. Each step's JSON, and summary.json under steps, records the rig's place and heading when the step began
+// (`rigAtStart`: x, y, z in metres and heading in degrees), or null when no driver answered then.
 //
 // The site file holds everything that belongs to one model or one installation, so this script names no objects, models
 // or places. Its paths may start with ~ or hold ${VAR} or ${VAR:-default}; a relative path is read from the site file's
@@ -34,7 +38,14 @@ import { fileURLToPath } from 'node:url';
 import { comfort, framesOf } from './comfort-rules.mjs';
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
-export const STEPS = ['driver', 'playback', 'travel', 'thin', 'speech', 'quit', 'suite'];
+export const STEPS = ['driver', 'playback', 'thin', 'speech', 'travel', 'quit', 'suite'];
+
+/** The rig's place and heading from /checker/state, whose page.rig is [x, z, turn in radians, y]. */
+export function rigOf(state) {
+  const r = state?.page?.rig; if (!Array.isArray(r)) return null;
+  const m = (v) => Math.round(v * 1000) / 1000;
+  return { x: m(r[0]), y: m(r[3] ?? 0), z: m(r[1]), headingDeg: Math.round(((r[2] * 180 / Math.PI) % 360) * 10) / 10 };
+}
 const DEFAULT_PORTS = { driver: 3480, api: 3390, vite: 5480 };
 const DEFAULT_OFFSETS = [0, 3, -3, 6, -6, 9, -9];
 const DEFAULT_SENTENCE = 'This one has a small mark on it.';
@@ -238,13 +249,15 @@ async function main() {
   const step = async (name, fn) => {
     if (skip.has(name)) { summary.steps[name] = { skipped: true }; write(name, { step: name, skipped: true }); return; }
     if (stopping || (stopRun && name !== 'quit')) { summary.steps[name] = { skipped: true, why: 'the run stopped' }; write(name, { step: name, skipped: true, why: 'the run stopped' }); return; }
+    // where the wearer stands as the step begins; no driver yet (the driver step) or none any more (suite) gives null
+    let rigAtStart = null; try { rigAtStart = rigOf(await call('/checker/state', undefined, { timeout: 10_000 })); } catch {}
     const t0 = Date.now(), d = {}; let data = d, ok = true, error;
-    const save = () => write(name, { step: name, running: true, ...d });
+    const save = () => write(name, { step: name, running: true, rigAtStart, ...d });
     console.log(`step ${name}`);
     try { data = Object.assign(d, (await fn(d, save)) || {}); } catch (e) { ok = false; error = String(e?.message || e); failedToRun = true; console.error(`step ${name} failed to run: ${error}`); }
     const seconds = Math.round((Date.now() - t0) / 100) / 10;
-    summary.steps[name] = { ok, seconds, ...(data.skipped ? { skipped: true, why: data.why } : {}), ...(error ? { error } : {}) };
-    write(name, { step: name, ok, seconds, ...(error ? { error } : {}), ...data });
+    summary.steps[name] = { ok, seconds, rigAtStart, ...(data.skipped ? { skipped: true, why: data.why } : {}), ...(error ? { error } : {}) };
+    write(name, { step: name, ok, seconds, rigAtStart, ...(error ? { error } : {}), ...data });
   };
 
   // 1. driver: start it and wait for its ready line; a failed self-check (exit 1) stops the run.
@@ -303,49 +316,7 @@ async function main() {
     return { tallies, result };
   });
 
-  // 3. travel: the site's steps over /act, then the comfort proxies over this step's part of the trace.
-  await step('travel', async (d, save) => {
-    if (!site.travel?.length) return { skipped: true, why: 'the site has no travel steps' };
-    if (site.travel.some((s) => s.gesture) && !gestures) return { skipped: true, why: 'the travel steps use gestures and the site has no gesture library' };
-    // The window is the travel itself. The page posts its trace about once a second, so the trace's newest time lags the
-    // page's clock by up to a second. To start the window close to the first step, the trace is read until a new post
-    // arrives, and the first step goes out at once: its start is that post's newest time. Its end is the start plus the
-    // time on this machine's clock until the last step's reply came back, which is when that step's wait ended (and the
-    // driver took its frame, a fraction of a second). Nothing up to the self-check's end (selfCheck.until) is ever counted,
-    // which matters with --skip driver, when this run did not see the driver start.
-    const s0 = await state(), rigStart = s0.page.rig, until = s0.selfCheck?.until ?? 0;
-    const newest = async () => (await traceNow()).at(-1)?.t ?? null;
-    let last = await newest(), fresh = null;
-    for (const w0 = Date.now(); Date.now() - w0 < 5000;) { await sleep(100); const t = await newest(); if (t != null && t !== last) { fresh = t; break; } last = t; }
-    const wallStart = Date.now(), tStart = Math.max(fresh ?? until, until);
-    d.rigStart = rigStart; d.window = { from: tStart, fromSource: fresh != null ? 'trace' : 'selfCheck.until' }; d.replies = [];
-    for (const st of site.travel) {
-      const cmd = st.gesture ? { gesture: st.gesture, wait: st.wait ?? 600 } : { look: st.look, wait: st.wait ?? 400 };
-      const r = await act(cmd); d.replies.push({ step: st, did: r.did }); save();
-    }
-    const tEnd = fresh != null ? tStart + (Date.now() - wallStart) : Infinity;
-    d.window.to = Number.isFinite(tEnd) ? tEnd : null;
-    let trace = await traceNow();
-    for (const w0 = Date.now(); Number.isFinite(tEnd) && (trace.at(-1)?.t ?? 0) < tEnd && Date.now() - w0 < 5000;) { await sleep(200); trace = await traceNow(); }
-    const s1 = await state();
-    const frames = trace.filter((f) => f.t >= tStart && f.t <= tEnd);
-    d.window.seconds = frames.length > 1 ? +((frames.at(-1).t - frames[0].t) / 1000).toFixed(2) : 0;
-    const window = frames.length > 1 ? comfort(frames) : null;
-    let metres = 0; for (let i = 1; i < frames.length; i++) metres += Math.hypot(frames[i].rig[0] - frames[i - 1].rig[0], frames[i].rig[2] - frames[i - 1].rig[2]);
-    metres = Math.round(metres * 1000) / 1000;
-    const net = Math.round(Math.hypot(s1.page.rig[0] - rigStart[0], s1.page.rig[1] - rigStart[1]) * 1000) / 1000;
-    summary.comfort = window; summary.comfortFlags = window?.flags ?? [];
-    summary.numbers['travel metres'] = metres;
-    summary.numbers['travel net metres'] = net;
-    if (window) {
-      Object.assign(summary.numbers, { 'comfort moving seconds': window.moving.seconds, 'comfort longest bout s': window.moving.longestS, 'comfort jolts': window.jolts,
-        'comfort smooth turns': window.turns.smooth, 'comfort snap turns': window.turns.snaps, 'comfort bumps': window.bumps, 'comfort sideways s': window.sideways, 'comfort backward s': window.backward });
-    }
-    // `comfort` is over this step's frames; `comfortSession` is the driver's own reading over the whole session so far.
-    return { rigEnd: s1.page.rig, metres, netMetres: net, frames: frames.length, comfort: window, comfortSession: s1.comfort };
-  });
-
-  // 4. thin: turn the head to each target plus each yaw offset, speak, and read the new note's object.
+  // 3. thin: turn the head to each target plus each yaw offset, speak, and read the new note's object.
   const aimAndSpeak = async (target, offsetDeg, sentence) => {
     const s = await state(), rig = s.page.rig, h = s.page.head, rigYaw = rig[2];
     const off = rotY([h.x, h.y, h.z], rigYaw), eye = [rig[0] + off[0], (rig[3] ?? 0) + off[1], rig[1] + off[2]];
@@ -385,7 +356,7 @@ async function main() {
     }
   });
 
-  // 5. speech: each sentence from one pose; the count of notes made.
+  // 4. speech: each sentence from one pose; the count of notes made.
   await step('speech', async (d, save) => {
     const S = site.speech;
     if (!S?.sentences?.length) return { skipped: true, why: 'the site has no speech sentences' };
@@ -398,6 +369,48 @@ async function main() {
       one.of++; if (r.notes.length === 1) one.value++; d.notes += r.notes.length; summary.numbers['speech notes made'] = d.notes;
       save();
     }
+  });
+
+  // 5. travel (last among the measurements, since the driver has no way back to the start): the site's steps over /act, then the comfort proxies over this step's part of the trace.
+  await step('travel', async (d, save) => {
+    if (!site.travel?.length) return { skipped: true, why: 'the site has no travel steps' };
+    if (site.travel.some((s) => s.gesture) && !gestures) return { skipped: true, why: 'the travel steps use gestures and the site has no gesture library' };
+    // The window is the travel itself. The page posts its trace about once a second, so the trace's newest time lags the
+    // page's clock by up to a second. To start the window close to the first step, the trace is read until a new post
+    // arrives, and the first step goes out at once: its start is that post's newest time. Its end is the start plus the
+    // time on this machine's clock until the last step's reply came back, which is when that step's wait ended (and the
+    // driver took its frame, a fraction of a second). Nothing up to the self-check's end (selfCheck.until) is ever counted,
+    // which matters with --skip driver, when this run did not see the driver start.
+    const s0 = await state(), rigStart = s0.page.rig, until = s0.selfCheck?.until ?? 0;
+    const newest = async () => (await traceNow()).at(-1)?.t ?? null;
+    let last = await newest(), fresh = null;
+    for (const w0 = Date.now(); Date.now() - w0 < 5000;) { await sleep(100); const t = await newest(); if (t != null && t !== last) { fresh = t; break; } last = t; }
+    const wallStart = Date.now(), tStart = Math.max(fresh ?? until, until);
+    d.rigStart = rigStart; d.window = { from: tStart, fromSource: fresh != null ? 'trace' : 'selfCheck.until' }; d.replies = [];
+    for (const st of site.travel) {
+      const cmd = st.gesture ? { gesture: st.gesture, wait: st.wait ?? 600 } : { look: st.look, wait: st.wait ?? 400 };
+      const r = await act(cmd); d.replies.push({ step: st, did: r.did }); save();
+    }
+    const tEnd = fresh != null ? tStart + (Date.now() - wallStart) : Infinity;
+    d.window.to = Number.isFinite(tEnd) ? tEnd : null;
+    let trace = await traceNow();
+    for (const w0 = Date.now(); Number.isFinite(tEnd) && (trace.at(-1)?.t ?? 0) < tEnd && Date.now() - w0 < 5000;) { await sleep(200); trace = await traceNow(); }
+    const s1 = await state();
+    const frames = trace.filter((f) => f.t >= tStart && f.t <= tEnd);
+    d.window.seconds = frames.length > 1 ? +((frames.at(-1).t - frames[0].t) / 1000).toFixed(2) : 0;
+    const window = frames.length > 1 ? comfort(frames) : null;
+    let metres = 0; for (let i = 1; i < frames.length; i++) metres += Math.hypot(frames[i].rig[0] - frames[i - 1].rig[0], frames[i].rig[2] - frames[i - 1].rig[2]);
+    metres = Math.round(metres * 1000) / 1000;
+    const net = Math.round(Math.hypot(s1.page.rig[0] - rigStart[0], s1.page.rig[1] - rigStart[1]) * 1000) / 1000;
+    summary.comfort = window; summary.comfortFlags = window?.flags ?? [];
+    summary.numbers['travel metres'] = metres;
+    summary.numbers['travel net metres'] = net;
+    if (window) {
+      Object.assign(summary.numbers, { 'comfort moving seconds': window.moving.seconds, 'comfort longest bout s': window.moving.longestS, 'comfort jolts': window.jolts,
+        'comfort smooth turns': window.turns.smooth, 'comfort snap turns': window.turns.snaps, 'comfort bumps': window.bumps, 'comfort sideways s': window.sideways, 'comfort backward s': window.backward });
+    }
+    // `comfort` is over this step's frames; `comfortSession` is the driver's own reading over the whole session so far.
+    return { rigEnd: s1.page.rig, metres, netMetres: net, frames: frames.length, comfort: window, comfortSession: s1.comfort };
   });
 
   // 6. quit: always, even after a failure, when this run started the driver or was told a driver is running.

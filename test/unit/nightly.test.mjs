@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildTable, choosePrevious, expandPath, flagKey, parseSuite } from '../embodied/nightly.mjs';
+import { buildTable, choosePrevious, expandPath, flagKey, parseSuite, rigOf, STEPS } from '../embodied/nightly.mjs';
 
 const base = () => ({
   date: '2026-12-16T02:00:00.000Z', frameRate: 90, frameRateIdle: 89.5,
@@ -123,4 +123,23 @@ test('a test that still fails after an edit above it moved its line is not a new
   const now = parseSuite(sample(['[chromium] › test/b.spec.js:31:1 › breaks', '[chromium] › test/c.spec.js:4:1 › also']));
   const prev = { suite: was }, cur = { suite: now };
   assert.ok(!marked(rowOf(buildTable(cur, prev), 'suite failures')));
+});
+
+test('the steps run travel last among the measurements, after the steps that aim from the start position', () => {
+  assert.deepEqual(STEPS, ['driver', 'playback', 'thin', 'speech', 'travel', 'quit', 'suite']);
+  for (const aiming of ['thin', 'speech']) assert.ok(STEPS.indexOf(aiming) < STEPS.indexOf('travel'), `${aiming} before travel`);
+});
+
+test("the rig's place and heading from the checker's page.rig, which is [x, z, turn in radians, y]", () => {
+  assert.deepEqual(rigOf({ page: { rig: [1.23456, -2, Math.PI / 2, 0.003] } }), { x: 1.235, y: 0.003, z: -2, headingDeg: 90 });
+  assert.deepEqual(rigOf({ page: { rig: [0, 0, 0] } }), { x: 0, y: 0, z: 0, headingDeg: 0 });
+  assert.equal(rigOf(null), null);
+  assert.equal(rigOf({ page: {} }), null);
+});
+
+test('the rig recorded per step makes no rows of its own in the table', () => {
+  const cur = base(); cur.steps.driver.rigAtStart = null; cur.steps.thin = { ok: true, seconds: 120, rigAtStart: { x: 0, y: 0, z: 0, headingDeg: 0 } };
+  const t = buildTable(cur, null);
+  assert.ok(!/rig/i.test(t), t);
+  assert.ok(rowOf(t, 'seconds: thin'));
 });
