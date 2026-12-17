@@ -208,7 +208,9 @@ const chatPanel = (() => {
     ctx.fillText(line, 24, canvas.height - 40);
     tex.needsUpdate = true;
   }
-  return { mesh, messages, draw, shownAt: 0, showMs: CHAT_SHOW_MS, unread: 0, signHot: false, get hot() { return hot; }, set hot(v) { hot = v; } };
+  // shownAt starts at minus infinity, not 0: a page clock under CHAT_SHOW_MS (the first eight seconds, which a fast headset reaches with a
+  // reply already in) would otherwise count as "shown just now" and put the panel up over a playing note (17 Dec 2026, under Metal).
+  return { mesh, messages, draw, shownAt: -Infinity, showMs: CHAT_SHOW_MS, unread: 0, signHot: false, get hot() { return hot; }, set hot(v) { hot = v; } };
 })();
 
 const SAY_NAME_MS = 30_000;
