@@ -741,7 +741,10 @@ test('in the headset, always recording: a message said with a hold time stays on
   expect(desk.lostAt).toBeNull();
   expect(desk.texts.some((s) => /talking about pot… [1-9]\d*s/.test(s))).toBe(true);   // the note went on, its line under the message
   expect(await page.evaluate(() => window.__glossy.session.speaking)).toBe(true);
-  // a push into the table while the note runs: "blocked" is held for its second
+  // a push into the table while the note runs: "blocked" is held for its second. The head steps to 0.2 m first so the
+  // table's edge (0.85 m on, less the body's 0.35 m) is within one push of about 1.1 m.
+  await page.evaluate(() => { window.__xr.position.set(0, 1.6, 0.2); });
+  await page.waitForTimeout(300);
   await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));
   const blocked = await panelKeeps(page, t('status.inTheWay'), 900);
   expect(blocked.seen).toBe(true);
