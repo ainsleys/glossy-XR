@@ -524,7 +524,8 @@ async function checkerState() {
       thumb: events.filter((e) => e.kind === 'input:thumb').map((e) => ({ t: e.t, hand: e.data.hand, intent: e.data.intent, source: e.data.source })), played: events.filter((e) => e.kind === 'play:start').map((e) => e.data), pageErrors,
     sessionAudio: sessionAudio && { parts: sessionAudio.map((p) => ({ part: p.part, pieces: p.pieces, bytes: p.bytes })), lost: events.filter((e) => e.kind === 'session-audio:lost').map((e) => e.data), dropping: Date.now() < network.dropUntil, droppedRequests: network.dropped },
     secondVoice: SECOND_VOICE > 0 ? { every: SECOND_VOICE, voice: otherVoice.voice || 'default', level: OTHER_LEVEL, spoken: otherVoice.spoken } : null,
-    selfCheck: { ran: selfCheck.ran, ok: selfCheck.ok, thumb: selfCheck.thumb, hz: selfCheck.hz, gestures: selfCheck.gestures, invalid: selfCheck.invalid },
+    // until: the page time where the check ended; a reader of the trace leaves out frames up to it, as this state does
+    selfCheck: { ran: selfCheck.ran, ok: selfCheck.ok, thumb: selfCheck.thumb, hz: selfCheck.hz, gestures: selfCheck.gestures, invalid: selfCheck.invalid, until: selfCheck.until },
     // how the view was carried and turned artificially so far, with the page's own frame rate by the second (min and mean): the proxies for comfort
     comfort: comfortNow && { ...comfortNow, reference: COMFORT_REFERENCE && againstReference(comfortNow, COMFORT_REFERENCE), fps: fps.length ? { min: Math.min(...fps), mean: Math.round(fps.reduce((a, b) => a + b, 0) / fps.length), seconds: fps.length } : null } };
 }
