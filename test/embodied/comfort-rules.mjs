@@ -5,7 +5,7 @@
 //
 // What is measured, and why (the usual guidance for headsets: keep motion user-started, prefer teleports and snap turns
 // to sustained glides and smooth turning, avoid accelerations, vertical motion and motion away from the line of sight):
-//   moving     seconds the view is carried artificially, in bouts; long bouts give vection without the body's agreement
+//   moving     seconds the view is carried artificially, in bouts, and the metres; long bouts give vection without the body's agreement
 //   dashes     bouts shorter than DASH_MS: the page's one-metre step is one; close to a teleport, and the gentlest kind
 //   jolts      frames where artificial acceleration passes JOLT_MS2: the start of a push, a stop against furniture
 //   turns      each artificial turn with its length in ms; a turn longer than SNAP_MS counts as smooth rotation
@@ -29,7 +29,7 @@ const wrapDeg = (d) => ((d + 180) % 360 + 360) % 360 - 180;
 
 /** @param frames trace frames in order, each { t (ms), head [x,y,z,qx,qy,qz,qw], rig [x,y,z,yaw] } */
 export function comfort(frames, R = RULES) {
-  const out = { seconds: 0, frames: frames.length, moving: { seconds: 0, share: 0, bouts: 0, longestS: 0, dashes: 0 }, speed: { peak: 0, mean: 0 }, jolts: 0, turns: { count: 0, snaps: 0, smooth: 0, smoothSeconds: 0, meanMs: 0, peakDegS: 0 }, bumps: 0, sideways: 0, backward: 0, flags: [] };
+  const out = { seconds: 0, frames: frames.length, moving: { seconds: 0, metres: 0, share: 0, bouts: 0, longestS: 0, dashes: 0 }, speed: { peak: 0, mean: 0 }, jolts: 0, turns: { count: 0, snaps: 0, smooth: 0, smoothSeconds: 0, meanMs: 0, peakDegS: 0 }, bumps: 0, sideways: 0, backward: 0, flags: [] };
   if (frames.length < 2) return out;
   out.seconds = +((frames.at(-1).t - frames[0].t) / 1000).toFixed(2);
   // Artificial motion of the head per frame: its movement in the scene less its own movement in the play area. A turn of
@@ -51,7 +51,7 @@ export function comfort(frames, R = RULES) {
   for (const s of samples) {
     if (s.gap) endBout();
     else if (s.speed >= R.SPEED_MIN) {
-      bout ??= { ms: 0 }; bout.ms += s.dt * 1000; out.speed.peak = Math.max(out.speed.peak, s.speed); speedSum += s.speed; speedN++;
+      bout ??= { ms: 0 }; bout.ms += s.dt * 1000; out.moving.metres += s.speed * s.dt; out.speed.peak = Math.max(out.speed.peak, s.speed); speedSum += s.speed; speedN++;
       const ang = Math.acos(Math.max(-1, Math.min(1, (s.v[0] * s.gaze[0] + s.v[1] * s.gaze[1]) / s.speed))) * 180 / Math.PI;
       if (ang > R.BACKWARD_DEG) out.backward += s.dt; else if (ang > R.SIDEWAYS_DEG) out.sideways += s.dt;
     } else endBout();
@@ -76,7 +76,7 @@ export function comfort(frames, R = RULES) {
     for (; j < samples.length && samples[j].t - samples[i].t <= R.BUMP_WINDOW_MS && !samples[j].gap; j++) { dy += samples[j].dy; if (Math.abs(dy) >= R.BUMP_M) break; }
     if (j < samples.length && Math.abs(dy) >= R.BUMP_M) { out.bumps++; while (i + 1 < samples.length && samples[i + 1].t - samples[j].t <= R.BUMP_WINDOW_MS) i++; }   // one bump per window, however many samples the rise took
   }
-  out.moving.seconds = +out.moving.seconds.toFixed(2); out.moving.longestS = +out.moving.longestS.toFixed(2); out.moving.share = out.seconds ? +(out.moving.seconds / out.seconds).toFixed(3) : 0;
+  out.moving.seconds = +out.moving.seconds.toFixed(2); out.moving.metres = +out.moving.metres.toFixed(2); out.moving.longestS = +out.moving.longestS.toFixed(2); out.moving.share = out.seconds ? +(out.moving.seconds / out.seconds).toFixed(3) : 0;
   out.sideways = +out.sideways.toFixed(2); out.backward = +out.backward.toFixed(2);
   const perMin = (n) => (out.seconds ? n / (out.seconds / 60) : 0), F = R.FLAG;
   if (out.moving.share > F.movingShare) out.flags.push(`carried artificially ${Math.round(out.moving.share * 100)}% of the time (over ${F.movingShare * 100}%)`);
@@ -94,4 +94,48 @@ export function framesOf(ndjson) {
   const frames = [];
   for (const l of ndjson.split('\n')) { if (!l) continue; let f; try { f = JSON.parse(l); } catch { continue; } if (Array.isArray(f.head) && Array.isArray(f.rig)) frames.push(f); }
   return frames;
+}
+
+// ---- against worn sessions ------------------------------------------------------------------------------------------
+// The thresholds above are guesses. What a person has actually been through in this page is in the traces of worn
+// sessions, and `rates` puts a run and a worn session on the same footing: by the minute and by the metre carried, so a
+// two-minute run compares with a twenty-minute session. comfort-reference.mjs builds a reference file from worn traces
+// (the sessions and the largest rate of each kind among those with any artificial travel), and `againstReference` says
+// which of a run's rates lie beyond anything in it. Beyond the reference is not "sick": it is "further than a wearer has
+// been with this page", and a wearer's own account of those sessions is what makes the reference mean more. The worn
+// sessions of Oct 2026 travelled by a continuous push only, so the page's later one-metre step (a metre in 220 ms, a
+// peak near 6.5 m/s) and half-metre glide lie beyond that envelope in peak speed by construction; that is a fact about
+// what has been tried on a person, not a verdict on the step.
+// Per-metre rates need some distance under them: a few centimetres of drift and one jolt would give hundreds a metre.
+export const MIN_METRES = 1;
+export const RATE_KEYS = ['movingShare', 'longestBoutS', 'carriedSPerM', 'joltsPerMin', 'joltsPerM', 'bumpsPerMin', 'sidewaysSPerMin', 'backwardSPerMin', 'smoothTurnSPerMin', 'peakSpeed'];
+/** The rates of a comfort result: by the minute, by the metre carried (null under MIN_METRES), and the plain ones. */
+export function rates(c) {
+  const min = c.seconds / 60, m = c.moving.metres;
+  const perMin = (n) => (min > 0 ? +(n / min).toFixed(2) : 0), perM = (n) => (m >= MIN_METRES ? +(n / m).toFixed(2) : null);
+  return { movingShare: c.moving.share, longestBoutS: c.moving.longestS, carriedSPerM: perM(c.moving.seconds), joltsPerMin: perMin(c.jolts), joltsPerM: perM(c.jolts), bumpsPerMin: perMin(c.bumps),
+    sidewaysSPerMin: perMin(c.sideways), backwardSPerMin: perMin(c.backward), smoothTurnSPerMin: perMin(c.turns.smoothSeconds), peakSpeed: c.speed.peak };
+}
+/** A reference from worn sessions' comfort results: each session's rates, and the envelope (the largest of each rate among sessions that carried the view MIN_METRES or more). */
+export function makeReference(sessions, note = '') {
+  const rows = sessions.map(({ id, result }) => ({ id, seconds: result.seconds, metres: result.moving.metres, ...rates(result) }));
+  const travelled = rows.filter((r) => r.metres >= MIN_METRES);
+  const envelope = Object.fromEntries(RATE_KEYS.map((k) => [k, travelled.reduce((m, r) => (r[k] == null ? m : Math.max(m, r[k])), 0)]));
+  return { note, sessions: rows, travelled: travelled.length, envelope };
+}
+/**
+ * A run's rates against a reference: `rates`; `sessions`, how many worn sessions the envelope rests on; and `beyond`, one
+ * line for each rate that is larger than the envelope's, with both values and, when it is well past, how many times
+ * larger. Per-metre rates are left out when the run carried the view less than MIN_METRES. With no reference, or one
+ * that rests on no session, nothing is beyond and `sessions` is 0.
+ */
+export function againstReference(c, ref) {
+  const r = rates(c), beyond = [], env = ref?.envelope, sessions = Number(ref?.travelled) || 0;
+  if (env && typeof env === 'object' && sessions > 0) {
+    for (const k of RATE_KEYS) {
+      const top = env[k]; if (r[k] == null || typeof top !== 'number') continue;
+      if (r[k] > top) beyond.push(`${k} ${r[k]}: beyond the most in a worn session, ${top}${top > 0 && r[k] / top >= 1.1 ? ` (${(r[k] / top).toFixed(1)} times)` : ''}, of ${sessions} sessions`);
+    }
+  }
+  return { rates: r, beyond, sessions };
 }

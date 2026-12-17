@@ -567,7 +567,12 @@ let focusId = new URLSearchParams(location.search).get('focus'), assetsReady = f
 
 // ---- recording -------------------------------------------------------------
 // The recording code is in client/src/capture.js. Its cursor is made and joins the scene here.
+// The same mesh is the aim mark while the always-on recording listens (cursorAs in capture.js): grey, dim, half the size,
+// and drawn over the surface it sits on.
 const cursor = new THREE.Mesh(new THREE.SphereGeometry(MARKER_RADIUS * 1.2, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff3333, wireframe: true }));
+cursor.userData.recordMaterial = cursor.material;
+cursor.userData.aimMaterial = new THREE.MeshBasicMaterial({ color: 0xb0b0b0, wireframe: true, transparent: true, opacity: 0.5, depthTest: false, depthWrite: false });
+cursor.userData.kind = null;
 cursor.visible = false;
 scene.add(cursor);
 
@@ -769,6 +774,7 @@ if (import.meta.env.DEV) window.__glossy = {
   get captured() { return captured(); },
   get session() { return { listening: listening(), speaking: !!sess.spokeAt, floor: +sess.floor.toFixed(3), audio: { on: sessionAudio.on, part: sessionAudio.part, sent: sessionAudio.sent, failed: sessionAudio.failed } }; },
   get lastPlacementMs() { return lastPlacementMs; },
+  get cursor() { return { visible: cursor.visible, kind: cursor.userData.kind, position: cursor.position.toArray(), scale: cursor.scale.x }; },
   visibleIds: () => [...markers.values()].filter((m) => m.mesh.visible).map((m) => m.record.id),
   fullIds: () => [...markers.values()].filter((m) => m.mesh.visible && m.mesh.userData.full !== false).map((m) => m.record.id),
   nearestId: () => { camera.getWorldPosition(tmpV); let best = null, bd = Infinity; for (const m of markers.values()) { if (!m.mesh.visible) continue; const d = m.mesh.position.distanceTo(tmpV); if (d < bd) { bd = d; best = m.record.id; } } return best; },

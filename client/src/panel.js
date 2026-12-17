@@ -11,7 +11,7 @@ import { t, num, plural, LANGS } from '../../shared/strings.js';
 import { recorder, micState, noteRunning, listening, sess, starting, level, messaging } from './capture.js';
 import { hoverId, nearId, playingId, refreshIdleStatus } from './playback.js';
 import {
-  hud, renderer, VISITOR, captured, recordMode, handsPresent, questions, currentQuestion, qIndex, project,
+  hud, renderer, camera, VISITOR, captured, recordMode, handsPresent, questions, currentQuestion, qIndex, project,
 } from './main.js';
 
 // Interface language for what a contributor reads (shared/strings.js): ?lang=
@@ -84,13 +84,36 @@ const describeRecord = (r) => [r.author, whenOf(r), r.layer !== 'default' ? r.la
 // line of sight carries the current question and the status line (recording,
 // saved, the near clip's preview) so a guest in a Quest has the same cues as a
 // desktop user. It is redrawn only when its text changes and hidden when empty.
+// When the head looks down at a table or the floor, the thing looked at is in the lower half of the view and a panel
+// below the line of sight sat on it (16 Dec 2026). So once the head pitches down past PANEL_UP_DEG the panel moves to
+// the same distance above the line of sight, and it comes back below once the head rises past PANEL_DOWN_DEG. The
+// two thresholds differ so that a head held near one of them does not make the panel flap. The move is an ease over
+// PANEL_EASE_MS, not a jump.
+const PANEL_Y = 0.22, PANEL_TILT = 0.25, PANEL_UP_DEG = 25, PANEL_DOWN_DEG = 15, PANEL_EASE_MS = 150;
 const xrPanel = (() => {
   const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 384;
   const ctx = canvas.getContext('2d');
   const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.1875), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false }));
-  mesh.position.set(0, -0.22, -0.9); mesh.rotation.x = -0.25; mesh.renderOrder = 999; mesh.visible = false;
+  mesh.position.set(0, -PANEL_Y, -0.9); mesh.rotation.x = -PANEL_TILT; mesh.renderOrder = 999; mesh.visible = false;
   let shown = '';
+  // above: whether the panel is to be above the line of sight. mix: where it is on its way, 0 below and 1 above.
+  let above = false, mix = 0, placedAt = 0;
+  const fwd = new THREE.Vector3(), quat = new THREE.Quaternion();
+  const upAt = -Math.sin(THREE.MathUtils.degToRad(PANEL_UP_DEG)), downAt = -Math.sin(THREE.MathUtils.degToRad(PANEL_DOWN_DEG));
+  // Once a frame while in the headset: the head's pitch from the camera's forward vector, then a step of the ease.
+  // keepBelow holds the panel below the line of sight, where the chat board above it leaves room.
+  function place(camera, keepBelow = false) {
+    const now = performance.now(), dt = placedAt ? Math.min(100, now - placedAt) : 0; placedAt = now;
+    fwd.set(0, 0, -1).applyQuaternion(camera.getWorldQuaternion(quat));
+    if (keepBelow) above = false;
+    else if (!above && fwd.y < upAt) above = true;
+    else if (above && fwd.y > downAt) above = false;
+    mix = THREE.MathUtils.clamp(mix + (above ? 1 : -1) * dt / PANEL_EASE_MS, 0, 1);
+    const k = THREE.MathUtils.smoothstep(mix, 0, 1);
+    mesh.position.y = THREE.MathUtils.lerp(-PANEL_Y, PANEL_Y, k);
+    mesh.rotation.x = THREE.MathUtils.lerp(-PANEL_TILT, PANEL_TILT, k);
+  }
   const wrap = (text, max) => { const lines = []; let cur = ''; for (const w of String(text).split(/\s+/)) { const t = cur ? cur + ' ' + w : w; if (cur && ctx.measureText(t).width > max) { lines.push(cur); cur = w; } else cur = t; } if (cur) lines.push(cur); return lines; };
   // status: { held, current, sign }. held is a line said with a hold time that the current line has replaced; it is drawn
   // first, in the status colour even while a note records, and takes at most HELD_ROWS rows. sign is a small grey row
@@ -148,7 +171,7 @@ const xrPanel = (() => {
   }
   // rows: what is drawn, by kind, each kind's rows joined with a space (the text as wrapped back together).
   const byKind = () => Object.fromEntries(['question', 'held', 'status', 'sign', 'hint'].map((k) => [k, drawn.filter((r) => r.kind === k).map((r) => r.l).join(' ')]));
-  return { mesh, draw, height: canvas.height, get signTarget() { return signTarget && { ...signTarget }; }, get text() { return shown; }, get rows() { return drawn.map((r) => ({ ...r })); }, get drawn() { return byKind(); }, get held() { return panelHeld && { ...panelHeld }; } };
+  return { mesh, draw, place, get above() { return above; }, height: canvas.height, get signTarget() { return signTarget && { ...signTarget }; }, get text() { return shown; }, get rows() { return drawn.map((r) => ({ ...r })); }, get drawn() { return byKind(); }, get held() { return panelHeld && { ...panelHeld }; } };
 })();
 // The chat panel: a second board in the headset, above the status panel,
 // carrying the conversation with the laptop. A pinch on it starts a
@@ -208,7 +231,9 @@ const chatPanel = (() => {
     ctx.fillText(line, 24, canvas.height - 40);
     tex.needsUpdate = true;
   }
-  return { mesh, messages, draw, shownAt: 0, showMs: CHAT_SHOW_MS, unread: 0, signHot: false, get hot() { return hot; }, set hot(v) { hot = v; } };
+  // shownAt starts at minus infinity, not 0: a page clock under CHAT_SHOW_MS (the first eight seconds, which a fast headset reaches with a
+  // reply already in) would otherwise count as "shown just now" and put the panel up over a playing note (17 Dec 2026, under Metal).
+  return { mesh, messages, draw, shownAt: -Infinity, showMs: CHAT_SHOW_MS, unread: 0, signHot: false, get hot() { return hot; }, set hot(v) { hot = v; } };
 })();
 
 const SAY_NAME_MS = 30_000;
@@ -221,6 +246,7 @@ function updateXrPanel() {
   const sending = chatPanel.messages.some((m) => m.role === 'visitor' && m.status === 'pending' && m.mine);
   chatPanel.mesh.visible = !!messaging || sending || (chatPanel.messages.length > 0 && performance.now() - chatPanel.shownAt < chatPanel.showMs);
   if (!chatPanel.mesh.visible) chatPanel.hot = false;
+  xrPanel.place(camera, chatPanel.mesh.visible);   // the chat board hangs just above the line of sight, where the panel would go
   if (chatPanel.mesh.visible) chatPanel.draw(messaging ? 'listening' : sending ? 'transcribing' : 'idle', chatPanel.hot);
   const qs = questions(), q = currentQuestion();
   const question = q ? `${qIndex + 1}/${qs.length} · ${q.text}` : qs.length && qIndex >= qs.length ? T('hint.allAnswered') : '';
