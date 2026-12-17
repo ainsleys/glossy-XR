@@ -416,7 +416,10 @@ const playsNotes = (source) => source.userData.handedness !== 'left';
 // other four had the slip a frame earlier and were saved). A mark the ray is still on in the memory, held a quarter
 // second, is therefore the pinch's as well.
 const aimMemory = new Map();                            // controller -> { id, since, was: { id, until } }
-const HOLD_MS = 250, KEEP_MS = 500;
+// A slip during the pinch takes a frame or two (measured 17 Dec 2026: 12 ms). A ray that has been on a neighbour longer
+// than SLIP_MS was moved there on purpose, and the pinch is the neighbour's; off onto nothing, the held note keeps the
+// pinch for the whole of HOLD_MS, since nothing competes for it.
+const HOLD_MS = 250, KEEP_MS = 500, SLIP_MS = 100;
 function rememberAim(source, now) {
   let h = aimMemory.get(source); if (!h) aimMemory.set(source, h = { id: null, since: 0, was: null });
   const id = aimMarker(source);
@@ -430,7 +433,7 @@ function pickForPinch(source) {
   const taken = (id, why) => { log('pinch', { hand: source.userData.handedness, hit, on: h?.id ?? null, onMs: h ? Math.round(now - h.since) : null, was: h?.was?.id ?? null, hands: handsPresent(), mode: recordMode(), took: id, why }); return id; };
   if (!handsPresent() || recordMode() === 'pinch' || !h) return taken(hit, 'now');
   if (hit !== h.id && h.id && markers.has(h.id) && now - h.since > HOLD_MS) return taken(h.id, 'left this frame');   // the ray left a held mark in this very frame
-  if (h.was && now < h.was.until && markers.has(h.was.id) && hit !== h.was.id && now - h.since < HOLD_MS) return taken(h.was.id, 'held');   // slipped off a held mark a moment ago, onto nothing or onto a neighbour
+  if (h.was && now < h.was.until && markers.has(h.was.id) && hit !== h.was.id && now - h.since < (hit ? SLIP_MS : HOLD_MS)) return taken(h.was.id, 'held');   // slipped off a held mark a moment ago, onto nothing or onto a neighbour
   return taken(hit, 'now');
 }
 let hoverId = null;
