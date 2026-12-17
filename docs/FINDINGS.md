@@ -47,6 +47,8 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 | A note played from across the room is very quiet. A note at 3.5 m plays at about 13% of its level at 0.6 m. | Emulated headset run | Medium |
 | There is no way to go to the next note on one object. Each note in a bunch must be aimed at in turn. | Emulated headset run | Medium |
 | Nothing shows how much of a playing note is left. | Emulated headset run | Low |
+| In a Gaussian-splat scene (three room captures, 4 to 31 MB) the headset view shows nothing of the splat: the frames hold the floor grid, the note marks and the hands only, while the raycast sees the splat, so a spoken note anchors on it at 2 to 5 m and travel carries the rig through it. Whether a real headset draws it is not known. | Emulated headset runs on the graphics chip, 17 Dec 2026 | High |
+| In the same splat scenes a pinch never plays a note: the scripted pinch that plays 20 of 20 in a mesh room played 0 of 20 in each, and the hover label never appeared on the note. A browser test with a 200-splat sphere picks the mark correctly, so the cause is particular to room-sized splats; one suspect is the hit test that loops over every splat centre for each ray on each frame. | Emulated headset runs, 17 Dec 2026 | High |
 
 ## How a note is shown
 
