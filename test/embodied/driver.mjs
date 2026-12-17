@@ -46,8 +46,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pinchStep, pinchDelay, PINCH_CONTACT_M, PINCH_RELEASE_M, PINCH_DELAY_MS } from './pinch-rule.mjs';
-import { comfort, framesOf } from './comfort-rules.mjs';
+import { comfort, framesOf, againstReference } from './comfort-rules.mjs';
 
+// The worn sessions' comfort rates (comfort-reference.mjs), beside this file when it exists, so /checker/state's `comfort.reference` says which of a run's rates lie beyond anything a wearer has been through; null without the file
+const COMFORT_REFERENCE = (() => { try { return JSON.parse(fs.readFileSync(new URL('./comfort-reference.json', import.meta.url), 'utf8')); } catch { return null; } })();
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
 const arg = (name, dflt) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : dflt; };
 const PORT = Number(arg('port', 3400));
@@ -524,7 +526,7 @@ async function checkerState() {
     secondVoice: SECOND_VOICE > 0 ? { every: SECOND_VOICE, voice: otherVoice.voice || 'default', level: OTHER_LEVEL, spoken: otherVoice.spoken } : null,
     selfCheck: { ran: selfCheck.ran, ok: selfCheck.ok, thumb: selfCheck.thumb, hz: selfCheck.hz, gestures: selfCheck.gestures, invalid: selfCheck.invalid },
     // how the view was carried and turned artificially so far, with the page's own frame rate by the second (min and mean): the proxies for comfort
-    comfort: comfortNow && { ...comfortNow, fps: fps.length ? { min: Math.min(...fps), mean: Math.round(fps.reduce((a, b) => a + b, 0) / fps.length), seconds: fps.length } : null } };
+    comfort: comfortNow && { ...comfortNow, reference: COMFORT_REFERENCE && againstReference(comfortNow, COMFORT_REFERENCE), fps: fps.length ? { min: Math.min(...fps), mean: Math.round(fps.reduce((a, b) => a + b, 0) / fps.length), seconds: fps.length } : null } };
 }
 
 // ---- the self-check: is this emulation to be trusted? ---------------------------
