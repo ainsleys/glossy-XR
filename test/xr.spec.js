@@ -1793,3 +1793,50 @@ test('in the headset: a controller aimed beside a thin object places its note an
   for (const deg of [0, 3, 5, 20]) { await aim(deg); await page.waitForTimeout(300); picks.push(await page.evaluate(() => { const g = window.__glossy, c = [0, 1].map((i) => g.renderer.xr.getController(i)).find((x) => x.userData.handedness === 'right'); const id = g.aimMarker(c); return id ? [...g.markers.keys()].indexOf(id) : null; })); }
   expect(picks).toEqual([null, 0, 0, 1]);   // the first mark is 5 degrees left of the lamp: 0 degrees is outside the 4 degree pick cone
 });
+
+// Travel into a hollow thing (16 Dec 2026: in a house model the emulated wearer pushed into a 0.68 m brazier and stood
+// inside it). The wall check ran at hip height, a metre up, and passed over it; the check for low things looked straight
+// down and, over an open bowl, met only its bottom. A basin here: an open box 0.68 m tall whose near side is 0.75 m from
+// the head. A push and a step both stop short of it, and the log names it.
+const BASIN = { name: 'basin', centre: [0, 0.34, -0.6], size: [1.2, 0.68, 0.9], open: true };
+test('in the headset: a push and a step stop at an open basin instead of going into it, and the log names what was in the way', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { project, face } = await thinRoom(page, request, 'xr-travel-basin', [BASIN]);
+  const headZ = () => page.evaluate(() => { const c = window.__glossy.renderer.xr.getCamera(), p = c.position.clone(); c.getWorldPosition(p); return p.z; });
+  const moves = async () => { await page.evaluate(() => window.__glossy.log.flush()); return (await (await request.get(`${API}/api/projects/${project.id}/events`)).json()).filter((e) => e.kind === 'move').map((e) => e.data); };
+  await face(0); await page.waitForTimeout(300);
+  // scooter: the push stops at the basin's near side, z = -0.15, a body's width short of it
+  await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));
+  await expect.poll(async () => (await drawn(page)).held + ' ' + (await drawn(page)).status, { timeout: 5000 }).toContain(t('status.inTheWay'));
+  await page.waitForTimeout(2500);
+  const z1 = await headZ();
+  expect(z1).toBeGreaterThan(-0.15 + 0.2);      // not in the basin
+  expect(z1).toBeLessThan(0.6);                  // but it did go forward until the basin
+  expect((await moves()).at(-1)).toMatchObject({ kind: 'push', blocked: true, blockedBy: 'basin' });
+  // steps: a step from the same place is refused, and says what by
+  await page.evaluate(() => { const el = document.querySelector('#locoMode'); el.value = 'steps'; el.dispatchEvent(new Event('change')); });
+  await page.waitForTimeout(1200);               // past the time in which a second swipe is read as the first one's return stroke
+  await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));
+  await expect.poll(() => status(page), { timeout: 5000 }).toBe(t('status.inTheWay'));
+  expect(await headZ()).toBeCloseTo(z1, 1);
+  expect((await moves()).at(-1)).toMatchObject({ kind: 'step', by: 0, blocked: true, blockedBy: 'basin' });
+});
+
+// Leaning over a closed low thing (a chest, a table) puts the knee-height check inside it. The models are drawn on both
+// sides, so the inside of the chest would be in the way of every step. A face the check leaves is not in the way: with
+// the head over a 0.6 m chest, a step back is a whole step.
+const CHEST = { name: 'chest', centre: [0, 0.3, 0.6], size: [0.8, 0.6, 0.8] };
+test('in the headset: with the head over a closed chest, a step back is not refused by the inside of the chest', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { project, face } = await thinRoom(page, request, 'xr-travel-lean', [CHEST]);
+  const moves = async () => { await page.evaluate(() => window.__glossy.log.flush()); return (await (await request.get(`${API}/api/projects/${project.id}/events`)).json()).filter((e) => e.kind === 'move').map((e) => e.data); };
+  await face(0); await page.waitForTimeout(300);
+  await page.evaluate(() => { const el = document.querySelector('#locoMode'); el.value = 'steps'; el.dispatchEvent(new Event('change')); });
+  await page.waitForTimeout(300);
+  const z0 = await page.evaluate(() => window.__glossy.rig.position.z);
+  await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-left'));   // a step back, out from over the chest
+  await expect.poll(() => page.evaluate(() => window.__glossy.rig.position.z), { timeout: 5000 }).toBeGreaterThan(z0 + 0.9);
+  const last = (await moves()).at(-1);
+  expect(last).toMatchObject({ kind: 'step', by: -1 });
+  expect(last.blocked).toBeUndefined(); expect(last.shortenedBy).toBeUndefined();
+});

@@ -35,7 +35,7 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 | Finding | How it was seen | Severity |
 |---|---|---|
 | The distance travelled for one thumb swipe varies from about 1 m to nearly 2 m. | Emulated headset runs | Medium |
-| The wearer can stand inside a low tray and can enter a narrow gap between chairs. This is partly a property of the model. | Emulated headset run | Low |
+| The wearer climbs onto anything lower than a step (0.4 m), such as the tray of a brazier or a raised rug, and can enter a narrow gap between chairs. Travel stops at anything 0.5 m or taller directly ahead of the head, hollow or not (the checks are single rays from the body's centre, so a rim off to the side is still missed): in the house model a push now ends on the brazier's tray against its dome, where it used to end inside the brazier. The gap is partly a property of the model. | Emulated headset run | Low |
 | One run reported that, for one frame after travel, the view still faced the old direction. | Not yet reproduced | Unknown |
 
 ## Playback
