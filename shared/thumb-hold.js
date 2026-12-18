@@ -173,3 +173,36 @@ export class ThumbHold {
     return clamp01((-da - k.turnLeftOn) / k.turnFull);
   }
 }
+
+// One hand's reader as the page feeds it (client/src/travel.js updateHold, and test/embodied/hold-over-check.mjs). The
+// rest is taken again whenever the hand may have come back somewhere else: when it is tracked again after being lost,
+// and when its wrist jumps more than HAND_JUMP_M between frames (tracking re-acquired, or a replay taking over from
+// another hand). Taking the rest again ends any command. The thumb's own jumps are not a reason: on the 18 Dec 2026
+// check the thumb moved over 3 cm in the finger's plane between frames 42 times while holding and arriving at held
+// positions (the tracker updates in steps), while the wrist never moved more than 12 mm in a frame.
+export const HAND_JUMP_M = 0.03;
+export class HandHold {
+  /** @param {ConstructorParameters<typeof ThumbHold>[0]} opts */
+  constructor(opts) { this.reader = new ThumbHold(opts); this.wasTracked = false; this.wrist = null; this.resets = 0; }
+  reset() { this.reader.reset(); this.wrist = null; this.resets++; }
+  /**
+   * @param {number} now
+   * @param {{tracked: boolean, wrist?: number[]|null, sample?: {along:number, across:number, off:number}|null}} frame
+   *   tracked: the hand's joints are seen this frame; wrist: its position [x, y, z] in metres; sample: the thumb in the
+   *   finger's frame, or null when there is none this frame (lost, or the page's settle after a jump)
+   */
+  feed(now, { tracked, wrist = null, sample = null }) {
+    if (tracked && !this.wasTracked) this.reset();
+    this.wasTracked = tracked;
+    if (tracked && wrist) {
+      if (this.wrist && Math.hypot(wrist[0] - this.wrist[0], wrist[1] - this.wrist[1], wrist[2] - this.wrist[2]) > HAND_JUMP_M) this.reset();
+      this.wrist = wrist.slice();
+    }
+    const r = this.reader;
+    if (!sample) {
+      if (r.lastSeen && now - r.lastSeen > r.k.gapMs) r.reset();
+      return { ...r.reading(), cmd: 'none', amount: 0, held: false };   // nothing this frame reads nothing
+    }
+    return r.sample(now, sample.along, sample.across, sample.off);
+  }
+}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ThumbHold, HOLD } from '../../shared/thumb-hold.js';
+import { ThumbHold, HandHold, HOLD } from '../../shared/thumb-hold.js';
 import { thumbInFingerFrame } from '../../shared/thumb-joystick.js';
 
 // A thumb at 90 samples a second. Positions in millimetres; the reader takes metres.
@@ -235,4 +235,42 @@ test('a back hold begun by the tuck keeps its amount when the tuck relaxes', () 
   const b = f.hold(200).last;
   assert.equal(b.cmd, 'back');
   assert.ok(Math.abs(b.amount - a.amount) < 0.01, `amount ${a.amount} -> ${b.amount}`);
+});
+
+// HandHold, the reader as the page feeds it: frames with whether the hand is tracked, its wrist and the thumb sample.
+function handFeeder(opts) {
+  const h = new HandHold(opts); let t = 1000; const cmds = [];
+  const run = (ms, frame) => { for (let e = 0; e < ms; e += MS) { t += MS; cmds.push(h.feed(t, frame).cmd); } return h.reader.reading(); };
+  return { h, cmds, run };
+}
+const at = (along, across, wrist = [0, 1.2, -0.3]) => ({ tracked: true, wrist, sample: { along: mm(along), across: mm(across), off: mm(45) } });
+
+test('a hand whose wrist jumps over 3 cm takes its rest again at the new place, and the jump reads no command', () => {
+  const f = handFeeder({ hand: 'left' });
+  assert.deepEqual(restMm(f.run(800, at(20, -60))), { along: 20, across: -60 });   // a stale rest: another hand's pose
+  const n = f.cmds.length;
+  const o = f.run(1500, at(40, -20, [0.1, 1.25, -0.25]));                           // the real hand, 12 cm away, thumb 45 mm off the old rest
+  assert.deepEqual(restMm(o), { along: 40, across: -20 });
+  assert.ok(f.cmds.slice(n).every((c) => c === 'none'), `read ${[...new Set(f.cmds.slice(n))]}`);
+});
+
+test('a hand tracked again after being lost takes its rest again, and any command ends', () => {
+  const f = handFeeder({ hand: 'right' });
+  f.run(800, at(50, 20));
+  f.run(600, at(80, 20));
+  assert.equal(f.cmds.at(-1), 'forward');
+  f.run(200, { tracked: false });                                                    // lost for 200 ms: under the reader's own 400 ms gap
+  const n = f.cmds.length;
+  const o = f.run(1500, at(70, 20));                                                 // back, resting where the tip hold was
+  assert.deepEqual(restMm(o), { along: 70, across: 20 });
+  assert.ok(f.cmds.slice(n).every((c) => c === 'none'));
+});
+
+test('the thumb jumping over 3 cm with the wrist still is a move, not a reason to take the rest again', () => {
+  const f = handFeeder({ hand: 'right' });
+  f.run(800, at(50, 20));
+  const o = f.run(600, at(90, 20));                                                  // 40 mm in one frame, as the tracker's steps do
+  assert.equal(f.cmds.at(-1), 'forward');
+  assert.equal(restMm(o).along, 50);
+  assert.equal(f.h.resets, 1);                                                       // only the first appearance
 });

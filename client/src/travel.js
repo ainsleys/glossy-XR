@@ -7,7 +7,7 @@
 
 import * as THREE from 'three';
 import { SlideDetector } from '../../shared/thumb-slide.js';
-import { ThumbHold, HOLD } from '../../shared/thumb-hold.js';
+import { HandHold, HOLD } from '../../shared/thumb-hold.js';
 import { thumbInFingerFrame } from '../../shared/thumb-joystick.js';
 import { STRINGS } from '../../shared/strings.js';
 import { JOINTS } from './hands.js';
@@ -467,7 +467,7 @@ const holdOn = () => hud.locoMode.value === 'hold';
 const handActs = (side) => { const w = hud.locoHand.value; return w === 'both' || w === side; };
 function holdReader(side) {
   if (hold.turn !== hud.holdTurn.value) { hold.turn = hud.holdTurn.value; hold.reader.left = hold.reader.right = null; }
-  return (hold.reader[side] ||= new ThumbHold({ hand: side, turn: hold.turn }));
+  return (hold.reader[side] ||= new HandHold({ hand: side, turn: hold.turn }));
 }
 const P = (name, v) => { const j = xrHands[name[0]]?.joints?.[name[1]]; if (!j?.visible) return null; j.getWorldPosition(v); return [v.x, v.y, v.z]; };
 const _j = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
@@ -504,11 +504,13 @@ function updateHold(dt, now) {
   if (!holdOn() || !renderer.xr.isPresenting) { if (hold.move) endHoldMove(); hideBars(); return; }
   hold.frames++;
   for (const side of ['left', 'right']) {
-    const s = holdSample(side), reader = holdReader(side);
+    const s = holdSample(side), hand = holdReader(side);
     if (s) hold.fed[side]++;
     const was = hold.read[side]?.cmd || 'none';
-    const r = s ? reader.sample(now, s.along, s.across, s.off) : { ...reader.reading(), cmd: 'none', amount: 0 };   // a lost hand reads nothing
-    if (!s && reader.lastSeen && now - reader.lastSeen > HOLD.gapMs) reader.reset();
+    // injected: tracked, with no wrist to watch; otherwise the hand's own joints say whether it is seen and where
+    const wj = xrHands[side]?.joints?.wrist, tracked = !!hold.inject[side] || !!wj?.visible;
+    const wrist = !hold.inject[side] && wj?.visible ? (wj.getWorldPosition(_hd), [_hd.x, _hd.y, _hd.z]) : null;
+    const r = hand.feed(now, { tracked, wrist, sample: s });   // a hand back from being lost, or one whose wrist jumped, takes its rest again; any command ends
     hold.read[side] = r;
     if (r.cmd !== was) {
       if (was !== 'none') logHold(side, 'end', was, s, r, now - hold.began[side]);

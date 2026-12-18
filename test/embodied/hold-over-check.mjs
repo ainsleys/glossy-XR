@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { thumbInFingerFrame } from '../../shared/thumb-joystick.js';
-import { ThumbHold } from '../../shared/thumb-hold.js';
+import { HandHold } from '../../shared/thumb-hold.js';
 
 export const TAIL_MS = 1500;   // a hold is read over its last 1.5 s: the first part is the thumb getting there
 const WRIST = 0, THUMB_TIP = 4, INDEX_META = 5, INDEX_PROX = 6, INDEX_TIP = 9, PINKY_META = 20;
@@ -48,11 +48,12 @@ export function score(frames, { turn = 'along', ...over } = {}) {
   const readings = { left: new Map(), right: new Map() };   // frame index -> cmd
   const begins = { left: new Map(), right: new Map() };     // frame index -> the command that began there
   for (const side of ['left', 'right']) {
-    const key = side === 'left' ? 'l' : 'r', reader = new ThumbHold({ hand: side, turn, ...over });
+    const key = side === 'left' ? 'l' : 'r', hand = new HandHold({ hand: side, turn, ...over });   // as the page feeds it
     let was = 'none';
     frames.forEach((f, i) => {
-      const J = f[key]; if (!J) return;
-      const ff = fingerFrame(J, side), cmd = reader.sample(f.t, ff.along, ff.across, ff.off).cmd;
+      const J = f[key];
+      if (!J) { hand.feed(f.t, { tracked: false }); return; }
+      const ff = fingerFrame(J, side), cmd = hand.feed(f.t, { tracked: true, wrist: joint(J, WRIST), sample: ff }).cmd;
       readings[side].set(i, cmd);
       if (cmd !== was && cmd !== 'none') begins[side].set(i, cmd);
       was = cmd;
