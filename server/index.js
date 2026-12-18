@@ -519,7 +519,7 @@ const checkFile = (id) => path.join(CHECK_DIR, `${String(id).replace(/[^a-z0-9-]
 app.post('/api/checks/:id', (req, res) => {
   const { frames } = req.body || {};
   if (!Array.isArray(frames) || !frames.length) return res.status(400).json({ error: 'frames are required' });
-  if (!/^check-[a-z0-9-]+$/i.test(req.params.id)) return res.status(400).json({ error: 'the id is check-<time>' });
+  if (!/^check-[a-z0-9-]{1,54}$/i.test(req.params.id)) return res.status(400).json({ error: 'the id is check-<time>' });   // 60 characters at most, so the file name is the id itself
   fs.mkdirSync(CHECK_DIR, { recursive: true });
   fs.appendFileSync(checkFile(req.params.id), frames.map((f) => JSON.stringify(f)).join('\n') + '\n');
   res.status(202).json({ stored: frames.length });

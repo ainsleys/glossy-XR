@@ -37,6 +37,14 @@ test.beforeEach(async ({ page }) => {
 
 test('the thumb check runs every step, logs both hands, and the report reads the tip and knuckle holds', async ({ page, request }) => {
   const steps = checkSteps();
+  // the server refuses the page's first three batches: their frames must be sent again, not dropped
+  let refused = 0; const sizes = [];
+  await page.route('**/api/checks/**', (route) => {
+    const body = route.request().postData() || '';
+    if (route.request().method() === 'POST' && refused < 3) { refused++; return route.fulfill({ status: 500, body: 'refused by the test' }); }
+    sizes.push(body.length);
+    return route.continue();
+  });
   await page.goto('/check.html?fast=1');
   const start = page.locator('#start');
   await expect(start).toBeEnabled();
@@ -59,6 +67,9 @@ test('the thumb check runs every step, logs both hands, and the report reads the
   expect(res.status()).toBe(200);
   const frames = (await res.text()).trim().split('\n').map((l) => JSON.parse(l));
   expect(frames.length).toBe(await page.evaluate(() => window.__check.posted));
+  expect(await page.evaluate(() => [window.__check.failed, window.__check.pending])).toEqual([3, 0]);   // three refusals, nothing left unsent
+  expect(new Set(frames.map((f) => `${f.step} ${f.t}`)).size).toBe(frames.length);                     // a batch sent again is stored once
+  console.log(`check batches accepted: ${sizes.length}, largest ${Math.round(Math.max(...sizes) / 1024)} KB`);
   // frames for every step, in order, each with the prompt and hand of its step
   const stepsSeen = new Set(frames.map((f) => f.step));
   for (let i = 0; i < steps.length; i++) expect(stepsSeen.has(i), `frames for step ${i} (${steps[i].text})`).toBe(true);
@@ -81,4 +92,15 @@ test('the thumb check runs every step, logs both hands, and the report reads the
     expect(knuckle, `${hand} knuckle ${knuckle} against rest ${rest}`).toBeLessThan(rest);
   }
   expect(turns).toEqual({ 'turn-right': 'tip', 'turn-left': 'knuckle' });
+
+  // A second of frames in the headset is about 100 KB, over the 64 KB a keepalive request may carry: the page sends its
+  // batches as ordinary requests, and the server takes a batch that size.
+  const big = Array.from({ length: 90 }, (_, i) => ({ ...frames.find((f) => f.l && f.r), t: 100000 + i }));
+  const body = JSON.stringify({ frames: big });
+  expect(body.length).toBeGreaterThan(64 * 1024);
+  const bigRes = await request.post(`${API}/api/checks/${id}-big`, { data: body, headers: { 'content-type': 'application/json' } });
+  expect(bigRes.status()).toBe(202);
+  expect(((await (await request.get(`${API}/api/checks/${id}-big`)).text()).trim().split('\n'))).toHaveLength(90);
+  // an id longer than 60 characters is refused rather than cut short onto another check's file
+  expect((await request.post(`${API}/api/checks/check-${'1'.repeat(55)}`, { data: { frames: [{}] } })).status()).toBe(400);
 });

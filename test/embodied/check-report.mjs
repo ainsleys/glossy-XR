@@ -114,6 +114,10 @@ export function formatReport({ rows, turns }) {
       ang ? band(r.pitch, dg).padEnd(21) : ''.padEnd(21), ang ? band(r.roll, dg) : ''].join(' '));
   }
   lines.push('');
+  lines.push('along: thumb tip from the index finger\'s first joint toward its tip; across and off: to the side of and away from the finger.');
+  lines.push('pitch: wrist to middle knuckle against the horizontal, + = fingers up. roll: pinky knuckle to index knuckle against the horizontal, + = thumb side up.');
+  lines.push('Holds over their last 2.5 s, rests whole; median [10th, 90th percentile]. Pitch and roll shown for rest and the tilt and roll prompts.');
+  lines.push('');
   for (const [kind, label] of [['turn-right', 'turn right'], ['turn-left', 'turn left']]) {
     lines.push(turns[kind] ? `${label} = toward the ${turns[kind] === 'tip' ? 'tip' : 'knuckle'}` : `${label}: not enough tracked frames`);
   }

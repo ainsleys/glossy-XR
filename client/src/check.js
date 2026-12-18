@@ -13,6 +13,8 @@ import { checkSteps } from '../../shared/check-steps.js';
 const FAST = new URLSearchParams(location.search).get('fast') === '1';   // every step 0.3 s, for the test
 const STEPS = checkSteps().map((s) => ({ ...s, s: FAST ? 0.3 : s.s }));
 const DONE_LOG_MS = 1000;            // frames are still logged this long into the last step, then the last batch is sent
+const MAX_BATCH = 300;               // frames per request: about 3 s with both hands, some 350 KB, well inside the server's 1 MB body limit after a stretch of failures
+const DONE_TRIES = 5, RETRY_MS = 1000;   // at Done, unsent frames are tried this many times, this far apart
 const id = `check-${new Date().toISOString().replace(/[:.]/g, '-')}`;   // the ISO time with its colons and dot made safe for a file name
 
 const startBtn = document.querySelector('#start');
@@ -83,7 +85,7 @@ for (let i = 0; i < 2; i++) {
   hand.addEventListener('disconnected', () => { for (const k of Object.keys(hands)) if (hands[k] === hand) delete hands[k]; });
   scene.add(hand);
 }
-const _v = new THREE.Vector3();
+const _v = new THREE.Vector3(), _head = new THREE.Vector3();
 const r3 = (n) => +n.toFixed(3);
 const r4 = (n) => +n.toFixed(4);
 /** The 75 joint coordinates of one hand in metres, or null when it is not tracked this frame (as the session tracer in travel.js). */
@@ -96,7 +98,9 @@ function joints(side) {
 }
 
 // ---- the check ---------------------------------------------------------------
-const run = { step: -1, stepAt: 0, t0: 0, frames: [], lastPost: 0, posting: Promise.resolve(), posted: 0, failed: 0, done: false, saved: false, placed: false };
+// run.frames is the queue of frames not yet accepted by the server: new frames go on the end, a batch that failed goes
+// back on the front, so nothing is dropped and the file keeps the frames in order.
+const run = { step: -1, stepAt: 0, t0: 0, frames: [], lastPost: 0, inFlight: null, posted: 0, failed: 0, done: false, saved: false, placed: false };
 window.__check = {
   id, steps: STEPS,
   get step() { return run.step; },
@@ -105,28 +109,47 @@ window.__check = {
   get phase() { return STEPS[run.step]?.phase ?? null; },
   get prompt() { return STEPS[run.step]?.text ?? null; },
   get posted() { return run.posted; },
-  get failed() { return run.failed; },
+  get failed() { return run.failed; },      // requests that failed (their frames went back on the queue)
+  get pending() { return run.frames.length; },
   get done() { return run.done; },
   get saved() { return run.saved; },
   get drawn() { return drawn; },
 };
 
-/** Sends a batch; batches go one after another so the file keeps the frames in order. */
-function post(frames) {
-  if (!frames.length) return run.posting;
-  run.posting = run.posting.then(() => fetch(`/api/checks/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ frames }), keepalive: true })
-    .then((r) => { if (r.ok) run.posted += frames.length; else run.failed += frames.length; })
-    .catch(() => { run.failed += frames.length; }));
-  return run.posting;
+/** Sends the oldest queued frames, one request at a time. No keepalive: Chromium refuses a keepalive request whose body
+ *  is over 64 KB, and one second of frames with both hands tracked is about 100 KB. A failed request puts its frames
+ *  back at the front of the queue for the next flush. */
+function flush() {
+  run.lastPost = performance.now();
+  if (run.inFlight || !run.frames.length) return run.inFlight || Promise.resolve();
+  const frames = run.frames.splice(0, MAX_BATCH);
+  run.inFlight = fetch(`/api/checks/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ frames }) })
+    .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); run.posted += frames.length; })
+    .catch(() => { run.failed++; run.frames = frames.concat(run.frames); })
+    .finally(() => { run.inFlight = null; });
+  return run.inFlight;
 }
-function flush() { const f = run.frames; run.frames = []; run.lastPost = performance.now(); return post(f); }
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Sends everything still queued; a request that fails is tried again after RETRY_MS, DONE_TRIES failures in all. */
+async function drain() {
+  await run.inFlight;
+  for (let tries = 0; run.frames.length && tries < DONE_TRIES;) {
+    const before = run.failed;
+    await flush();
+    if (run.failed > before) { tries++; if (run.frames.length && tries < DONE_TRIES) await wait(RETRY_MS); }
+  }
+}
 
 async function finish() {
   run.done = true;
-  await flush();
-  run.saved = run.failed === 0;
-  const msg = run.saved ? `The check was saved (${run.posted} frames).` : `${run.failed} frames could not be saved.`;
-  drawPanel(STEPS[STEPS.length - 1].text, null, {}, msg);
+  const text = STEPS[STEPS.length - 1].text;
+  drawPanel(text, null, {}, 'Saving...');
+  setStatus('Saving...');
+  await drain();
+  run.saved = run.frames.length === 0;
+  const msg = run.saved ? `The check was saved (${run.posted} frames).` : `Warning: ${run.frames.length} frames could not be sent; ${run.posted} were saved.`;
+  drawPanel(text, null, {}, msg);
   setStatus(`Done. ${msg} Check id: ${id}`);
 }
 
@@ -148,8 +171,13 @@ function frame(now) {
   while (run.step < STEPS.length - 1 && now - run.stepAt >= STEPS[run.step].s * 1000) { run.stepAt += STEPS[run.step].s * 1000; run.step++; }
   const s = STEPS[run.step];
   const l = joints('left'), r = joints('right');
+  // The head: the point between the two eyes, turned as the left eye. Before the frame is drawn the XR camera holds the
+  // left eye's pose only (32 mm off centre), and after it the frustum camera, which sits behind the eyes.
+  const [eyeL, eyeR] = cam.cameras;
+  if (eyeR) _head.copy(eyeL.position).add(eyeR.position).multiplyScalar(0.5); else _head.copy(cam.position);
+  const q = eyeL ? eyeL.quaternion : cam.quaternion;
   run.frames.push({ t: Math.round(now - run.t0), step: run.step, prompt: s.text, hand: s.hand, phase: s.phase,
-    head: [r3(cam.position.x), r3(cam.position.y), r3(cam.position.z), r4(cam.quaternion.x), r4(cam.quaternion.y), r4(cam.quaternion.z), r4(cam.quaternion.w)], l, r });
+    head: [r3(_head.x), r3(_head.y), r3(_head.z), r4(q.x), r4(q.y), r4(q.z), r4(q.w)], l, r });
   const left = s.s * 1000 - (now - run.stepAt);
   drawPanel(s.text, s.phase === 'done' ? null : Math.max(1, Math.ceil(left / 1000)), { left: !!l, right: !!r }, s.phase === 'done' ? 'Saving...' : null);
   if (s.phase === 'done' && now - run.stepAt >= DONE_LOG_MS) { finish(); return; }
@@ -161,8 +189,9 @@ renderer.setAnimationLoop((time) => { frame(performance.now()); renderer.render(
 renderer.xr.addEventListener('sessionend', () => {
   if (run.done) return;
   const at = run.step;
-  flush().then(() => setStatus(`The headset session ended at step ${at + 1} of ${STEPS.length}; ${run.posted} frames saved as ${id}. Start again for a new check.`));
   run.done = true;
+  setStatus('The headset session ended early. Saving...');
+  drain().then(() => setStatus(`The headset session ended at step ${at + 1} of ${STEPS.length}; ${run.posted} frames saved as ${id}${run.frames.length ? `; warning: ${run.frames.length} frames could not be sent` : ''}. Reload the page for a new check.`));
 });
 async function start() {
   try {
