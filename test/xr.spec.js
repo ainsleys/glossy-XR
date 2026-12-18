@@ -113,7 +113,7 @@ test('with hands tracked, speaking starts a clip, the gesture is stored and repl
   // in the same breath: with speech continuing, voice start may open the next clip a moment after the save
   const savedStatus = await page.evaluate(async () => { await window.__glossy.endRecording(); return window.__glossy.status; });
   const asPattern = (tpl, vars) => new RegExp('^' + tpl.split(/(\{\w+\})/).map((p) => (/^\{\w+\}$/.test(p) ? vars[p.slice(1, -1)] ?? '.*' : p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).join('') + '$');
-  expect(['status.savedOnWith', 'status.savedWith'].some((k) => asPattern(STRINGS.en[k], {}).test(savedStatus)), savedStatus).toBe(true);   // the line says the hands were recorded
+  expect(['status.savedOnWith', 'status.savedWith'].some((k) => asPattern(t('status.savedChime', { saved: STRINGS.en[k] }), {}).test(savedStatus)), savedStatus).toBe(true);   // the line says the hands were recorded, and, the first save, what the chime means
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
   const [a] = await (await request.get(`${API}/api/projects/${project.id}/annotations`)).json();
   fs.writeFileSync('test-results/xr-hands-trace.json', JSON.stringify(a.hands));   // the emulated trace, for looking at when the geometry below disagrees
@@ -381,7 +381,7 @@ test('in the headset: the panel says how to travel, "closer" shows only on the w
   await expect.poll(() => status(page), { timeout: 5000 }).toMatch(/talking about pot/);
   await page.waitForTimeout(1500);
   await page.evaluate(() => window.__xr.hands.left.position.set(-0.3, 1.0, 0.4));
-  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^saved .* on pot, with your hand movements$/);
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^saved .* on pot, with your hand movements \(the chime means saved\)$/);   // the first save of the session says what the chime means
 });
 
 // Design changes of 14 Dec 2026, after agents acting as visitors in an emulated headset: a wrist-microphone note
@@ -534,7 +534,7 @@ test('in the headset, always recording: speech becomes a note at the next pause 
   const mic = (on) => page.evaluate((on) => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = on; }, on);
   const session = () => page.evaluate(() => window.__glossy.session);
 
-  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking…/);
   expect((await session()).speaking).toBe(true);
   await page.waitForTimeout(1500);
   await mic(false);                                            // the person stops
@@ -550,7 +550,7 @@ test('in the headset, always recording: speech becomes a note at the next pause 
 
   // the person speaks again: a second note, without anything being done
   await mic(true);
-  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/talking about pot/);
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^talking…/);
   await page.waitForTimeout(1200);
   await mic(false);
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(2);
@@ -570,7 +570,7 @@ test('in the headset, always recording: speech becomes a note at the next pause 
 
   // the consent box unticked in the middle of a note: the note is ended and kept, and the session recording stops
   await mic(true);
-  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/talking about pot/);
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^talking…/);
   await page.waitForTimeout(600);                              // a note long enough to be kept
   const consent = (on) => page.evaluate((on) => { const c = document.querySelector('#consent'); c.checked = on; c.dispatchEvent(new Event('change')); }, on);   // the flat page is not clickable while the headset presents
   await consent(false);
@@ -585,7 +585,7 @@ test('in the headset, always recording: speech becomes a note at the next pause 
 
   // ticked again: recording goes on, as a second part
   await consent(true);
-  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/talking about pot/);
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^talking…/);
   await expect.poll(async () => (await (await request.get(`${API}/api/projects/${project.id}/session-audio`)).json()).length, { timeout: 10_000 }).toBe(2);
 
   // the headset session ends in the middle of a note: the note is ended and kept, and nothing goes on recording
@@ -617,29 +617,73 @@ async function alwaysRecording(page, request, name) {
   return { project, mic, session, events, parts };
 }
 
-test('in the headset, always recording: a message begun with the left pinch during a note ends and saves the note, and the message records', async ({ page, request }) => {
+test('in the headset, always recording: a left pinch in the air during a note does nothing: the note runs on, no message starts', async ({ page, request }) => {
   test.setTimeout(90_000);
-  const { events } = await alwaysRecording(page, request, 'xr-session-message');
-  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  const { events, session } = await alwaysRecording(page, request, 'xr-session-left-pinch');
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking…/);
   await page.waitForTimeout(1200);                             // a note long enough to be kept
+  // A left pinch with its ray on nothing. In a worn session (18 Dec 2026) it ended the note and began a message nobody meant.
+  await pinch(page, 'left');
+  await frames(page, 30);
+  expect(await listeningToMessage(page)).toBe(false);
+  expect((await session()).speaking).toBe(true);               // the note runs on
+  expect(await page.evaluate(() => window.__glossy.recorder.isRecording)).toBe(true);
   expect(await markerCount(page)).toBe(0);
-  // the left pinch starts a message to the laptop, anywhere (see the selectstart handler)
-  await page.evaluate(() => window.__xr.hands.left.updatePinchValue(1));
-  await page.waitForTimeout(200);
-  await page.evaluate(() => window.__xr.hands.left.updatePinchValue(0));
-  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
-  await expect.poll(() => page.evaluate(() => window.__glossy.chat.listening), { timeout: 10_000 }).toBe(true);
-  await expect.poll(() => page.evaluate(() => window.__glossy.recorder.isRecording), { timeout: 5000 }).toBe(true);
-  await expect.poll(() => status(page), { timeout: 5000 }).toMatch(new RegExp('^' + t('status.listening')));   // followed by the seconds
   const ev = await events();
-  expect(ev.find((e) => e.kind === 'record:end')?.data).toMatchObject({ reason: 'message', source: 'session' });
-  expect(ev.some((e) => e.kind === 'chat:listen')).toBe(true);
-  expect(ev.filter((e) => e.kind === 'record:saved')).toHaveLength(1);
-  // The pinch that did it is in the log, with its hand, before the message (18 Dec 2026: a worn session's note ended with
-  // reason "message" and nothing said which hand, or that a pinch had happened at all).
-  const sel = ev.filter((e) => e.kind === 'input:select');
-  expect(sel.map((e) => e.data)).toEqual(expect.arrayContaining([expect.objectContaining({ hand: 'left', kind: 'hand', did: 'message:begin' }), expect.objectContaining({ hand: 'left', did: 'release' })]));
-  expect(sel.find((e) => e.data.did === 'message:begin').t).toBeLessThanOrEqual(ev.find((e) => e.kind === 'chat:listen').t);
+  expect(ev.some((e) => e.kind === 'chat:listen')).toBe(false);
+  expect(ev.some((e) => e.kind === 'record:end')).toBe(false);
+  // the pinch is in the log, with its hand, and what it did: nothing
+  const sel = ev.filter((e) => e.kind === 'input:select').map((e) => e.data);
+  expect(sel).toEqual(expect.arrayContaining([expect.objectContaining({ hand: 'left', kind: 'hand', did: 'nothing' }), expect.objectContaining({ hand: 'left', did: 'release' })]));
+});
+
+test('in the headset, always recording: a pinch on the chat panel during a note ends the note and the message records within 700 ms, while the note is saved', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { project, events } = await alwaysRecording(page, request, 'xr-session-message');
+  // The note's upload is held 1.5 s, as a headset's network can be (the save took 5.3 s in a worn session, 18 Dec 2026).
+  // The message must not wait for it.
+  await page.route(/\/api\/projects\/[^/]+\/annotations$/, async (route) => { if (route.request().method() === 'POST') await new Promise((r) => setTimeout(r, 1500)); return route.continue(); });
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking…/);
+  await page.waitForTimeout(1200);                             // a note long enough to be kept
+  // a reply from the laptop shows the chat panel, and the right hand's ray goes onto it while the note runs
+  expect((await reply(request, project, 'what is that')).status()).toBe(201);
+  await expect.poll(() => chatShown(page)).toBe(true);
+  expect(await aimAtChat(page)).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.__glossy.chat.panel.hot)).toBe(true);
+  expect(await page.evaluate(() => window.__glossy.session.speaking)).toBe(true);
+  expect(await markerCount(page)).toBe(0);
+  await pinch(page, 'right');
+  await expect.poll(() => listeningToMessage(page), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.__glossy.recorder.isRecording), { timeout: 5000 }).toBe(true);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);   // the note is saved, after the message began
+  const ev = await events();
+  const end = ev.find((e) => e.kind === 'record:end'), listen = ev.find((e) => e.kind === 'chat:listen'), saved = ev.filter((e) => e.kind === 'record:saved');
+  expect(end?.data).toMatchObject({ reason: 'message', source: 'session' });
+  expect(listen).toBeTruthy();
+  expect(saved).toHaveLength(1);
+  console.log(`message start: record:end to chat:listen ${listen.t - end.t} ms; record:end to record:saved ${saved[0].t - end.t} ms`);
+  expect(listen.t - end.t).toBeLessThan(700);
+  expect(ev.filter((e) => e.kind === 'input:select').map((e) => e.data)).toEqual(expect.arrayContaining([expect.objectContaining({ hand: 'right', kind: 'hand', did: 'message:begin' })]));
+});
+
+test('in the headset, always recording: the line says "talking…" while a note records, then "saved" on the object, with what the chime means the first time only', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const { mic } = await alwaysRecording(page, request, 'xr-session-saved-line');
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking…/);
+  // the line while the note records, every 40 ms for 1.5 s: never the object's name, which is a model's id
+  const lines = await page.evaluate(async () => { const seen = new Set(); const until = performance.now() + 1500; while (performance.now() < until) { seen.add(window.__glossy.status); await new Promise((r) => setTimeout(r, 40)); } return [...seen]; });
+  expect(lines.every((s) => /^talking… \d+s$/.test(s)), JSON.stringify(lines)).toBe(true);
+  await mic(false);
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^saved \S+ on pot(, with your hand movements)? \(the chime means saved\)$/);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
+  // a second note: its saved line has no hint
+  await page.waitForTimeout(2500);
+  await mic(true);
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^talking…/);
+  await page.waitForTimeout(1200);
+  await mic(false);
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^saved \S+ on pot(, with your hand movements)?$/);
+  await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(2);
 });
 
 test('in the headset, always recording: controllers picked up after hands take the microphone back, and the trigger records and saves', async ({ page, request }) => {
@@ -736,7 +780,7 @@ async function panelKeeps(page, needle, ms, waitMs = 10_000) {
 test('in the headset, always recording: a message said with a hold time stays on the panel for that time while a note runs', async ({ page, request }) => {
   test.setTimeout(90_000);
   const { project } = await alwaysRecording(page, request, 'xr-session-held');
-  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking…/);
   // a reply from the laptop, held 3 s: the running note's line is rewritten every second meanwhile, and both show.
   // Sampled for 2.7 s from when it was first seen, so a slow frame does not count against it.
   const text = 'look at the shelf next';
@@ -744,7 +788,7 @@ test('in the headset, always recording: a message said with a hold time stays on
   const desk = await panelKeeps(page, text, 2700);
   expect(desk.seen).toBe(true);
   expect(desk.lostAt).toBeNull();
-  expect(desk.texts.some((s) => /talking about pot… [1-9]\d*s/.test(s))).toBe(true);   // the note went on, its line under the message
+  expect(desk.texts.some((s) => /talking… [1-9]\d*s/.test(s))).toBe(true);   // the note went on, its line under the message
   expect(await page.evaluate(() => window.__glossy.session.speaking)).toBe(true);
   // a push into the table while the note runs: "blocked" is held for its second. The head steps to 0.2 m first so the
   // table's edge (0.85 m on, less the body's 0.35 m) is within one push of about 1.1 m.
@@ -960,7 +1004,7 @@ test('in the headset, always recording: the hint for playing shows near a saved 
   test.setTimeout(90_000);
   const { mic } = await alwaysRecording(page, request, 'xr-hint-play');
   expect(await hintOf(page)).not.toContain(t('hint.play'));
-  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking…/);
   expect(await hintOf(page)).not.toContain(t('hint.play'));
   await page.waitForTimeout(1200);
   await mic(false);
@@ -991,7 +1035,7 @@ test('in the headset, always recording: the hint for playing shows near a saved 
 test('in the headset, always recording: a pinch on a note whose sound has not loaded does not count as playing it', async ({ page, request }) => {
   test.setTimeout(90_000);
   const { mic } = await alwaysRecording(page, request, 'xr-hint-play-loading');
-  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking…/);
   await page.waitForTimeout(1200);
   await mic(false);
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
@@ -1020,7 +1064,7 @@ test('in the headset, always recording: a pinch on a note whose sound has not lo
 // turned by `yawDeg`; `aim` points one hand's ray at the note from an offset; `away` points a hand up again.
 async function savedNote(page, request, name) {
   const { project, mic, events } = await alwaysRecording(page, request, name);
-  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking…/);
   await page.waitForTimeout(1200);
   await mic(false);
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
@@ -1040,6 +1084,16 @@ const aim = (page, side, offset) => page.evaluate(([side, offset]) => {
   const h = window.__xr.hands[side]; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
 }, [side, offset]);
 // The right hand 30 cm below and 25 cm in front of the head, its ray on the middle of the sign row of the status panel.
+// The right hand 30 cm below and 25 cm in front of the head, its ray on the middle of the chat panel.
+const aimAtChat = (page) => page.evaluate(() => {
+  const g = window.__glossy, mesh = g.chat.panel.mesh; if (!mesh.visible) return false;
+  const V = g.camera.position.constructor, M = g.camera.matrix.constructor, Q = g.camera.quaternion.constructor;
+  mesh.updateWorldMatrix(true, false);
+  const at = mesh.localToWorld(new V(0, 0, 0)), from = g.camera.getWorldPosition(new V()).add(new V(0.12, -0.3, -0.25));
+  const q = new Q().setFromRotationMatrix(new M().lookAt(from, at, new V(0, 1, 0)));
+  const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
+  return true;
+});
 const aimAtSign = (page) => page.evaluate(() => {
   const g = window.__glossy, p = g.xrPanel, row = p.signTarget; if (!row) return false;
   const V = g.camera.position.constructor, M = g.camera.matrix.constructor, Q = g.camera.quaternion.constructor;
@@ -1078,7 +1132,7 @@ const rayCrossesChat = (page) => page.evaluate(() => {
   return s > 0 && Math.abs(o.x + d.x * s) < 0.25 && Math.abs(o.y + d.y * s) < 0.175;   // the panel is 0.5 by 0.35 m
 });
 
-test('in the headset: with a reply on the chat panel, a right pinch whose ray crosses the panel onto a note plays the note; the panel hides after its time, and the left pinch still starts a message', async ({ page, request }) => {
+test('in the headset: with a reply on the chat panel, a right pinch whose ray crosses the panel onto a note plays the note; the panel hides after its time, and a left pinch in the air does not start a message', async ({ page, request }) => {
   test.setTimeout(120_000);
   const { project, id, events } = await savedNote(page, request, 'xr-chat-over-note');
   expect(await chatShown(page)).toBe(false);                   // no message yet
@@ -1102,10 +1156,12 @@ test('in the headset: with a reply on the chat panel, a right pinch whose ray cr
   expect(hide.elapsed).toBeGreaterThanOrEqual(hide.showMs);
   await frames(page);
   expect(await chatShown(page)).toBe(false);
-  // the left pinch starts a message with the panel hidden, and the panel shows again while it records
+  // a left pinch in the air, with the panel hidden, starts nothing (until 18 Dec 2026 it began a message anywhere)
   await pinch(page, 'left');
-  await expect.poll(() => listeningToMessage(page), { timeout: 10_000 }).toBe(true);
-  await expect.poll(() => chatShown(page)).toBe(true);
+  await frames(page);
+  expect(await listeningToMessage(page)).toBe(false);
+  expect(await chatShown(page)).toBe(false);
+  expect((await events()).some((e) => e.kind === 'chat:listen')).toBe(false);
 });
 
 test('in the headset: while a message records, a right pinch on the chat panel sends it, even with a note under the ray, and no note plays into it', async ({ page, request }) => {
@@ -1114,7 +1170,7 @@ test('in the headset: while a message records, a right pinch on the chat panel s
   await place(page, [0, 0, 1.0]);
   await aim(page, 'right', [0.1, -0.2, 0.7]);
   await expect.poll(async () => (await drawn(page)).status).toMatch(playLabel);
-  await pinch(page, 'left');
+  await page.evaluate(() => window.__glossy.chat.begin());       // a message begun from the page: the panel is hidden, and a pinch in the air no longer begins one
   await expect.poll(() => listeningToMessage(page), { timeout: 10_000 }).toBe(true);
   await mic(true);                                               // speech, so the message does not end at a pause before the pinch
   await expect.poll(() => chatShown(page)).toBe(true);
@@ -1384,7 +1440,7 @@ test('in the headset with hands: only the right ray, the one whose pinch plays, 
   await away(page, 'right');
   await expect.poll(async () => (await drawn(page)).status, { timeout: 5000 }).toBe('');
   await expect.poll(spread, { timeout: 5000 }).toBeLessThan(0.06);
-  // the left ray on the same note: a left pinch would start a message, so no play label and no opening
+  // the left ray on the same note: the left hand does not play notes, so no play label and no opening
   await aim(page, 'left', [-0.15, 0.25, 1.0]);
   await expect.poll(() => pickOf(page, 'left')).toBe(id);         // the page's own pick finds the note on the left ray
   await frames(page, 60);
@@ -1437,7 +1493,7 @@ test('in the headset, always recording: a steady sign says the page is listening
   expect(without, JSON.stringify(without)).toEqual([]);
   // a voice: the note's line takes the place of the sign
   await mic(true);
-  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/talking about pot/);
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^talking…/);
   expect(await signShown()).toBe(false);
   await mic(false);
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);
@@ -1510,7 +1566,7 @@ test('in the headset, always recording: the panel asks for the name, and the fir
 
   // a second voice is a note and no second sample
   await mic(true);
-  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/talking about pot/);
+  await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^talking…/);
   await page.waitForTimeout(1200);
   await mic(false);
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(2);
@@ -1566,7 +1622,7 @@ test('in the headset, always recording: the name prompt gives way to the usual h
 test('in the headset, always recording: a saved note carries the mean and peak level of its voiced part and the room\'s level, and so does its export', async ({ page, request }) => {
   test.setTimeout(90_000);
   const { project, mic } = await alwaysRecording(page, request, 'xr-note-levels');
-  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/talking about pot/);
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking…/);
   await page.waitForTimeout(1500);
   await mic(false);
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);

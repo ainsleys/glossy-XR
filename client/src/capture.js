@@ -263,7 +263,10 @@ function placeProvisional(anchor) {
 }
 function clearProvisional(mesh) { scene.remove(mesh); pendingMarkers.delete(mesh); }
 
-async function endRecording(reason = 'release') {
+// Ends the clip being recorded: stops the recorder, then saves the clip (encoding, upload, marker). With `detach` it
+// returns once the recorder has stopped, as { saved }, a promise of the save, so a caller that needs the microphone
+// (beginMessage) does not wait for the upload.
+async function endRecording(reason = 'release', { detach = false } = {}) {
   if (!recorder.isRecording) return;
   const opts = recOpts; recOpts = {};
   const heldMs = Math.round(performance.now() - recorder.startedAt);
@@ -296,33 +299,41 @@ async function endRecording(reason = 'release') {
   // microphone starts by where the hand is, not by a held button, so silence there means nothing was meant. Only a
   // clip with no sound at all goes: quiet speech is kept and reported, as on every other way of recording.
   if (opts.via === 'mic' && !parentRec && levelNode && peak < SILENT_PEAK) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'silent', source: opts.via, durationMs: heldMs }); return say('status.nothingHeard', {}, { hold: 2500 }); }
-  say('status.saving');
-  const q = currentQuestion();
-  try {
-    const rec = await annotationsApi.create({
-      project: project.id, ...clip, anchor, objectId, nearObjects: nearList, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
-      about: headNote(opts.via) && !parentRec && objectId ? { by, size, background } : null,   // how the head note's object was chosen, and its size
-      parent: parentRec?.id, pose: samples, poseSource: pose.source, hands,
-      levels: levels && { mean: levels.mean, peak: levels.peak, floor: levels.floor },   // how loud the voiced part was, and the room under it
-      cloudConsent: ls.get('glossy.consent', '0') === 'cloud' && cloudOn(),   // the server also checks the project
-      prompt: q?.text, mode: q ? 'interview' : 'walk',
-    });
-    clearProvisional(provisional);
-    const quiet = levelNode && peak < QUIET_PEAK;                 // the level meter never moved: likely the wrong input or a muted microphone
-    const saved = parentRec ? T('status.savedReply', { author: parentRec.author })
-      : T(objectId ? (hands ? 'status.savedOnWith' : 'status.savedOn') : hands ? 'status.savedWith' : 'status.saved', { dur: fmtDur(clip.durationMs), object: objectId });
-    setStatus(quiet ? T('status.savedQuiet', { saved }) : saved, { hold: quiet ? 5000 : headNote(opts.via) ? 4000 : 2000 });   // the wrist microphone's line is read after the hand comes down
-    log('record:saved', { id: rec.id, source: opts.via, durationMs: clip.durationMs, placementMs: lastPlacementMs, quiet: !!quiet, objectId, hands: handsSummary(rec.hands), reply: !!parentRec, question: q ? qIndex : undefined });
-    if (headNote(opts.via)) learned.note = true;
-    addMarker(rec);                  // local echo; server broadcast is deduped by id (the parent's reply count arrives as annotation:updated)
-    bloom(rec.id);
-    if (q) stepQuestion(1);
-  } catch (e) {
-    clearProvisional(provisional);
-    log('record:discarded', { reason: 'save failed', source: opts.via, error: e.message });
-    say('status.saveFailed', { error: e.message });
-  }
-  saving = false;
+  const save = async () => {
+    say('status.saving');
+    const q = currentQuestion();
+    try {
+      const rec = await annotationsApi.create({
+        project: project.id, ...clip, anchor, objectId, nearObjects: nearList, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
+        about: headNote(opts.via) && !parentRec && objectId ? { by, size, background } : null,   // how the head note's object was chosen, and its size
+        parent: parentRec?.id, pose: samples, poseSource: pose.source, hands,
+        levels: levels && { mean: levels.mean, peak: levels.peak, floor: levels.floor },   // how loud the voiced part was, and the room under it
+        cloudConsent: ls.get('glossy.consent', '0') === 'cloud' && cloudOn(),   // the server also checks the project
+        prompt: q?.text, mode: q ? 'interview' : 'walk',
+      });
+      clearProvisional(provisional);
+      const quiet = levelNode && peak < QUIET_PEAK;                 // the level meter never moved: likely the wrong input or a muted microphone
+      const saved = parentRec ? T('status.savedReply', { author: parentRec.author })
+        : T(objectId ? (hands ? 'status.savedOnWith' : 'status.savedOn') : hands ? 'status.savedWith' : 'status.saved', { dur: fmtDur(clip.durationMs), object: objectId });
+      // The first save of a session says what the chime that comes with it means: in a worn session (18 Dec 2026) the
+      // chime played four times and the wearer did not know what it was.
+      const line = quiet ? T('status.savedQuiet', { saved }) : saved;
+      setStatus(learned.chime ? line : T('status.savedChime', { saved: line }), { hold: quiet ? 5000 : headNote(opts.via) ? 4000 : 2000 });   // the wrist microphone's line is read after the hand comes down
+      learned.chime = true;
+      log('record:saved', { id: rec.id, source: opts.via, durationMs: clip.durationMs, placementMs: lastPlacementMs, quiet: !!quiet, objectId, hands: handsSummary(rec.hands), reply: !!parentRec, question: q ? qIndex : undefined });
+      if (headNote(opts.via)) learned.note = true;
+      addMarker(rec);                  // local echo; server broadcast is deduped by id (the parent's reply count arrives as annotation:updated)
+      bloom(rec.id);
+      if (q) stepQuestion(1);
+    } catch (e) {
+      clearProvisional(provisional);
+      log('record:discarded', { reason: 'save failed', source: opts.via, error: e.message });
+      say('status.saveFailed', { error: e.message });
+    }
+    saving = false;
+  };
+  if (detach) return { saved: save() };
+  await save();
 }
 
 // A spoken message to the laptop: recorded with the clip recorder but kept out
@@ -351,11 +362,13 @@ function onChat(m, { history = false } = {}) {
   if (m.role === 'operator') { log('chat:received', { id: m.id }); if (!playingId) say('status.chatReceived', {}, { hold: 2500 }); }
 }
 async function beginMessage() {
-  // The always-on recording gives the microphone up for a message. A note that is running is ended and saved first;
-  // sess.hold keeps a fresh listening clip from taking the microphone while that save is on its way.
+  // The always-on recording gives the microphone up for a message. A note that is running is ended: its recorder is
+  // stopped here and the message recorder starts right after, while the note's upload and marker carry on. Until
+  // 18 Dec 2026 the message waited for the save, 5.3 s in a worn session, and a sentence spoken in that gap was in no
+  // recording. sess.hold keeps a fresh listening clip from taking the microphone in between.
   sess.hold = true;
   try {
-    if (recOpts.via === 'session' && noteRunning()) { releaseAt = performance.now(); await endRecording('message'); }
+    if (recOpts.via === 'session' && noteRunning()) { releaseAt = performance.now(); await endRecording('message', { detach: true }); }
     if (listening()) await dropListening();
   } finally { sess.hold = false; }
   if (messaging || recorder.isRecording || starting) return;
@@ -633,7 +646,7 @@ function sessionCapture(now) {
       voiced.floor = sess.floor;                               // the room's level when the voice began
       log('record:start', { source: 'session', layer: hud.layer.value, presenting: true, hands: handsPresent(), leadMs: Math.round(sess.spokeAt - recorder.startedAt) });
       cursorAs('record'); hud.rec.classList.add('on');
-      recStatusBase = dwell.lead ? T('status.talkingAbout', { object: dwell.lead }) : T('status.talking'); recSecs = -1;
+      recStatusBase = T('status.talking'); recSecs = -1;      // not the object's name: a model's id is a word the wearer does not know (18 Dec 2026), and the grey aim mark shows where the note goes
     } else if (!sess.above) {
       // Begin again only out of real silence. A soft first syllable is under VOICE_START, and a clip begun again in
       // the middle of it lost the first words of the note (15 Dec 2026).
@@ -679,7 +692,7 @@ function trackRecording() {
     const { plain, about } = head ? headAim(anchorSource, listening() ? null : near) : { plain: aimPoint(anchorSource) };
     cursor.position.copy(head ? about.point : plain.point);
     if (listening()) cursorAs(head && handsPresent() && !playingId && !chatPanel.mesh.visible && (plain.hit || about.by === 'cone') ? 'aim' : null);
-    if (head && dwellSample(about, levelNode ? measureLevel() : 1, performance.now()) && !listening()) {   // the panel names the thing the note is now about
+    if (head && dwellSample(about, levelNode ? measureLevel() : 1, performance.now()) && !listening() && recOpts.via === 'mic') {   // the wrist microphone's line names the thing the note is now about; the always-on line says only "talking…"
       recStatusBase = T('status.talkingAbout', { object: dwell.lead }); recSecs = -1;
     }
   }
