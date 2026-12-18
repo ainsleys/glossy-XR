@@ -41,6 +41,11 @@ export const HOLD = {
   releaseMs: 150,      // a command ends only after the thumb has been back inside the dead zone this long
   onsetMs: 150,        // right hand: a command begins only after its gate has held this long (TUNED)
   turnOnsetMs: 350,    // left hand: the same, longer, as a turn that should not have happened is a 30 degree snap (TUNED)
+  // A further gate, off: a command begins only once the thumb has moved under onsetStillV for onsetStillMs. Tried at
+  // 200 ms and 3 cm/s on the 18 Dec 2026 check, it did not stop the left hand's wind-up turns (the dip toward the knuckle
+  // on the way to the tip is itself held still at 19 to 31 mm for 0.3 to 1.2 s) and it cost the right hand: tip holds 1
+  // of 3 read (37%, 36%, 65%), back-up holds 0 of 2 (51%, 0%), as the tucked thumb's tracking jitters past 3 cm/s.
+  onsetStillMs: 0, onsetStillV: 0.03,
   staleMs: 1000,       // a command whose gate is no longer met ends when the thumb has been still this long (TUNED)
   fwdOn: 15 * MM, fwdFull: 35 * MM,               // forward: along >= rest + 15 mm, full at + 35 mm (TUNED from 20 and 45)
   backOn: 12 * MM, backTuck: 20 * MM, backDeep: 25 * MM, backFull: 35 * MM,   // back: along <= rest - 12 mm and (tucked 20 mm toward the palm or along <= rest - 25 mm), full at - 35 mm
@@ -64,7 +69,7 @@ export class ThumbHold {
   reset() {
     this.rest = null; this.init = []; this.trail = []; this.lastSeen = 0; this.lastGood = 0;
     this.cmd = 'none'; this.amount = 0; this.since = 0; this.insideSince = 0; this.dev = { along: 0, across: 0 };
-    this.pending = null; this.staleSince = 0;
+    this.pending = null; this.staleSince = 0; this.stillSince = 0;
   }
   reading() {
     return { cmd: this.cmd, amount: this.amount, rest: this.rest ? { along: this.rest.along, across: this.rest.across } : null, deflection: { ...this.dev } };
@@ -85,6 +90,8 @@ export class ThumbHold {
     while (this.trail.length > 2 && now - this.trail[1][0] >= k.speedMs) this.trail.shift();
     const [t0, a0, c0] = this.trail[0];
     const still = now - t0 >= k.speedMs * 0.5 ? Math.hypot(along - a0, across - c0) / ((now - t0) / 1000) < k.stillV : false;
+    const calm = now - t0 >= k.speedMs * 0.5 && Math.hypot(along - a0, across - c0) / ((now - t0) / 1000) < k.onsetStillV;
+    if (calm) { if (!this.stillSince) this.stillSince = now; } else this.stillSince = 0;
     if (!this.rest) {
       if (!still) { this.init.length = 0; return this.reading(); }   // the first rest is 400 ms of a still thumb
       this.init.push([now, along, across]);
@@ -99,7 +106,8 @@ export class ThumbHold {
     // held position is not read (the wearer dipped toward the knuckle for up to 0.7 s before holding at the tip)
     if (want && want !== this.cmd) {
       if (this.pending?.cmd !== want) this.pending = { cmd: want, at: now };
-      if (now - this.pending.at >= (this.hand === 'right' ? k.onsetMs : k.turnOnsetMs)) { this.cmd = want; this.since = now; this.insideSince = 0; this.pending = null; }
+      const settled = k.onsetStillMs <= 0 || (this.stillSince && now - this.stillSince >= k.onsetStillMs);
+      if (settled && now - this.pending.at >= (this.hand === 'right' ? k.onsetMs : k.turnOnsetMs)) { this.cmd = want; this.since = now; this.insideSince = 0; this.pending = null; }
     } else this.pending = null;
     if (this.cmd !== 'none' && this.crossed(this.cmd, da)) this.stop();   // the thumb went past rest to the other end: not this command any more
     if (this.cmd !== 'none') {

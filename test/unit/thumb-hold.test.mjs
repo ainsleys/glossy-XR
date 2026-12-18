@@ -201,3 +201,10 @@ test('a command ends at once when the thumb goes past rest to the other end', ()
   f.move({ along: 36 }, 60);                          // 14 mm toward the knuckle, not back
   assert.equal(f.hold(MS).last.cmd, 'none');
 });
+
+test('with the stillness gate on, a thumb sweeping past the gate does not begin a command until it settles', () => {
+  const f = feeder({ hand: 'right', onsetStillMs: 200 }); f.hold(800);
+  f.move({ along: 90 }, 400);                         // 40 mm in 0.4 s: 10 cm/s, past the gate for most of it
+  assert.equal(f.r.reading().cmd, 'none', 'began while moving');
+  assert.equal(f.hold(400).last.cmd, 'forward');
+});
