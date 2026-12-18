@@ -40,7 +40,7 @@ export const HOLD = {
   offHoldMs: 200,      // and the command held as it was for this long, then none
   releaseMs: 150,      // a command ends only after the thumb has been back inside the dead zone this long
   onsetMs: 150,        // right hand: a command begins only after its gate has held this long (TUNED)
-  turnOnsetMs: 1000,   // left hand: a turn begins only one second into a steady hold, so the wind-up dip toward the knuckle on the way to the tip (a held position of 0.3 to 1.2 s) mostly passes unread; a stray turn is a 30 degree snap (TUNED)
+  turnOnsetMs: 1500,   // left hand: a turn begins only 1.5 s into a steady hold, so the wind-up dip toward the knuckle on the way to the tip (a held position of 0.3 to 1.2 s on the check) passes unread; a stray turn is a 30 degree snap (TUNED)
   // A further gate, off: a command begins only once the thumb has moved under onsetStillV for onsetStillMs. Tried at
   // 200 ms and 3 cm/s on the 18 Dec 2026 check, it did not stop the left hand's wind-up turns (the dip toward the knuckle
   // on the way to the tip is itself held still at 19 to 31 mm for 0.3 to 1.2 s) and it cost the right hand: tip holds 1

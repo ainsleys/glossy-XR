@@ -130,22 +130,22 @@ test('a thumb over 80 mm from the finger is skipped: the command holds for 200 m
 
 test('left hand, along reader: toward the tip turns right, toward the knuckle turns left', () => {
   const f = feeder({ hand: 'left', turn: 'along' }); f.hold(800, { along: 40, across: -20 });
-  f.move({ along: 40 + HOLD.turnRightOn * 1000 + 8 }, 150); assert.equal(f.hold(1300).last.cmd, 'turn-right');
-  f.move({ along: 40 }, 150); assert.equal(f.hold(1300).last.cmd, 'none');
-  f.move({ along: 40 - HOLD.turnLeftOn * 1000 - 4 }, 150); assert.equal(f.hold(1300).last.cmd, 'turn-left');
-  f.move({ along: 40 }, 150); f.hold(1300);
-  f.move({ across: 25 }, 150); assert.equal(f.hold(1300).last.cmd, 'none', 'across means nothing to the along reader');
+  f.move({ along: 40 + HOLD.turnRightOn * 1000 + 8 }, 150); assert.equal(f.hold(1800).last.cmd, 'turn-right');
+  f.move({ along: 40 }, 150); assert.equal(f.hold(1800).last.cmd, 'none');
+  f.move({ along: 40 - HOLD.turnLeftOn * 1000 - 4 }, 150); assert.equal(f.hold(1800).last.cmd, 'turn-left');
+  f.move({ along: 40 }, 150); f.hold(1800);
+  f.move({ across: 25 }, 150); assert.equal(f.hold(1800).last.cmd, 'none', 'across means nothing to the along reader');
 });
 
 test('left hand, across reader: across the finger either way turns right, across with the thumb drawn back turns left', () => {
   const f = feeder({ hand: 'left', turn: 'across' }); f.hold(800, { along: 40, across: -20 });
-  f.move({ across: 25 }, 200); assert.equal(f.hold(1300).last.cmd, 'turn-right', 'across toward the palm');
-  f.move({ across: -20 }, 200); f.hold(1300);
-  f.move({ across: -50 }, 200); assert.equal(f.hold(1300).last.cmd, 'turn-right', 'across away from the palm');
-  f.move({ across: -20 }, 200); f.hold(1300);
-  f.move({ along: 20, across: 20 }, 200); assert.equal(f.hold(1300).last.cmd, 'turn-left');
-  f.move({ along: 40, across: -20 }, 200); f.hold(1300);
-  f.move({ along: 70 }, 200); assert.equal(f.hold(1300).last.cmd, 'none', 'toward the tip means nothing to the across reader');
+  f.move({ across: 25 }, 200); assert.equal(f.hold(1800).last.cmd, 'turn-right', 'across toward the palm');
+  f.move({ across: -20 }, 200); f.hold(1800);
+  f.move({ across: -50 }, 200); assert.equal(f.hold(1800).last.cmd, 'turn-right', 'across away from the palm');
+  f.move({ across: -20 }, 200); f.hold(1800);
+  f.move({ along: 20, across: 20 }, 200); assert.equal(f.hold(1800).last.cmd, 'turn-left');
+  f.move({ along: 40, across: -20 }, 200); f.hold(1800);
+  f.move({ along: 70 }, 200); assert.equal(f.hold(1800).last.cmd, 'none', 'toward the tip means nothing to the across reader');
 });
 
 // Two hands built as mirror images, palms down, fingers pointing along -z, in metres: the right hand's thumb side is -x,
@@ -209,12 +209,12 @@ test('with the stillness gate on, a thumb sweeping past the gate does not begin 
   assert.equal(f.hold(400).last.cmd, 'forward');
 });
 
-test('the left hand begins a turn only after a second of steady hold, so a shorter dip toward the knuckle is not read', () => {
+test('the left hand begins a turn only 1.5 s into a steady hold, so a shorter dip toward the knuckle is not read', () => {
   const f = feeder({ hand: 'left' }); f.hold(800, { along: 40, across: -20 });
-  f.move({ along: 15 }, 100);                         // the wind-up: 25 mm toward the knuckle, held 0.8 s
-  const dip = f.hold(800).cmds;
+  f.move({ along: 15 }, 100);                         // the wind-up: 25 mm toward the knuckle, held 1.2 s, the longest on the check
+  const dip = f.hold(1200).cmds;
   f.move({ along: 72 }, 150);
-  const tip = f.hold(1300).cmds;
+  const tip = f.hold(1800).cmds;
   assert.ok(!dip.includes('turn-left') && !tip.includes('turn-left'), 'the dip read as a turn left');
   assert.equal(tip.at(-1), 'turn-right');
 });
