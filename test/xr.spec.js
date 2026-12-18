@@ -281,6 +281,175 @@ test('a thumb swiped along the index finger steps and turns the person, on the c
   expect(moves[3][1]).toBe(1.2); expect(moves[4][1]).toBeGreaterThanOrEqual(1.2); expect(moves[5][1]).toBe(0); expect(moves.slice(6, 9).map((m) => m[1])).toEqual([30, 30, 15]);
 });
 
+// Hold mode (18 Dec 2026, the default): the thumb held on the index finger, read every frame from the joints
+// (shared/thumb-hold.js). The emulated hands do not move their thumbs, so the page's dev handle puts a thumb position in
+// place of a hand's joints, as the microgesture handle injects a label. Positions are metres in the index finger's frame:
+// `along` from its first joint toward the tip, `across` to the side (toward the palm is -across on the right hand).
+const REST_R = { along: 0.05, across: 0.02, off: 0.04 }, REST_L = { along: 0.04, across: -0.02, off: 0.04 };
+const thumb = (page, side, s) => page.evaluate(([side, s]) => window.__glossy.thumbHold(side, s), [side, s]);
+const rigPose = (page) => page.evaluate(() => { const r = window.__glossy.rig; return { x: r.position.x, z: r.position.z, rot: (r.rotation.y * 180) / Math.PI }; });
+const gaze = (page) => page.evaluate(() => { const c = window.__glossy.renderer.xr.getCamera(); const d = new (c.position.constructor)(); c.getWorldDirection(d); const l = Math.hypot(d.x, d.z); return { dx: d.x / l, dz: d.z / l }; });
+async function holdEvents(page, request, name) {
+  await page.evaluate(() => window.__glossy.log.flush());
+  const project = (await (await request.get(`${API}/api/projects`)).json()).find((p) => p.name === name);
+  return (await request.get(`${API}/api/projects/${project.id}/events`)).json();
+}
+
+test('hold mode: the right thumb held toward the tip glides along the gaze and stops on release; tucked back toward the palm it glides back', async ({ page, request }) => {
+  await handsInHeadset(page, request, 'xr-hold-move', { recordMode: 'mic', locoHand: 'both' });   // hold is the default
+  expect(await page.evaluate(() => document.querySelector('#locoMode').value)).toBe('hold');
+  await page.evaluate(() => { window.__xr.quaternion.set(0, 0.7426, 0, 0.6697); });   // toward the far corner, with open floor ahead
+  await thumb(page, 'right', REST_R);
+  await page.waitForTimeout(800);                                                      // the rest is taken from 400 ms of a still thumb
+  const p0 = await rigPose(page), g0 = await gaze(page);
+  await thumb(page, 'right', { ...REST_R, along: 0.08 });                             // 30 mm toward the tip
+  await expect.poll(() => page.evaluate(() => window.__glossy.hold.right?.cmd)).toBe('forward');
+  await page.waitForTimeout(1000);
+  // the head turns while the thumb is held: the glide keeps the line it began on
+  await page.evaluate(() => { window.__xr.quaternion.set(0, 0, 0, 1); });
+  await page.waitForTimeout(300);
+  await thumb(page, 'right', REST_R);                                                  // released
+  const tRel = Date.now();
+  await page.waitForTimeout(400);
+  const p1 = await rigPose(page);
+  await page.waitForTimeout(600);
+  const p2 = await rigPose(page);
+  const went = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+  expect(went).toBeGreaterThan(0.5);                                                   // about 0.75 m/s for 1.3 s, less the ramp
+  expect(((p1.x - p0.x) * g0.dx + (p1.z - p0.z) * g0.dz) / went).toBeGreaterThan(0.99);   // along the gaze when the hold began
+  expect(Math.hypot(p2.x - p1.x, p2.z - p1.z)).toBeLessThan(0.01);                     // stopped within 400 ms of the release
+  expect(Date.now() - tRel).toBeLessThan(2000);
+  expect(p2.rot).toBeCloseTo(p0.rot, 3);
+  // drawn back 30 mm and tucked 30 mm toward the palm: back, along the gaze at that moment
+  const g1 = await gaze(page);
+  await thumb(page, 'right', { ...REST_R, along: 0.02, across: -0.01 });
+  await expect.poll(() => page.evaluate(() => window.__glossy.hold.right?.cmd)).toBe('back');
+  await page.waitForTimeout(1000);
+  await thumb(page, 'right', REST_R);
+  await page.waitForTimeout(600);
+  const p3 = await rigPose(page);
+  const back = Math.hypot(p3.x - p2.x, p3.z - p2.z);
+  expect(back).toBeGreaterThan(0.25);
+  expect(((p3.x - p2.x) * g1.dx + (p3.z - p2.z) * g1.dz) / back).toBeLessThan(-0.99);
+  // the log: each command's begin and end, and one move row per bout with its metres
+  const events = await holdEvents(page, request, 'xr-hold-move');
+  const edges = events.filter((e) => e.kind === 'input:hold').map((e) => [e.data.hand, e.data.edge, e.data.cmd]);
+  expect(edges).toEqual([['right', 'begin', 'forward'], ['right', 'end', 'forward'], ['right', 'begin', 'back'], ['right', 'end', 'back']]);
+  const moves = events.filter((e) => e.kind === 'move' && e.data.kind === 'hold').map((e) => e.data.by);
+  expect(moves).toHaveLength(2);
+  expect(moves[0]).toBeCloseTo(went, 1); expect(moves[1]).toBeCloseTo(-back, 1);
+});
+
+test('hold mode: the left thumb held toward the tip snaps a turn right at once and again every 600 ms', async ({ page, request }) => {
+  await handsInHeadset(page, request, 'xr-hold-turn', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both', holdTurn: 'along' });
+  await thumb(page, 'left', REST_L);
+  await page.waitForTimeout(800);
+  const r0 = (await rigPose(page)).rot;
+  await thumb(page, 'left', { ...REST_L, along: 0.07 });                              // 30 mm toward the tip
+  await expect.poll(async () => Math.round((await rigPose(page)).rot - r0), { intervals: [20] }).toBe(-30);   // turned right: the rig's yaw falls
+  const t1 = Date.now();
+  await expect.poll(async () => Math.round((await rigPose(page)).rot - r0), { intervals: [20] }).toBe(-60);
+  const gap = Date.now() - t1;
+  expect(gap).toBeGreaterThan(400); expect(gap).toBeLessThan(900);                     // the second snap 600 ms after the first
+  await thumb(page, 'left', REST_L);
+  await page.waitForTimeout(300);
+  const r2 = (await rigPose(page)).rot;
+  await page.waitForTimeout(900);
+  expect((await rigPose(page)).rot).toBeCloseTo(r2, 3);                               // released: no more turns
+  expect(Math.abs(Math.round(r2 - r0) % 30)).toBe(0);
+  const events = await holdEvents(page, request, 'xr-hold-turn');
+  expect(events.filter((e) => e.kind === 'move' && e.data.kind === 'turn').every((e) => e.data.by === -30)).toBe(true);
+  expect(events.filter((e) => e.kind === 'input:hold').map((e) => [e.data.hand, e.data.edge, e.data.cmd])).toEqual([['left', 'begin', 'turn-right'], ['left', 'end', 'turn-right']]);
+});
+
+test('hold mode: the tracked joints feed the reader on every frame, and the first-time hints speak of holds', async ({ page, request }) => {
+  // No injected thumb here: the real path, sampleThumb then the reader, on the emulated hands' joints. Until 19 Dec 2026
+  // the reader took a frame's sample only when its time equalled a second clock reading taken later in the frame, which
+  // with real joints it seldom did, so a held command dropped and began again from frame to frame.
+  await handsInHeadset(page, request, 'xr-hold-joints', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both' });
+  await page.evaluate(() => { window.__xr.hands.right.position.set(0.2, 1.3, 0.3); window.__xr.hands.left.position.set(-0.2, 1.3, 0.3); });
+  await page.waitForTimeout(800);                                                      // past the page's 300 ms settle after a hand appears
+  const a = await page.evaluate(() => window.__glossy.hold);
+  await page.waitForTimeout(1000);
+  const b = await page.evaluate(() => window.__glossy.hold);
+  const frames = b.frames - a.frames;
+  expect(frames).toBeGreaterThan(10);
+  for (const side of ['left', 'right']) expect((b.fed[side] - a.fed[side]) / frames).toBeGreaterThan(0.9);
+  await expect.poll(() => hintOf(page)).toContain(t('hint.holdTravel'));
+  expect(await hintOf(page)).not.toContain(t('hint.travel'));
+});
+
+test('hold mode: the body turning under still hands is not a hand jump: a held turn keeps snapping and neither rest is taken again', async ({ page, request }) => {
+  // The wrists are watched for jumps in the rig's space. In world space a snap moves a hand 0.4 m from the head by 2 to 4
+  // cm a frame, which reset the readers, took the left rest at the held tip and ended the turn.
+  await handsInHeadset(page, request, 'xr-hold-snap', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both', holdTurn: 'along' });
+  await page.evaluate(() => { window.__xr.hands.right.position.set(0.35, 1.3, 0.25); window.__xr.hands.left.position.set(-0.35, 1.3, 0.25); });
+  await thumb(page, 'left', REST_L);
+  await page.waitForTimeout(1200);                                                     // the right hand's rest from its own joints, the left's from the injected thumb
+  const before = await page.evaluate(() => window.__glossy.hold.resets);
+  const r0 = (await rigPose(page)).rot;
+  await thumb(page, 'left', { ...REST_L, along: 0.07 });
+  await expect.poll(async () => Math.round((await rigPose(page)).rot - r0), { timeout: 8000, intervals: [20] }).toBe(-90);   // three snaps in a row, each glide turning the rig under the hands
+  expect(await page.evaluate(() => window.__glossy.hold.left?.cmd)).toBe('turn-right');
+  await thumb(page, 'left', REST_L);
+  await expect.poll(() => page.evaluate(() => window.__glossy.hold.left?.cmd)).toBe('none');
+  const after = await page.evaluate(() => window.__glossy.hold.resets);
+  expect(after.right).toBe(before.right);
+  expect(after.left).toBe(before.left);
+  const events = await holdEvents(page, request, 'xr-hold-snap');
+  expect(events.filter((e) => e.kind === 'input:hold' && e.data.hand === 'left').map((e) => e.data.edge)).toEqual(['begin', 'end']);
+});
+
+test('hold mode: the headset labels and the slide detector move nothing, and are still logged', async ({ page, request }) => {
+  await handsInHeadset(page, request, 'xr-hold-labels', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both', thumbSource: 'meta' });
+  await page.evaluate(() => { window.__xr.quaternion.set(0, 0.7426, 0, 0.6697); });
+  await page.waitForTimeout(300);
+  const p0 = await rigPose(page);
+  for (const [hand, g] of [['left', 'swipe-right'], ['left', 'swipe-left'], ['right', 'swipe-left'], ['right', 'swipe-right']]) {
+    await page.evaluate(([hand, g]) => window.__glossy.microgesture(hand, g), [hand, g]);
+    await page.waitForTimeout(250);
+  }
+  await page.waitForTimeout(600);
+  const p1 = await rigPose(page);
+  expect(Math.hypot(p1.x - p0.x, p1.z - p0.z)).toBeLessThan(0.001);
+  expect(p1.rot).toBeCloseTo(p0.rot, 3);
+  const events = await holdEvents(page, request, 'xr-hold-labels');
+  expect(events.filter((e) => e.kind === 'input:microgesture')).toHaveLength(4);
+  expect(events.filter((e) => e.kind === 'move')).toHaveLength(0);
+});
+
+test('hold mode: a bar is drawn beside each raised index finger, and its arrow lights with the command read', async ({ page, request }) => {
+  await handsInHeadset(page, request, 'xr-hold-bar', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both' });
+  await page.evaluate(() => { window.__xr.hands.right.position.set(0.2, 1.3, 0.3); window.__xr.hands.left.position.set(-0.2, 1.3, 0.3); });
+  await thumb(page, 'right', REST_R); await thumb(page, 'left', REST_L);
+  await page.waitForTimeout(800);
+  const bars = () => page.evaluate(() => window.__glossy.hold.bars);
+  const prox = (side) => page.evaluate((side) => { const j = window.__glossy.xrHands[side].joints['index-finger-phalanx-proximal']; const p = j.position.clone(); j.getWorldPosition(p); return p.toArray(); }, side);
+  let b = await bars();
+  for (const side of ['left', 'right']) {
+    expect(b[side].visible).toBe(true);
+    expect(b[side].arrow).toBe('none');
+    const p = await prox(side), d = Math.hypot(...b[side].position.map((v, i) => v - p[i]));
+    expect(d).toBeGreaterThan(0.02); expect(d).toBeLessThan(0.06);                     // beside the finger: 3 cm along it and 2 cm out
+  }
+  await thumb(page, 'right', { ...REST_R, along: 0.08 });
+  await expect.poll(async () => (await bars()).right.arrow).toBe('tip');
+  await thumb(page, 'right', REST_R);
+  await expect.poll(async () => (await bars()).right.arrow).toBe('none');
+  await page.evaluate(() => { window.__xr.quaternion.set(0, 0.7426, 0, 0.6697); });   // so the back glide below meets nothing
+  await thumb(page, 'left', { ...REST_L, along: 0.025 });                            // 15 mm toward the knuckle: turn left
+  await expect.poll(async () => (await bars()).left.arrow).toBe('knuckle');
+  await thumb(page, 'left', REST_L);
+  await expect.poll(async () => (await bars()).left.arrow).toBe('none');
+  // the canvas is not redrawn while nothing it shows changes
+  const before = (await bars()).right.draws;
+  await page.waitForTimeout(500);
+  expect((await bars()).right.draws).toBe(before);
+  // a hand lowered to the side has no bar
+  await page.evaluate(() => { window.__xr.hands.right.position.set(0.3, 0.9, 0.4); });
+  await expect.poll(async () => (await bars()).right.visible).toBe(false);
+});
+
 test('the wrist microphone: raise it to the mouth and a clip starts on what you were looking at; lower it and the clip is saved; the pinch no longer records', async ({ page, request }) => {
   const project = await openProject(page, request, 'xr-mic');
   await prepareRecording(page, 'Speaker');
@@ -792,7 +961,7 @@ test('in the headset, always recording: a message said with a hold time stays on
   expect(await page.evaluate(() => window.__glossy.session.speaking)).toBe(true);
   // a push into the table while the note runs: "blocked" is held for its second. The head steps to 0.2 m first so the
   // table's edge (0.85 m on, less the body's 0.35 m) is within one push of about 1.1 m.
-  await page.evaluate(() => { window.__xr.position.set(0, 1.6, 0.2); });
+  await page.evaluate(() => { window.__xr.position.set(0, 1.6, 0.2); const s = document.querySelector('#locoMode'); s.value = 'scooter'; s.dispatchEvent(new Event('change')); });   // the scooter: hold mode, the default, does not take swipes
   await page.waitForTimeout(300);
   await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));
   const blocked = await panelKeeps(page, t('status.inTheWay'), 900);
@@ -2122,6 +2291,7 @@ test('in the headset: a push and a step stop at an open basin instead of going i
   const moves = async () => { await page.evaluate(() => window.__glossy.log.flush()); return (await (await request.get(`${API}/api/projects/${project.id}/events`)).json()).filter((e) => e.kind === 'move').map((e) => e.data); };
   await face(0); await page.waitForTimeout(300);
   // scooter: the push stops at the basin's near side, z = -0.15, a body's width short of it
+  await page.evaluate(() => { const el = document.querySelector('#locoMode'); el.value = 'scooter'; el.dispatchEvent(new Event('change')); });
   await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));
   await expect.poll(async () => (await drawn(page)).held + ' ' + (await drawn(page)).status, { timeout: 5000 }).toContain(t('status.inTheWay'));
   await page.waitForTimeout(2500);

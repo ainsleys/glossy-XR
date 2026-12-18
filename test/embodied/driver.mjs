@@ -7,7 +7,7 @@
 //   node test/embodied/driver.mjs [--port 3400] [--api-port 3310] [--vite-port 5384] [--out test-results/embodied]
 //        [--repo <checkout to serve>] [--gestures <library.json>] [--author <name>] [--steady-hands]
 //        [--hz 90] [--draw-every 9] [--whisper-model ~/.cache/whisper-cpp/ggml-large-v3-turbo-q5_0.bin]
-//        [--room-noise <rms>] [--second-voice <seconds>] [--thumb ours|meta] [--no-self-check] [--min-hz 70] [--gl metal|swiftshader]
+//        [--room-noise <rms>] [--second-voice <seconds>] [--thumb ours|meta] [--loco scooter|hold] [--no-self-check] [--min-hz 70] [--gl metal|swiftshader]
 //   curl -s localhost:3400/act -d '{"look":{"yaw":30,"pitch":-10}}'
 //   curl -s localhost:3400/act -d '{"hand":{"side":"right","pose":"point","pointAt":[640,420]}}'
 //   curl -s localhost:3400/act -d '{"say":"The lamp on the table is broken."}'
@@ -32,6 +32,12 @@
 // printed and the driver stops with exit code 1. --no-self-check skips it. The check's own events and moves are left out
 // of /checker/state, which reports the result as `selfCheck`; the last line of the report is the "Thumb" line for an
 // actor's brief (test/embodied/actor-brief.md, NAMES), naming only the gestures that did something.
+//
+// --loco sets the page's travel mode (its locoMode control), the same way --thumb sets the reading. The page's own
+// default became hold on 18 Dec 2026, in which the thumb is read as a held position and labels and slides move nothing;
+// the driver's default is scooter, so the gesture library, the self-check and an actor's swipes behave as before.
+// --loco hold tries the held-thumb reading; the library's clips are strokes, not holds, so expect the check to report
+// that they move nobody.
 //
 // It listens on 127.0.0.1 only and refuses requests that come from a web page. It reads a trace file named in a
 // /checker/act request and writes frames to --out, so treat it as a development tool for your own machine.
@@ -70,6 +76,8 @@ const DROPOUTS = !process.argv.includes('--steady-hands');   // --steady-hands: 
 const WHISPER = arg('whisper-model', path.join(os.homedir(), '.cache/whisper-cpp/ggml-large-v3-turbo-q5_0.bin'));
 const THUMB = arg('thumb', 'meta');   // which thumb reading drives travel on the page: its own detector on the tracked joints, or the headset's labels
 if (!['ours', 'meta'].includes(THUMB)) { console.error('--thumb takes ours or meta'); process.exit(1); }
+const LOCO = arg('loco', 'scooter');   // the page's travel mode: the scooter push the library's swipes drive, or the held thumb
+if (!['scooter', 'hold'].includes(LOCO)) { console.error('--loco takes scooter or hold'); process.exit(1); }
 const SELF_CHECK = !process.argv.includes('--no-self-check'), MIN_HZ = Number(arg('min-hz', 70));
 // How Chromium draws: on the graphics chip through ANGLE's Metal backend (the default), or in software (swiftshader, as the
 // Playwright suite does). Measured 16 Dec 2026 on an Apple-silicon Mac, the same session and scene both ways: Metal held 90
@@ -503,7 +511,7 @@ async function act(cmd, checker = false) {
 // For the checker only: what the page and the server hold. page.rig is [x, z, turn in radians, y]; y is last so that
 // readers of the first three are unchanged.
 let lastCount = null;
-const selfCheck = { ran: false, ok: true, thumb: THUMB, hz: null, gestures: {}, invalid: [], until: 0 };   // `until`: page time; events up to it are the check's own
+const selfCheck = { ran: false, ok: true, thumb: THUMB, loco: LOCO, hz: null, gestures: {}, invalid: [], until: 0 };   // `until`: page time; events up to it are the check's own
 async function checkerState() {
   const pageState0 = await page.evaluate(() => { const g = window.__glossy, B = window.__body; return { lastReplay: B.lastReplay, dropped: B.dropped, frames: B.frames, status: g.status, logSession: g.log.session, markers: g.markers.size, pending: g.pending, playingId: g.playingId, handsPresent: g.handsPresent, chatListening: g.chat.listening, session: g.session, rig: [g.rig.position.x, g.rig.position.z, g.rig.rotation.y, g.rig.position.y], head: B.head, hands: { left: { at: B.hands.left.at, pose: B.hands.left.pose, pinch: B.hands.left.pinch }, right: { at: B.hands.right.at, pose: B.hands.right.pose, pinch: B.hands.right.pinch } } }; });
   // frames a second since the last call here: the page's detectors depend on the rate, and a busy machine lowers it
@@ -572,12 +580,13 @@ async function runSelfCheck() {
   console.log(`  for an actor's brief, NAMES: ${useful.join(', ') || 'none moved the wearer'}`);
   if (!selfCheck.ok) { console.error(`self-check FAILED, so this emulation is not to be trusted:\n  ${selfCheck.invalid.join('\n  ')}`); await shutdown(); process.exit(1); }
 }
-// The thumb reading is set whether or not the check runs. A page without that control (an older checkout) cannot be
+// The thumb reading and the travel mode are set whether or not the check runs. A page without that control (an older checkout) cannot be
 // told, and travel would not read the thumb as --thumb says: the check fails on it, and without the check it is a warning.
 {
-  const set = await setControls({ thumbSource: THUMB });
-  if (set.thumbSource !== THUMB) {
-    const why = `the page did not take --thumb ${THUMB}: its thumbSource control answered ${JSON.stringify(set.thumbSource)}`;
+  const set = await setControls({ thumbSource: THUMB, locoMode: LOCO });
+  for (const [id, flag, want] of [['thumbSource', 'thumb', THUMB], ['locoMode', 'loco', LOCO]]) {
+    if (set[id] === want) continue;
+    const why = `the page did not take --${flag} ${want}: its ${id} control answered ${JSON.stringify(set[id])}`;
     if (SELF_CHECK) selfCheck.invalid.push(why); else console.error(`WARNING: ${why}`);
   }
 }
