@@ -1045,7 +1045,14 @@ const aimAtSign = (page) => page.evaluate(() => {
   const h = window.__xr.hands.right; h.position.set(from.x, from.y, from.z); h.quaternion.set(q.x, q.y, q.z, q.w);
   return true;
 });
-const pinch = async (page, side) => { await page.evaluate((side) => window.__xr.hands[side].updatePinchValue(1), side); await page.waitForTimeout(200); await page.evaluate((side) => window.__xr.hands[side].updatePinchValue(0), side); };
+// The emulator reads the pinch once a frame, so a release and the next pinch within one frame are no release at all: the
+// page saw one long pinch and the second pinch did nothing (17 Dec 2026: two runs in four of the pinch control test under
+// Metal, where the next pinch followed the release by 15 ms). A pinch ends only after two frames have shown the release.
+const pinch = async (page, side) => {
+  await page.evaluate((side) => window.__xr.hands[side].updatePinchValue(1), side);
+  await page.waitForTimeout(200);
+  await page.evaluate((side) => { window.__xr.hands[side].updatePinchValue(0); const s = window.__glossy.renderer.xr.getSession(); return s && new Promise((r) => s.requestAnimationFrame(() => s.requestAnimationFrame(r))); }, side);
+};
 const chatShown = (page) => page.evaluate(() => window.__glossy.chat.panel.mesh.visible);
 const listeningToMessage = (page) => page.evaluate(() => window.__glossy.chat.listening);
 const playingNow = (page) => page.evaluate(() => window.__glossy.playingId);
@@ -1629,6 +1636,39 @@ async function thinRoom(page, request, name, boxes, { hands = true, before = nul
   await page.waitForFunction(() => window.__glossy.recorder.stream, null, { timeout: 10_000 });
   const mic = (on) => page.evaluate((on) => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = on; }, on);
   await mic(false);
+  // The fake microphone plays its file on a loop from when the stream opens, and a muted track goes on through the loop
+  // unheard, so a note's words depended on where in the loop the test unmuted. A note of about 1.8 s begun in the middle
+  // of "The lamp on the table is broken" was heard as "Up on the table is broken." and was not moved to the lamp (17 Dec
+  // 2026: three runs in four under Metal, where the timing put the second note of the words test there every time).
+  // With the macOS voice, the track is unmuted in the pause between the file's two sentences: a copy of the track that is
+  // never muted is measured in the page every 10 ms, and the track is unmuted once that copy has been silent for 250 ms.
+  // The pause is about 550 ms long; no gap inside a sentence or at the loop's end lasts more than about 100 ms. The note
+  // then begins at the start of a sentence whatever the loop's phase. The tone used elsewhere has no pause and is unmuted
+  // at once.
+  const micAtSentence = () => page.evaluate(async (speech) => {
+    const tracks = window.__glossy.recorder.stream.getAudioTracks();
+    if (speech) {
+      const copy = tracks[0].clone(); copy.enabled = true;
+      const ctx = new AudioContext(), an = ctx.createAnalyser(); an.fftSize = 256;
+      ctx.createMediaStreamSource(new MediaStream([copy])).connect(an);
+      const buf = new Float32Array(an.fftSize), began = performance.now();
+      try {
+        await new Promise((resolve, reject) => {
+          let quiet = 0, heard = false;   // sound must be heard first: a copy that delivers nothing would otherwise read as a pause at once
+          const id = setInterval(() => {
+            an.getFloatTimeDomainData(buf);
+            let sum = 0; for (const v of buf) sum += v * v;
+            const now = performance.now(), loud = Math.sqrt(sum / buf.length) >= 0.01;
+            if (loud) { heard = true; quiet = 0; }
+            else if (heard) { if (!quiet) quiet = now; else if (now - quiet >= 250) { clearInterval(id); resolve(); } }
+            // no pause found in 10 s (a fixture with one sentence, or a copy that stays silent): the test fails and says so, rather than unmuting at a random phase
+            if (now - began > 10_000) { clearInterval(id); reject(new Error(heard ? 'no pause between sentences on the fake microphone in 10 s' : 'the fake microphone copy delivered no sound in 10 s')); }
+          }, 10);
+        });
+      } finally { copy.stop(); ctx.close(); }
+    }
+    for (const t of tracks) t.enabled = true;
+  }, !!process.env.GLOSSY_TEST_SPEECH);
   if (hands) await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; });
   await page.locator('#VRButton').click();
   await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
@@ -1638,7 +1678,7 @@ async function thinRoom(page, request, name, boxes, { hands = true, before = nul
   // one note: the voice comes, goes on for `ms`, stops, and the note is saved
   const speak = async (ms = 1500) => {
     const n = await markerCount(page);
-    await mic(true);
+    await micAtSentence();
     await expect.poll(() => page.evaluate(() => window.__glossy.session.speaking), { timeout: 15_000, intervals: [50] }).toBe(true);
     await page.waitForTimeout(ms);
     await mic(false);
