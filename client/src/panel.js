@@ -238,8 +238,9 @@ const chatPanel = (() => {
 
 const SAY_NAME_MS = 30_000;
 // What this visitor has already done once (turn: a turn; back: a move backward; play: a note played with a pinch), and
-// blocked: travel forward has been stopped by something in the way (set in travel.js). Reset by forgetLearned when the name changes or the headset session starts.
-const learned = { note: false, travel: false, turn: false, back: false, play: false, blocked: false };
+// blocked: travel forward has been stopped by something in the way (set in travel.js), and chime: the save chime has
+// played once, with the line that says what it means (capture.js). Reset by forgetLearned when the name changes or the headset session starts.
+const learned = { note: false, travel: false, turn: false, back: false, play: false, blocked: false, chime: false };
 function forgetLearned() { for (const k of Object.keys(learned)) learned[k] = false; }
 function updateXrPanel() {
   if (!renderer.xr.isPresenting) { if (xrPanel.mesh.visible) xrPanel.draw(''); chatPanel.mesh.visible = false; return; }

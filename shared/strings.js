@@ -52,6 +52,7 @@ export const STRINGS = {
     'status.savedOnWith': 'saved {dur} on {object}, with your hand movements',
     'status.savedReply': 'saved reply to {author}',
     'status.savedQuiet': '{saved} — the microphone heard almost nothing; check the input',
+    'status.savedChime': '{saved} (the chime means saved)',
     'status.saveFailed': 'save failed: {error}',
     'status.projectChanged': 'project changed while recording; clip discarded',
     'status.askMuted': 'finish recording first; the question is not read aloud while recording',
@@ -217,6 +218,7 @@ export const STRINGS = {
     'status.savedOnWith': '{object} üzerinde {dur} kaydedildi, el hareketlerinizle birlikte',
     'status.savedReply': 'yanıt kaydedildi (yanıtlanan: {author})',
     'status.savedQuiet': '{saved} — mikrofon neredeyse hiçbir şey duymadı; ses girişini kontrol edin',
+    'status.savedChime': '{saved} (bu ses kaydedildiğini bildirir)',
     'status.saveFailed': 'kaydedilemedi: {error}',
     'status.projectChanged': 'kayıt sırasında proje değişti; bu kayıt kaydedilmedi',
     'status.askMuted': 'önce kaydı bitirin; kayıt sırasında soru sesli okunmaz',
@@ -390,6 +392,7 @@ export const TR_REVIEWED = {
   'status.savedOnWith': 'dda9c6cb',
   'status.savedReply': '08622eb3',
   'status.savedQuiet': 'eb3dc8e3',
+  'status.savedChime': 'ca167dd3',
   'status.saveFailed': 'c4634dc0',
   'status.projectChanged': '4fe036e6',
   'status.askMuted': 'd263d5eb',
@@ -520,8 +523,8 @@ export const TR_REVIEWED = {
   'html.visitorHelp': 'a696ce99',
 };
 // Keys in TR_REVIEWED whose current string no person has read yet: a model read them (Claude, asked for by
-// Ainsley Sutherland, 2026-12-14; hint.turn, hint.back, hint.play, hint.sayName and status.alwaysListening on 2026-12-15; status.chatUnread.one and .other later on 2026-12-15). Take a key out of this list when a person who reads Turkish has read it.
-export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.sayName', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening', 'status.chatUnread.one', 'status.chatUnread.other', 'status.chatReceived', 'status.eraseAskHost', 'chat.laptop', 'chat.transcribing', 'chat.idle', 'html.visitorHelp'];
+// Ainsley Sutherland, 2026-12-14; hint.turn, hint.back, hint.play, hint.sayName and status.alwaysListening on 2026-12-15; status.chatUnread.one and .other later on 2026-12-15; status.savedChime written by a model on 2026-12-18 and waiting for a Turkish reader's sign-off). Take a key out of this list when a person who reads Turkish has read it.
+export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedChime', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.sayName', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening', 'status.chatUnread.one', 'status.chatUnread.other', 'status.chatReceived', 'status.eraseAskHost', 'chat.laptop', 'chat.transcribing', 'chat.idle', 'html.visitorHelp'];
 
 
 /** Eight hex digits of FNV-1a over the string's UTF-16 code units: enough to notice an edit, no dependency. */
