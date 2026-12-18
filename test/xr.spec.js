@@ -379,6 +379,27 @@ test('hold mode: the tracked joints feed the reader on every frame, and the firs
   expect(await hintOf(page)).not.toContain(t('hint.travel'));
 });
 
+test('hold mode: the body turning under still hands is not a hand jump: a held turn keeps snapping and neither rest is taken again', async ({ page, request }) => {
+  // The wrists are watched for jumps in the rig's space. In world space a snap moves a hand 0.4 m from the head by 2 to 4
+  // cm a frame, which reset the readers, took the left rest at the held tip and ended the turn.
+  await handsInHeadset(page, request, 'xr-hold-snap', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both', holdTurn: 'along' });
+  await page.evaluate(() => { window.__xr.hands.right.position.set(0.35, 1.3, 0.25); window.__xr.hands.left.position.set(-0.35, 1.3, 0.25); });
+  await thumb(page, 'left', REST_L);
+  await page.waitForTimeout(1200);                                                     // the right hand's rest from its own joints, the left's from the injected thumb
+  const before = await page.evaluate(() => window.__glossy.hold.resets);
+  const r0 = (await rigPose(page)).rot;
+  await thumb(page, 'left', { ...REST_L, along: 0.07 });
+  await expect.poll(async () => Math.round((await rigPose(page)).rot - r0), { timeout: 8000, intervals: [20] }).toBe(-90);   // three snaps in a row, each glide turning the rig under the hands
+  expect(await page.evaluate(() => window.__glossy.hold.left?.cmd)).toBe('turn-right');
+  await thumb(page, 'left', REST_L);
+  await expect.poll(() => page.evaluate(() => window.__glossy.hold.left?.cmd)).toBe('none');
+  const after = await page.evaluate(() => window.__glossy.hold.resets);
+  expect(after.right).toBe(before.right);
+  expect(after.left).toBe(before.left);
+  const events = await holdEvents(page, request, 'xr-hold-snap');
+  expect(events.filter((e) => e.kind === 'input:hold' && e.data.hand === 'left').map((e) => e.data.edge)).toEqual(['begin', 'end']);
+});
+
 test('hold mode: the headset labels and the slide detector move nothing, and are still logged', async ({ page, request }) => {
   await handsInHeadset(page, request, 'xr-hold-labels', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both', thumbSource: 'meta' });
   await page.evaluate(() => { window.__xr.quaternion.set(0, 0.7426, 0, 0.6697); });

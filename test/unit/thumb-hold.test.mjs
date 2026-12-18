@@ -254,12 +254,16 @@ test('a hand whose wrist jumps over 3 cm takes its rest again at the new place, 
   assert.ok(f.cmds.slice(n).every((c) => c === 'none'), `read ${[...new Set(f.cmds.slice(n))]}`);
 });
 
-test('a hand tracked again after being lost takes its rest again, and any command ends', () => {
+test('a hand lost for a moment keeps its hold; one lost for over 400 ms takes its rest again, and the command ends', () => {
   const f = handFeeder({ hand: 'right' });
   f.run(800, at(50, 20));
   f.run(600, at(80, 20));
   assert.equal(f.cmds.at(-1), 'forward');
-  f.run(200, { tracked: false });                                                    // lost for 200 ms: under the reader's own 400 ms gap
+  f.run(200, { tracked: false });                                                    // 200 ms: a blink of the tracker
+  f.run(100, at(80, 20));
+  assert.equal(f.cmds.at(-1), 'forward', 'a 200 ms loss ended the hold');
+  assert.equal(f.h.resets, 1);
+  f.run(500, { tracked: false });                                                    // 500 ms: over the 400 ms gap
   const n = f.cmds.length;
   const o = f.run(1500, at(70, 20));                                                 // back, resting where the tip hold was
   assert.deepEqual(restMm(o), { along: 70, across: 20 });

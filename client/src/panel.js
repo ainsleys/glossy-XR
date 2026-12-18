@@ -269,7 +269,7 @@ function updateXrPanel() {
   const backHand = loco === 'both' || loco === 'left' ? 'left' : loco === 'right' && !meta ? 'right' : '';
   const tip = q || !hands ? ''
     : !learned.play && (hoverId || nearId) ? T('hint.play')
-    : holdMode ? (learned.blocked && !learned.back && holdMoves ? T('hint.holdBack') : learned.travel && !learned.turn && holdTurns ? T('hint.holdTurn') : '')
+    : holdMode ? (learned.blocked && !learned.back && holdMoves ? T('hint.holdBack') : (learned.travel || !holdMoves) && !learned.turn && holdTurns ? T('hint.holdTurn') : '')   // with only the left hand set to act there is no travel to wait for
     : learned.blocked && !learned.back && backHand ? T('hint.back', { hand: T('status.hand.' + backHand) })
     : learned.travel && !learned.turn && meta && (loco === 'both' || loco === 'right') ? T('hint.turn') : '';
   if (tip) hint = tip;

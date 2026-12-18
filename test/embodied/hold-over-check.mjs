@@ -8,7 +8,9 @@
 // numbers, client/src/hands.js JOINTS) or null. The reader runs over each hand's tracked frames in order, the way the
 // page feeds it, whatever the prompt. Per prompt step it prints, for holds, the last 1.5 s of the hold: the share of
 // frames reading the prompt's intended command and the command read most; for rests, the share of frames reading any
-// command. Then a summary line per hand. `--turn` picks the left hand's reader (default along). The check file can sit
+// command. Then a summary line per hand.
+// The wrist positions fed to the reader's jump check are the recording's scene-space ones; that is right for a check, in which nobody travels, but a recording with travel in it would need rig-local wrists (the page
+// gives the reader the wrist in the rig's space). `--turn` picks the left hand's reader (default along). The check file can sit
 // under a private path: only numbers are printed, and nothing is written.
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';

@@ -507,9 +507,11 @@ function updateHold(dt, now) {
     const s = holdSample(side), hand = holdReader(side);
     if (s) hold.fed[side]++;
     const was = hold.read[side]?.cmd || 'none';
-    // injected: tracked, with no wrist to watch; otherwise the hand's own joints say whether it is seen and where
+    // Whether the hand is seen and where its wrist is, in the rig's space (the hand spaces are children of the rig), so
+    // the body's own travel and snap turns never count as the hand jumping. An injected thumb counts as tracked; the
+    // wrist is still watched when the emulated hand is there.
     const wj = xrHands[side]?.joints?.wrist, tracked = !!hold.inject[side] || !!wj?.visible;
-    const wrist = !hold.inject[side] && wj?.visible ? (wj.getWorldPosition(_hd), [_hd.x, _hd.y, _hd.z]) : null;
+    const wrist = wj?.visible ? [wj.position.x, wj.position.y, wj.position.z] : null;   // the joint's pose in the reference space, which is the rig's
     const r = hand.feed(now, { tracked, wrist, sample: s });   // a hand back from being lost, or one whose wrist jumped, takes its rest again; any command ends
     hold.read[side] = r;
     if (r.cmd !== was) {
@@ -626,7 +628,7 @@ const holdDev = {
   state: () => ({
     left: hold.read.left && { cmd: hold.read.left.cmd, amount: hold.read.left.amount },
     right: hold.read.right && { cmd: hold.read.right.cmd, amount: hold.read.right.amount },
-    frames: hold.frames, fed: { ...hold.fed },
+    frames: hold.frames, fed: { ...hold.fed }, resets: { left: hold.reader.left?.resets ?? 0, right: hold.reader.right?.resets ?? 0 },
     move: hold.move && { sign: hold.move.sign, speed: hold.move.speed, metres: hold.move.metres },
     bars: Object.fromEntries(Object.entries(bars).map(([k, b]) => [k, { visible: b.mesh.visible, arrow: b.arrow, draws: b.draws, position: b.mesh.position.toArray() }])),
   }),
