@@ -39,8 +39,10 @@
 // 2026 sessions: head at 1.6 m, hands at the waist, and it turns with its head. --posture seated is the body of a seated
 // worn session of Dec 2026: head at 1.18 m; the wrists at rest in the lap, 0.34 m under the head and 0.40 m from it,
 // forward and a little out to each side, palms down; the head turns at most 70 degrees each way of the body's facing. A
-// look past that turns the head to the limit and the reply's `notes` says so. A seated body never turns or steps in place:
-// a `turn` or `step` is refused with a line in `notes`. The page's own turn still turns the rig, and the head with it.
+// look past that turns the head to the limit and the reply's `notes` says so. A seated body never turns in place: a `turn`
+// is refused with a line in `notes`. A `step` asked of a seated body is a lean: the head moves the way asked, at most
+// 0.15 m from where it sits, and `notes` says when the limit held it. The page's own turn still turns the rig, and the
+// head with it.
 // A hand's rest place and the hands' aim are kept relative to the body's facing, so a seated head turns over still hands.
 // The headset loses hands by the table in body-model.mjs (LOSS): the October rates for standing, the December rates for
 // seated, by the hand's angle off the line of sight and its distance from the head. The losses go on while a recorded
@@ -62,7 +64,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pinchStep, pinchDelay, PINCH_CONTACT_M, PINCH_RELEASE_M, PINCH_DELAY_MS, PINCH_FALL_M, PINCH_FALL_MS } from './pinch-rule.mjs';
 import { comfort, framesOf, againstReference } from './comfort-rules.mjs';
-import { posture, lossFor, lossRate, gaze, clampYaw, LOSS_SPREAD } from './body-model.mjs';
+import { posture, lossFor, lossRate, gaze, clampYaw, capLean, LOSS_SPREAD } from './body-model.mjs';
 
 // The worn sessions' comfort rates (comfort-reference.mjs), beside this file when it exists, so /checker/state's `comfort.reference` says which of a run's rates lie beyond anything a wearer has been through; null without the file
 const COMFORT_REFERENCE = (() => { try { return JSON.parse(fs.readFileSync(new URL('./comfort-reference.json', import.meta.url), 'utf8')); } catch { return null; } })();
@@ -167,7 +169,7 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE, POSTURE, LOSS_TABL
     hands: { left: rest('left'), right: rest('right') },
     speakingUntil: 0,
     // the way the body faces, in degrees: a standing body faces where its head turns; a seated one keeps its facing
-    facing: 0, posture: POSTURE,
+    facing: 0, posture: POSTURE, seat: { x: 0, z: 0.6 },   // seat: where a seated body's head is when it does not lean
   };
   const facing = () => (POSTURE.turns ? B.head.yaw : B.facing);
   let seed = 20261214; const rand = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x7fffffff - 0.5; };
@@ -328,7 +330,14 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE, POSTURE, LOSS_TABL
         // the headset losing the hand now: the page sees it disconnected until the loss ends
         const was = x.connected;
         if (maybeLose(side, J, now, dt) && was) lost[side]++;
-        if (B.hands[side].lostUntil) { x.connected = false; B.replayJoints[side] = null; continue; }
+        if (B.hands[side].lostUntil) {
+          x.connected = false; B.replayJoints[side] = null;
+          if (pinch && pin[side].value === 1) {   // a pinch under way ends when the hand is lost, as the headset ends the select
+            pin[side].list[pin[side].list.length - 1].end = { page: Math.round(now), t: Math.round(t), frame: i, gapMm: null, handLost: true };
+            pin[side].value = 0; pin[side].state = {}; pin[side].delay = {}; x.updatePinchValue(0);
+          }
+          continue;
+        }
         if (!x.connected) x.connected = true;
         B.replayJoints[side] = J;
         if (pinch) {   // set here, before the emulator's frame starts, so the select comes in this same frame
@@ -353,6 +362,7 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE, POSTURE, LOSS_TABL
           h.pinch = h.wantPinch = 0; h.pose = 'default';
         }
         B.want.yaw = B.head.yaw; B.want.pitch = B.head.pitch; B.want.x = B.head.x; B.want.z = B.head.z;
+        if (POSTURE.yawLimitDeg != null) B.want.yaw = B.facing + Math.max(-POSTURE.yawLimitDeg, Math.min(POSTURE.yawLimitDeg, B.want.yaw - B.facing));   // a recorded head turned further than a seated one can: it turns back to the limit
         B.replaying = false;
         resolve({ ms: Math.round(tEnd - t0), frames: frames.length, handLost: lost, began, t0, pinches });
       }
@@ -502,8 +512,13 @@ async function act(cmd, checker = false) {
     else { await page.evaluate((d) => { window.__body.want.yaw += Number(d) || 0; }, cmd.turn); done.push('turn'); }
   }
   if (cmd.step) {   // a physical step inside the play area, relative to where the body faces
-    if (!POSTURE.steps) notes.push('step: refused, a seated body does not step');
-    else { await page.evaluate((s) => { const B = window.__body, r = Math.PI / 180 * B.want.yaw; const f = s.forward || 0, rt = s.right || 0; B.want.x = Math.max(-1, Math.min(1, B.want.x - Math.sin(r) * f + Math.cos(r) * rt)); B.want.z = Math.max(-1, Math.min(1, B.want.z - Math.cos(r) * f - Math.sin(r) * rt)); }, cmd.step); done.push('step'); }
+    if (!POSTURE.steps) {   // a seated body leans instead: the head moves that way, within POSTURE.leanM of the seat
+      const w = await page.evaluate((s) => { const B = window.__body, r = Math.PI / 180 * B.facing; const f = s.forward || 0, rt = s.right || 0; return { seat: [B.seat.x, B.seat.z], want: [B.want.x - Math.sin(r) * f + Math.cos(r) * rt, B.want.z - Math.cos(r) * f - Math.sin(r) * rt] }; }, cmd.step);
+      const lean = capLean(w.seat, w.want, POSTURE.leanM);
+      await page.evaluate((l) => { window.__body.want.x = l.x; window.__body.want.z = l.z; }, lean);
+      if (lean.held) notes.push(`step: a seated body leans instead, and its head moved ${POSTURE.leanM} m from where it sits and no further`);
+      done.push('lean');
+    } else { await page.evaluate((s) => { const B = window.__body, r = Math.PI / 180 * B.want.yaw; const f = s.forward || 0, rt = s.right || 0; B.want.x = Math.max(-1, Math.min(1, B.want.x - Math.sin(r) * f + Math.cos(r) * rt)); B.want.z = Math.max(-1, Math.min(1, B.want.z - Math.cos(r) * f - Math.sin(r) * rt)); }, cmd.step); done.push('step'); }
   }
   for (const h of [].concat(cmd.hand || [])) {
     const at = h.at && [clamp(h.at[0], -0.7, 0.7), clamp(h.at[1], -0.9, 0.5), clamp(h.at[2], 0.05, 0.7)];   // within arm's reach of the head
@@ -598,6 +613,7 @@ async function runSelfCheck() {
   const t0 = Date.now(), frames0 = await page.evaluate(() => window.__body.frames);
   const rig0 = await page.evaluate(() => { const r = window.__glossy.rig; return [r.position.x, r.position.y, r.position.z, r.rotation.y]; });
   const dropouts = await page.evaluate(() => { const B = window.__body, was = B.dropouts; B.dropouts = false; return was; });   // the check reads the page, not tracking
+  try {
   for (const [name, clips] of Object.entries(GESTURES)) {
     const carries = (c) => (THUMB === 'meta' ? c.meta?.length : (c.expect || c.ours || []).length);
     let i = clips.findIndex((c) => carries(c) && c.agree !== false); if (i < 0) i = clips.findIndex(carries);
@@ -617,7 +633,7 @@ async function runSelfCheck() {
     selfCheck.gestures[name] = { hand: c.hand, clip: i, expected, registered: seen, did, effect, ok: registered, clips: clips.length, ...clipCounts(clips) };
     if (!registered) selfCheck.invalid.push(`${name}: the page registered [${seen.join(', ')}] where the clip carries [${expected.join(', ')}]`);
   }
-  await page.evaluate((was) => { window.__body.dropouts = was; }, dropouts);
+  } finally { await page.evaluate((was) => { window.__body.dropouts = was; }, dropouts); }
   const frames1 = await page.evaluate(() => window.__body.frames);
   selfCheck.hz = +((frames1 - frames0) / ((Date.now() - t0) / 1000)).toFixed(1);
   if (selfCheck.hz < MIN_HZ) selfCheck.invalid.push(`${selfCheck.hz} frames a second, under ${MIN_HZ}: the page's thumb detector needs the headset's rate`);

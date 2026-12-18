@@ -2,7 +2,7 @@
 // yaw limit when seated.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { POSTURES, LOSS, posture, lossFor, lossRate, gaze, clampYaw } from '../embodied/body-model.mjs';
+import { POSTURES, LOSS, posture, lossFor, lossRate, gaze, clampYaw, capLean } from '../embodied/body-model.mjs';
 
 const close = (a, b, eps, msg) => assert.ok(Math.abs(a - b) <= eps, `${msg}: ${a} is not within ${eps} of ${b}`);
 const deg = (v) => Math.atan2(-v[1], v[2]) * 180 / Math.PI;   // angle under a level line of sight, for a hand straight ahead or to one side
@@ -30,6 +30,7 @@ test('seated: head at 1.18 m, wrists in the lap 0.34 m under the head and 0.40 m
   assert.equal(s.yawLimitDeg, 70);
   assert.equal(s.turns, false);
   assert.equal(s.steps, false);
+  assert.equal(s.leanM, 0.15);
 });
 
 test('an unknown posture is refused by name', () => {
@@ -82,4 +83,13 @@ test('the seated head stops at 70 degrees each way of the facing; standing has n
   assert.deepEqual(clampYaw(-200, 0, 70), { yaw: -70, held: true });
   assert.deepEqual(clampYaw(100, 40, 70), { yaw: 100, held: false });
   assert.deepEqual(clampYaw(500, 0, null), { yaw: 500, held: false });
+});
+
+test('a seated lean stops 0.15 m from the seat in the direction asked; within that it goes where asked', () => {
+  assert.deepEqual(capLean([0, 0.6], [0.05, 0.55], 0.15), { x: 0.05, z: 0.55, held: false });
+  const l = capLean([0, 0.6], [0, 0.1], 0.15);   // half a metre forward
+  assert.equal(l.held, true); close(l.x, 0, 1e-9, 'straight ahead'); close(l.z, 0.45, 1e-9, '0.15 m forward');
+  const d = capLean([0, 0.6], [0.3, 0.9], 0.15);   // back and to the right
+  close(Math.hypot(d.x, d.z - 0.6), 0.15, 1e-9, 'on the 0.15 m circle'); close(d.x, d.z - 0.6, 1e-9, 'in the asked direction');
+  assert.deepEqual(capLean([0, 0.6], [2, 2], null), { x: 2, z: 2, held: false });
 });

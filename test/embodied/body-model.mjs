@@ -38,22 +38,25 @@ export const LOSS = {
 
 // The two bodies. `headY` is the head's height above the floor in metres; `rest` each hand's place at rest and `restAim`
 // its aim ([yaw, pitch] in degrees from the facing); `yawLimitDeg` how far the head turns each way of the body's facing
-// (null: no limit, the body turns with the head); `turns` whether the body can turn in place; `steps` whether it can step.
+// (null: no limit, the body turns with the head); `turns` whether the body can turn in place; `steps` whether it can step;
+// `leanM` how far a seated body's head can lean from the seat position, in metres on the floor plane (null: not seated).
 export const POSTURES = {
   standing: {
     headY: 1.6,
     rest: { left: [-0.2, -0.55, 0.25], right: [0.2, -0.55, 0.25] },
     restAim: [0, 0],
-    yawLimitDeg: null, turns: true, steps: true, loss: 'october',
+    yawLimitDeg: null, turns: true, steps: true, leanM: null, loss: 'october',
   },
   // From the same seated session of Dec 2026: the head at 1.18 m, the wrists in the lap 0.34 m under the head and 0.40 m
   // from it: forward 0.185 m and out 0.10 m to each side, palms down. That is 62 degrees under a level line of sight; the
-  // session measured 55 on average, with the head tipped down a little. A seated person turns the head about 70 degrees each way and does not turn or step without standing up.
+  // session measured 55 on average, with the head tipped down a little. A seated person turns the head about 70 degrees
+  // each way and does not turn or step without standing up, but leans: a step asked of a seated body moves the head at
+  // most 15 cm from where it sits.
   seated: {
     headY: 1.18,
     rest: { left: [-0.10, -0.34, 0.185], right: [0.10, -0.34, 0.185] },
     restAim: [0, -10],
-    yawLimitDeg: 70, turns: false, steps: false, loss: 'december',
+    yawLimitDeg: 70, turns: false, steps: false, leanM: 0.15, loss: 'december',
   },
 };
 
@@ -98,4 +101,14 @@ export function clampYaw(wantDeg, facingDeg, limitDeg) {
   if (limitDeg == null) return { yaw: wantDeg, held: false };
   const rel = wantDeg - facingDeg, lim = Math.max(-limitDeg, Math.min(limitDeg, rel));
   return { yaw: facingDeg + lim, held: lim !== rel };
+}
+
+/**
+ * Where a lean leaves the head on the floor plane: the asked place [x, z], or the nearest place within `maxM` of the seat
+ * [x, z] in the same direction. Returns { x, z, held } with `held` true when the limit stopped it.
+ */
+export function capLean(seat, want, maxM) {
+  const dx = want[0] - seat[0], dz = want[1] - seat[1], d = Math.hypot(dx, dz);
+  if (maxM == null || d <= maxM) return { x: want[0], z: want[1], held: false };
+  return { x: seat[0] + dx / d * maxM, z: seat[1] + dz / d * maxM, held: true };
 }
