@@ -635,6 +635,11 @@ test('in the headset, always recording: a message begun with the left pinch duri
   expect(ev.find((e) => e.kind === 'record:end')?.data).toMatchObject({ reason: 'message', source: 'session' });
   expect(ev.some((e) => e.kind === 'chat:listen')).toBe(true);
   expect(ev.filter((e) => e.kind === 'record:saved')).toHaveLength(1);
+  // The pinch that did it is in the log, with its hand, before the message (18 Dec 2026: a worn session's note ended with
+  // reason "message" and nothing said which hand, or that a pinch had happened at all).
+  const sel = ev.filter((e) => e.kind === 'input:select');
+  expect(sel.map((e) => e.data)).toEqual(expect.arrayContaining([expect.objectContaining({ hand: 'left', kind: 'hand', did: 'message:begin' }), expect.objectContaining({ hand: 'left', did: 'release' })]));
+  expect(sel.find((e) => e.data.did === 'message:begin').t).toBeLessThanOrEqual(ev.find((e) => e.kind === 'chat:listen').t);
 });
 
 test('in the headset, always recording: controllers picked up after hands take the microphone back, and the trigger records and saves', async ({ page, request }) => {

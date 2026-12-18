@@ -126,7 +126,7 @@ test('a test that still fails after an edit above it moved its line is not a new
 });
 
 test('the steps run travel last among the measurements, after the steps that aim from the start position', () => {
-  assert.deepEqual(STEPS, ['driver', 'playback', 'thin', 'speech', 'travel', 'quit', 'suite']);
+  assert.deepEqual(STEPS, ['driver', 'playback', 'thin', 'speech', 'travel', 'actor', 'quit', 'suite']);
   for (const aiming of ['thin', 'speech']) assert.ok(STEPS.indexOf(aiming) < STEPS.indexOf('travel'), `${aiming} before travel`);
 });
 
