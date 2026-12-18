@@ -864,10 +864,11 @@ renderer.setAnimationLoop(() => {
   // once a second while presenting or recording: frame rate, hand tracking coverage, microphone level
   stats.frame(); stats.level(recorder.isRecording ? level : levelNode ? measureLevel() : 0);   // the page's level is only kept while recording; the log wants it whenever the microphone is open
   for (const [side, key] of [['l', 'left'], ['r', 'right']]) { const h = xrHands[key]; stats.hand(side, !!h, !!h?.joints?.wrist?.visible); }
-  pollMicrogestures();
+  const tNow = performance.now();     // one clock for the thumb's sampling and the hold reader, so a sample is this frame's
+  pollMicrogestures(tNow);
   updateGlide();
   updateCruise(dt);
-  updateHold(dt, performance.now());
+  updateHold(dt, tNow);
   updateSticks(dt, performance.now());
   updateWristMic(performance.now());
   traceTick(performance.now());

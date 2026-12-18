@@ -40,7 +40,7 @@ export const HOLD = {
   offHoldMs: 200,      // and the command held as it was for this long, then none
   releaseMs: 150,      // a command ends only after the thumb has been back inside the dead zone this long
   onsetMs: 150,        // right hand: a command begins only after its gate has held this long (TUNED)
-  turnOnsetMs: 350,    // left hand: the same, longer, as a turn that should not have happened is a 30 degree snap (TUNED)
+  turnOnsetMs: 1000,   // left hand: a turn begins only one second into a steady hold, so the wind-up dip toward the knuckle on the way to the tip (a held position of 0.3 to 1.2 s) mostly passes unread; a stray turn is a 30 degree snap (TUNED)
   // A further gate, off: a command begins only once the thumb has moved under onsetStillV for onsetStillMs. Tried at
   // 200 ms and 3 cm/s on the 18 Dec 2026 check, it did not stop the left hand's wind-up turns (the dip toward the knuckle
   // on the way to the tip is itself held still at 19 to 31 mm for 0.3 to 1.2 s) and it cost the right hand: tip holds 1
@@ -69,12 +69,13 @@ export class ThumbHold {
   reset() {
     this.rest = null; this.init = []; this.trail = []; this.lastSeen = 0; this.lastGood = 0;
     this.cmd = 'none'; this.amount = 0; this.since = 0; this.insideSince = 0; this.dev = { along: 0, across: 0 };
-    this.pending = null; this.staleSince = 0; this.stillSince = 0;
+    this.pending = null; this.staleSince = 0; this.stillSince = 0; this.held = false; this.backGate = this.k.backOn;
   }
   reading() {
-    return { cmd: this.cmd, amount: this.amount, rest: this.rest ? { along: this.rest.along, across: this.rest.across } : null, deflection: { ...this.dev } };
+    return { cmd: this.cmd, amount: this.amount, held: this.held, rest: this.rest ? { along: this.rest.along, across: this.rest.across } : null, deflection: { ...this.dev } };
   }
-  /** @returns {{cmd: 'none'|'forward'|'back'|'turn-right'|'turn-left', amount: number, rest: {along:number, across:number}|null, deflection: {along:number, across:number}}} */
+  /** `held`: the command's gate is met this frame (a command can stay on past it, between the gate and the dead zone).
+   * @returns {{cmd: 'none'|'forward'|'back'|'turn-right'|'turn-left', amount: number, held: boolean, rest: {along:number, across:number}|null, deflection: {along:number, across:number}}} */
   sample(now, along, across, off) {
     const k = this.k;
     if (this.lastSeen && now - this.lastSeen > k.gapMs) this.reset();   // the hand was lost for a while: start the rest again
@@ -107,7 +108,10 @@ export class ThumbHold {
     if (want && want !== this.cmd) {
       if (this.pending?.cmd !== want) this.pending = { cmd: want, at: now };
       const settled = k.onsetStillMs <= 0 || (this.stillSince && now - this.stillSince >= k.onsetStillMs);
-      if (settled && now - this.pending.at >= (this.hand === 'right' ? k.onsetMs : k.turnOnsetMs)) { this.cmd = want; this.since = now; this.insideSince = 0; this.pending = null; }
+      if (settled && now - this.pending.at >= (this.hand === 'right' ? k.onsetMs : k.turnOnsetMs)) {
+        this.cmd = want; this.since = now; this.insideSince = 0; this.pending = null;
+        if (want === 'back') this.backGate = dc >= k.backTuck ? k.backOn : k.backDeep;   // the route it began by sets its amount while it lasts
+      }
     } else this.pending = null;
     if (this.cmd !== 'none' && this.crossed(this.cmd, da)) this.stop();   // the thumb went past rest to the other end: not this command any more
     if (this.cmd !== 'none') {
@@ -122,6 +126,7 @@ export class ThumbHold {
       if (now - this.staleSince >= k.staleMs) this.stop();
     } else this.staleSince = 0;
     this.amount = this.cmd === 'none' ? 0 : this.amountOf(this.cmd, da, dc);
+    this.held = this.cmd !== 'none' && want === this.cmd;   // the gate is met now, not only held on by hysteresis
     // the rest follows the thumb only while it is still, inside the dead zone and nothing is read
     if (this.cmd === 'none' && still && inside && dtS > 0) {
       const f = 1 - Math.exp(-dtS / k.restTau);
@@ -129,7 +134,7 @@ export class ThumbHold {
     }
     return this.reading();
   }
-  stop() { this.cmd = 'none'; this.amount = 0; this.since = 0; this.insideSince = 0; this.pending = null; }
+  stop() { this.cmd = 'none'; this.amount = 0; this.held = false; this.since = 0; this.insideSince = 0; this.pending = null; }
   /** Whether the thumb has gone past the dead zone on the far side from where `cmd` is read. */
   crossed(cmd, da) {
     const k = this.k;
@@ -160,7 +165,9 @@ export class ThumbHold {
   amountOf(cmd, da, dc) {
     const k = this.k;
     if (cmd === 'forward') return clamp01((da - k.fwdOn) / (k.fwdFull - k.fwdOn));
-    if (cmd === 'back') { const gate = dc >= k.backTuck ? k.backOn : k.backDeep; return clamp01((-da - gate) / (k.backFull - gate)); }
+    // a back hold keeps the gate of the route it began by: a tuck that relaxes below backTuck while the thumb is still
+    // drawn back does not drop the amount to 0 in a frame
+    if (cmd === 'back') return clamp01((-da - this.backGate) / (k.backFull - this.backGate));
     if (this.turn === 'across') return clamp01((Math.abs(dc) - k.acrossOn) / (k.acrossFull - k.acrossOn));
     if (cmd === 'turn-right') return clamp01((da - k.turnRightOn) / k.turnFull);
     return clamp01((-da - k.turnLeftOn) / k.turnFull);

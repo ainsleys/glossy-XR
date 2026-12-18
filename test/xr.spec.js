@@ -362,6 +362,23 @@ test('hold mode: the left thumb held toward the tip snaps a turn right at once a
   expect(events.filter((e) => e.kind === 'input:hold').map((e) => [e.data.hand, e.data.edge, e.data.cmd])).toEqual([['left', 'begin', 'turn-right'], ['left', 'end', 'turn-right']]);
 });
 
+test('hold mode: the tracked joints feed the reader on every frame, and the first-time hints speak of holds', async ({ page, request }) => {
+  // No injected thumb here: the real path, sampleThumb then the reader, on the emulated hands' joints. Until 19 Dec 2026
+  // the reader took a frame's sample only when its time equalled a second clock reading taken later in the frame, which
+  // with real joints it seldom did, so a held command dropped and began again from frame to frame.
+  await handsInHeadset(page, request, 'xr-hold-joints', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both' });
+  await page.evaluate(() => { window.__xr.hands.right.position.set(0.2, 1.3, 0.3); window.__xr.hands.left.position.set(-0.2, 1.3, 0.3); });
+  await page.waitForTimeout(800);                                                      // past the page's 300 ms settle after a hand appears
+  const a = await page.evaluate(() => window.__glossy.hold);
+  await page.waitForTimeout(1000);
+  const b = await page.evaluate(() => window.__glossy.hold);
+  const frames = b.frames - a.frames;
+  expect(frames).toBeGreaterThan(10);
+  for (const side of ['left', 'right']) expect((b.fed[side] - a.fed[side]) / frames).toBeGreaterThan(0.9);
+  await expect.poll(() => hintOf(page)).toContain(t('hint.holdTravel'));
+  expect(await hintOf(page)).not.toContain(t('hint.travel'));
+});
+
 test('hold mode: the headset labels and the slide detector move nothing, and are still logged', async ({ page, request }) => {
   await handsInHeadset(page, request, 'xr-hold-labels', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both', thumbSource: 'meta' });
   await page.evaluate(() => { window.__xr.quaternion.set(0, 0.7426, 0, 0.6697); });

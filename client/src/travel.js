@@ -323,7 +323,9 @@ const thumbSeen = { left: 0, right: 0 };               // when the hand's joints
 const THUMB_SETTLE_MS = 300, THUMB_JUMP_M = 0.03;      // and a jump of 3 cm between frames is a tracking glitch, not a thumb
 const _ia = new THREE.Vector3(), _ib = new THREE.Vector3(), _tt = new THREE.Vector3(), _ax = new THREE.Vector3();
 const _pk = new THREE.Vector3(), _pn = new THREE.Vector3();   // pinky direction, palm normal (sampleThumb)
+let sampledAt = 0;                                      // the time of the last sampleThumb pass: a trail entry with this time is this frame's
 function sampleThumb(now) {
+  sampledAt = now;
   for (const side of ['left', 'right']) {
     const j = xrHands[side]?.joints; const buf = thumbTrail[side];
     if (!j || !j['thumb-tip']?.visible || !j['index-finger-tip']?.visible || !j['index-finger-phalanx-proximal']?.visible) { buf.length = 0; thumbSeen[side] = 0; continue; }
@@ -399,8 +401,7 @@ function thumbSummary(side, now) {
   return { ms: Math.round(now - buf[0][0]), along: +(a1 - a0).toFixed(3), across: +((buf[buf.length - 1][3] || 0) - (buf[0][3] || 0)).toFixed(3), from: +a0.toFixed(3), off: +(buf.reduce((m, s) => m + s[2], 0) / buf.length).toFixed(3), pts: buf.filter((_, i) => i % 3 === 0).map((s) => [Math.round(s[0] - buf[0][0]), +s[1].toFixed(3), +s[2].toFixed(3)]) };
 }
 const queuedMicro = [];
-function pollMicrogestures() {
-  const now = performance.now();
+function pollMicrogestures(now = performance.now()) {
   sampleThumb(now); detectSlides(now);
   while (queuedMicro.length) { const [h, g] = queuedMicro.shift(); onMicrogesture(h, g, true); }   // from the dev handle, handled inside the frame like the real ones
   const session = renderer.xr.getSession(); if (!session) return;
@@ -459,6 +460,7 @@ const hold = {
   began: { left: 0, right: 0 },                               // when the hand's current command began
   move: null,                                                 // { sign, dir, speed, metres, blocked }
   snapAt: 0, smoothDeg: 0,
+  frames: 0, fed: { left: 0, right: 0 },                     // frames run in hold mode, and those with a thumb sample per hand (for tests)
 };
 const _hd = new THREE.Vector3();
 const holdOn = () => hud.locoMode.value === 'hold';
@@ -472,10 +474,10 @@ const _j = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new T
 /** The thumb tip in the index finger's frame from this frame's joints: along and across from thumbInFingerFrame (the
  *  in-plane across the reader and the check report use), off the page's way (sampleThumb). Null while sampleThumb has no
  *  fresh sample (hand lost, just reappeared, or a tracking jump). */
-function holdSample(side, now) {
+function holdSample(side) {
   if (hold.inject[side]) return hold.inject[side];
   const buf = thumbTrail[side], last = buf[buf.length - 1];
-  if (!last || last[0] !== now) return null;
+  if (!last || last[0] !== sampledAt) return null;   // compared with the pass that made it, not with the caller's clock (a second performance.now() differs)
   const names = ['wrist', 'index-finger-metacarpal', 'index-finger-phalanx-proximal', 'index-finger-tip', 'pinky-finger-metacarpal', 'thumb-tip'];
   const p = names.map((n, i) => P([side, n], _j[i])); if (p.some((x) => !x)) return null;
   const f = thumbInFingerFrame({ wrist: p[0], indexMeta: p[1], indexProx: p[2], indexTip: p[3], pinkyMeta: p[4], thumbTip: p[5] }, side === 'left');
@@ -500,8 +502,10 @@ function turnNow(deg) {
 }
 function updateHold(dt, now) {
   if (!holdOn() || !renderer.xr.isPresenting) { if (hold.move) endHoldMove(); hideBars(); return; }
+  hold.frames++;
   for (const side of ['left', 'right']) {
-    const s = holdSample(side, now), reader = holdReader(side);
+    const s = holdSample(side), reader = holdReader(side);
+    if (s) hold.fed[side]++;
     const was = hold.read[side]?.cmd || 'none';
     const r = s ? reader.sample(now, s.along, s.across, s.off) : { ...reader.reading(), cmd: 'none', amount: 0 };   // a lost hand reads nothing
     if (!s && reader.lastSeen && now - reader.lastSeen > HOLD.gapMs) reader.reset();
@@ -542,7 +546,9 @@ function updateHold(dt, now) {
     if (tsign) { const d = tsign * L.amount * HOLD_SMOOTH_DEG * dt; turnNow(d); hold.smoothDeg += d; learned.turn = true; }
     else if (hold.smoothDeg) { log('move', { kind: 'turn', by: +hold.smoothDeg.toFixed(1), smooth: true }); hold.smoothDeg = 0; }
   } else if (tsign) {
-    if (hold.began.left === now || now - hold.snapAt >= HOLD_SNAP_MS) { hold.snapAt = now; turnRig(tsign * TURN_DEG); }
+    // once when the command begins, then every 600 ms only while its gate is met: not while the thumb sits between the
+    // gate and the dead zone, where the command is still on but asks for nothing
+    if (hold.began.left === now || (L.held && now - hold.snapAt >= HOLD_SNAP_MS)) { hold.snapAt = now; turnRig(tsign * TURN_DEG); }
   }
 }
 function resetHold() {
@@ -618,6 +624,7 @@ const holdDev = {
   state: () => ({
     left: hold.read.left && { cmd: hold.read.left.cmd, amount: hold.read.left.amount },
     right: hold.read.right && { cmd: hold.read.right.cmd, amount: hold.read.right.amount },
+    frames: hold.frames, fed: { ...hold.fed },
     move: hold.move && { sign: hold.move.sign, speed: hold.move.speed, metres: hold.move.metres },
     bars: Object.fromEntries(Object.entries(bars).map(([k, b]) => [k, { visible: b.mesh.visible, arrow: b.arrow, draws: b.draws, position: b.mesh.position.toArray() }])),
   }),
