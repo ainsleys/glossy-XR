@@ -588,20 +588,25 @@ for (let i = 0; i < 2; i++) {
     new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]),
     new THREE.LineBasicMaterial({ color: 0x88ccff, transparent: true, opacity: 0.5 }),
   ));
+  // Every select is logged with its hand and what the page did with it (input:select), before anything else happens.
+  // Until 18 Dec 2026 only the right hand's pick wrote a row (pickForPinch's `pinch`), so the left pinch that ended a
+  // note and opened a message in a worn session left no trace, and no test could see it.
+  const select = (did, extra) => log('input:select', { hand: ctrl.userData.handedness, kind: ctrl.userData.kind, did, ...extra });
   ctrl.addEventListener('selectstart', () => {
-    if (!playsNotes(ctrl)) return toggleMessage();           // hands: the left pinch talks, anywhere; the right pinch selects or records (the wearer, 21 Oct: aiming at the box was hard)
+    if (!playsNotes(ctrl)) { select(messaging ? 'message:end' : 'message:begin'); return toggleMessage(); }   // hands: the left pinch talks, anywhere; the right pinch selects or records (the wearer, 21 Oct: aiming at the box was hard)
     const onPanel = aimChat(ctrl);
-    if (messaging && onPanel) return toggleMessage();       // a pinch on the panel while a message records sends it
-    if (aimSign(ctrl)) return openChat();                   // the unread-message sign on the status panel opens the chat panel, and does nothing else
+    if (messaging && onPanel) { select('message:end'); return toggleMessage(); }       // a pinch on the panel while a message records sends it
+    if (aimSign(ctrl)) { select('chat:open'); return openChat(); }                   // the unread-message sign on the status panel opens the chat panel, and does nothing else
     // A note under the ray comes before the chat panel, which hangs in front of everything. Over the panel only a note
     // the ray is on now counts (aimMarker), not one it held a moment ago (pickForPinch's memory).
     const hit = onPanel ? aimMarker(ctrl) : pickForPinch(ctrl);
-    if (hit) { play(hit); if (playingId === hit) learned.play = true; return; }
-    if (onPanel) return toggleMessage();                    // a pinch on the chat panel talks to the laptop
-    if (!handsPresent() || recordMode() === 'pinch') beginRecording(ctrl);   // with hands, the pinch records only when that is the chosen way
+    if (hit) { select('play', { id: hit }); play(hit); if (playingId === hit) learned.play = true; return; }
+    if (onPanel) { select('message:begin'); return toggleMessage(); }                    // a pinch on the chat panel talks to the laptop
+    if (!handsPresent() || recordMode() === 'pinch') { select('record'); beginRecording(ctrl); }   // with hands, the pinch records only when that is the chosen way
+    else select('nothing');
   });
-  ctrl.addEventListener('connected', (e) => { ctrl.userData.handedness = e.data?.handedness; });
-  ctrl.addEventListener('selectend', () => releaseRecording(ctrl));
+  ctrl.addEventListener('connected', (e) => { ctrl.userData.handedness = e.data?.handedness; ctrl.userData.kind = e.data?.hand ? 'hand' : 'controller'; });
+  ctrl.addEventListener('selectend', () => { select('release'); releaseRecording(ctrl); });
   ctrl.addEventListener('connected', (e) => log('input:connected', { kind: e.data?.hand ? 'hand' : 'controller', handedness: e.data?.handedness, profiles: (e.data?.profiles || []).slice(0, 3) }));
   ctrl.addEventListener('disconnected', (e) => log('input:disconnected', { kind: e.data?.hand ? 'hand' : 'controller', handedness: e.data?.handedness }));
   ctrl.addEventListener('squeezestart', () => {
