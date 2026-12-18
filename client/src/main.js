@@ -588,9 +588,10 @@ for (let i = 0; i < 2; i++) {
     new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]),
     new THREE.LineBasicMaterial({ color: 0x88ccff, transparent: true, opacity: 0.5 }),
   ));
-  // Every select is logged with its hand and what the page did with it (input:select), before anything else happens.
-  // Until 18 Dec 2026 only the right hand's pick wrote a row (pickForPinch's `pinch`), so the left pinch that ended a
-  // note and opened a message in a worn session left no trace, and no test could see it.
+  // Every select is logged with its hand and what the page set out to do with it (input:select), once the aim tests have
+  // said what is under the ray and before the page acts. Until 18 Dec 2026 only the right hand's pick wrote a row
+  // (pickForPinch's `pinch`), so the left pinch that ended a note and opened a message in a worn session left no trace,
+  // and no test could see it.
   const select = (did, extra) => log('input:select', { hand: ctrl.userData.handedness, kind: ctrl.userData.kind, did, ...extra });
   ctrl.addEventListener('selectstart', () => {
     if (!playsNotes(ctrl)) { select(messaging ? 'message:end' : 'message:begin'); return toggleMessage(); }   // hands: the left pinch talks, anywhere; the right pinch selects or records (the wearer, 21 Oct: aiming at the box was hard)

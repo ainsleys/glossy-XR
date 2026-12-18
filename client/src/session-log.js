@@ -11,7 +11,7 @@
 //   xr:start / xr:end  {}
 //   input:connected    { kind: 'controller' | 'hand', handedness, profiles }
 //   input:disconnected { kind, handedness }
-//   input:select       { hand, kind: 'hand' | 'controller', did: 'play' | 'record' | 'message:begin' | 'message:end' | 'chat:open' | 'nothing' | 'release', id? }   every pinch or trigger, before the page acts on it
+//   input:select       { hand, kind: 'hand' | 'controller', did: 'play' | 'record' | 'message:begin' | 'message:end' | 'chat:open' | 'nothing' | 'release', id? }   every pinch or trigger: what the page set out to do with it (a record or message it then refused is still logged as tried)
 //   input:thumb        { hand, intent: 'push' | 'brake', along, ms, off, source: 'ours' }   a thumb slide the client read from the tracked joints
 //   input:microgesture { hand, gesture: 'swipe-left' | 'swipe-right' | 'swipe-forward' | 'swipe-backward' | 'tap-thumb', intent, thumb }   the headset's label, with what the thumb did
 //   move               { kind: 'step' | 'turn' | 'push' | 'stick', by?, ms? }   a thumb step/turn/push, or a thumbstick glide (its length)

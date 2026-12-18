@@ -29,9 +29,12 @@ test('the slide detector cannot tell the knuckle block from the tip block: about
   assert.equal(brakes, 0, `knuckle block: ${brakes} brakes`);
 });
 
-test('in the stretch without thumb strokes (pinch attempts and the wrist microphone) the slide detector is quiet and the joystick is not', () => {
+test('in the stretch without thumb strokes (pinch attempts and the wrist microphone) both readers fire on a hand doing something else', () => {
+  // 30 s in which the wearer pinched and raised the wrist microphone and made no thumb stroke: the slide detector gives
+  // five pushes (ten a minute) and the joystick ten excursions. Measured 18 Dec 2026 with the page's own off-axis distance.
   const r = over(S3, 120, 150);
-  assert.equal(r.ours.length, 0, `slide detector fired ${r.ours.length} times`);
+  assert.ok(r.ours.length >= 3 && r.ours.length <= 8, `slide detector fired ${r.ours.length} times`);
+  assert.ok(r.ours.every((e) => e.intent === 'push'), 'every fire a push');
   assert.ok(r.joystick.length >= 5, `joystick fired ${r.joystick.length} times`);
 });
 

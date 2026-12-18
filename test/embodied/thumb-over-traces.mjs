@@ -1,7 +1,7 @@
 // Measures every thumb reader over whole worn sessions, the way the driver replays them: the hand's joints interpolated
 // between trace frames and each reader stepped 90 times a second on the trace clock. Written after the 18 Dec 2026
 // headset session, in which the page's own slide detector logged 56 pushes in 175 s of a seated wearer who made about
-// twenty strokes, and the headset's labels moved her in the wrong direction: no test had ever run a reader over a
+// twenty strokes, and the headset's labels moved the wearer in the wrong direction: no test had ever run a reader over a
 // session in which the wearer was doing something other than the stroke the reader was built on.
 //
 //   node test/embodied/thumb-over-traces.mjs --session <folder>          a folder holding trace*.ndjson and events.json (a session export)
@@ -18,6 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 import { SlideDetector } from '../../shared/thumb-slide.js';
 import { ThumbJoystick, thumbInFingerFrame } from '../../shared/thumb-joystick.js';
 
@@ -50,8 +51,18 @@ export function loadTrace(file) {
 }
 const pick = (a, i) => [a[3 * i], a[3 * i + 1], a[3 * i + 2]];
 const lerp = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k);
-/** The thumb tip in the finger frame of one hand's joints: { along, across, off }. */
-export const fingerFrame = (joints, layout, side) => thumbInFingerFrame({ wrist: pick(joints, layout.wrist), indexMeta: pick(joints, layout.indexMeta), indexProx: pick(joints, layout.indexProx), indexTip: pick(joints, layout.indexTip), pinkyMeta: pick(joints, layout.pinkyMeta), thumbTip: pick(joints, layout.thumbTip) }, side === 'left');
+/**
+ * The thumb tip in the finger frame of one hand's joints: { along, across, off }. `along` and `across` come from
+ * thumbInFingerFrame (the joystick's frame). `off` is the page's (travel.js sampleThumb): the thumb tip's distance from
+ * the finger's axis, sqrt(|d|^2 - along^2). thumbInFingerFrame's own `off` is hypot(across, up) in a frame whose palm
+ * normal is not square to the finger, and it differs from the page's by up to several centimetres (found in review).
+ */
+export function fingerFrame(joints, layout, side) {
+  const prox = pick(joints, layout.indexProx), tip = pick(joints, layout.thumbTip);
+  const f = thumbInFingerFrame({ wrist: pick(joints, layout.wrist), indexMeta: pick(joints, layout.indexMeta), indexProx: prox, indexTip: pick(joints, layout.indexTip), pinkyMeta: pick(joints, layout.pinkyMeta), thumbTip: tip }, side === 'left');
+  const d2 = (tip[0] - prox[0]) ** 2 + (tip[1] - prox[1]) ** 2 + (tip[2] - prox[2]) ** 2;
+  return { along: f.along, across: f.across, off: Math.sqrt(Math.max(0, d2 - f.along * f.along)) };
+}
 
 /**
  * Both readers over one hand of a trace at `hz`, with the page's settle-after-reappearing and jump rules.
@@ -68,13 +79,17 @@ export function readersOver(frames, layout, side, { hz = 90, from = -Infinity, t
     while (i < frames.length - 2 && frames[i + 1].t <= t) i++;
     const a = frames[i], b = frames[Math.min(i + 1, frames.length - 1)];
     out.frames++;
+    // A frame without the hand is a lost hand, as in the driver. A gap of over 250 ms between frames counts as lost
+    // too: that is the tool's own rule (the page sees frames at the display rate and has no such gap).
     if (!a[key] || !b[key] || b.t - a.t > 250) { if (wasTracked) out.lost++; wasTracked = false; seen = 0; lastAlong = null; slide.reset(); joy.reset(); continue; }
     out.tracked++; wasTracked = true;
     const k = b.t > a.t ? Math.max(0, Math.min(1, (t - a.t) / (b.t - a.t))) : 0;
     const ff = fingerFrame(lerp(a[key], b[key], k), layout, side);
     if (!seen) seen = t;
     if (t - seen < SETTLE_MS) continue;                                              // a hand that just (re)appeared is not read
-    if (lastAlong !== null && Math.abs(ff.along - lastAlong) > JUMP_M) { seen = t; lastAlong = null; slide.reset(); continue; }   // a tracking glitch: start over
+    // A tracking glitch starts the reader over, as on the page. Interpolation spreads a jump between two trace frames
+    // over several 90 Hz steps, so this fires less often here than it does live; the live counts run higher partly for that.
+    if (lastAlong !== null && Math.abs(ff.along - lastAlong) > JUMP_M) { seen = t; lastAlong = null; slide.reset(); continue; }
     lastAlong = ff.along;
     const s = slide.sample(t, ff.along, ff.off); if (s) out.ours.push({ t: Math.round(t), intent: s, along: +ff.along.toFixed(3), off: +ff.off.toFixed(3) });
     const j = joy.sample(t, ff.along, ff.across, ff.off); if (j) out.joystick.push({ t: Math.round(t), dir: j.dir, size: +j.size.toFixed(3) });
@@ -111,7 +126,7 @@ export function metaMoves(events) {
   return out;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === new URL(import.meta.url).pathname;
+const isMain = process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const args = process.argv.slice(2);
   const arg = (name) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : null; };
@@ -124,7 +139,8 @@ if (isMain) {
   if (!traceFile) { console.error('usage: --session <folder> | --trace <file> [--events <events.json>] [--from <s> --to <s>]'); process.exit(1); }
   const { meta, frames, layout } = loadTrace(traceFile);
   const first = frames[0].t;
-  const from = arg('from') != null ? first + Number(arg('from')) * 1000 : -Infinity, to = arg('to') != null ? first + Number(arg('to')) * 1000 : Infinity;
+  const seconds = (name) => { if (arg(name) == null) return null; const v = Number(arg(name)); if (!Number.isFinite(v)) { console.error(`--${name} must be seconds from the first frame`); process.exit(1); } return v; };
+  const from = seconds('from') != null ? first + seconds('from') * 1000 : -Infinity, to = seconds('to') != null ? first + seconds('to') * 1000 : Infinity;
   const events = eventsFile ? loadEvents(eventsFile) : [];
   const notes = noteStretches(events);
   const perMin = (n, s) => (s > 0 ? (n / (s / 60)).toFixed(1) : '-');
