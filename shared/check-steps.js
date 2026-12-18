@@ -2,9 +2,10 @@
 // hand. Shared by the page, which shows them in order, and test/embodied/check-report.mjs, which reads a logged check
 // back by step. `kind` names what a step asks for so the report can group the repeats; `phase` is what the page logs.
 //
-// Holds are 4 s and rests 3 s. The whole list takes 196 s.
+// Holds are 6 s and rests 3 s: a wearer's thumb reached its place two to three seconds after the prompt, and the report
+// reads the last 2.5 s of each hold. The whole list takes 248 s.
 
-const HOLD_S = 4, REST_S = 3;
+const HOLD_S = 6, REST_S = 3;
 
 /** @returns {{text: string, hand: 'left'|'right'|null, phase: 'intro'|'hold'|'rest'|'done', kind: string, s: number}[]} */
 export function checkSteps() {

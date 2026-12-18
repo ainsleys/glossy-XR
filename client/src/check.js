@@ -114,6 +114,8 @@ window.__check = {
   get done() { return run.done; },
   get saved() { return run.saved; },
   get drawn() { return drawn; },
+  get toned() { return !!run.toned; },
+  get panel() { return run.placed ? panel.position.toArray() : null; },
 };
 
 /** Sends the oldest queued frames, one request at a time. No keepalive: Chromium refuses a keepalive request whose body
@@ -153,15 +155,36 @@ async function finish() {
   setStatus(`Done. ${msg} Check id: ${id}`);
 }
 
-/** Puts the panel 1.2 m in front of the head, at eye height, facing it; once, on the first frame in VR. */
+/** Puts the panel at eye height, 1.2 m straight ahead of where the head looks, facing it. Done once, from the first frame
+ *  that has both eyes' poses, and left there: it does not follow the head. */
 function placePanel(cam) {
-  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion); fwd.y = 0;
+  const [eyeL, eyeR] = cam.cameras;
+  if (!eyeL || !eyeR) return;                                   // no viewer pose yet: try again next frame
+  const head = new THREE.Vector3().copy(eyeL.position).add(eyeR.position).multiplyScalar(0.5);
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(eyeL.quaternion); fwd.y = 0;
   if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
   fwd.normalize();
-  panel.position.set(cam.position.x + fwd.x * 1.2, cam.position.y, cam.position.z + fwd.z * 1.2);
-  panel.lookAt(cam.position.x, cam.position.y, cam.position.z);
+  panel.position.set(head.x + fwd.x * 1.2, head.y, head.z + fwd.z * 1.2);
+  panel.lookAt(head.x, head.y, head.z);
   run.placed = true;
 }
+
+// Two rising notes when the session starts, so entering is unmistakable even before the panel is found. The audio
+// context is made in the click on "Start check", since a page may only start sound from a gesture.
+let audio = null;
+function entryTone() {
+  if (!audio) return;
+  audio.resume();
+  const t0 = audio.currentTime + 0.05;
+  for (const [i, hz] of [[0, 660], [1, 880]]) {
+    const osc = audio.createOscillator(), gain = audio.createGain(), at = t0 + i * 0.18;
+    osc.frequency.value = hz; osc.connect(gain).connect(audio.destination);
+    gain.gain.setValueAtTime(0, at); gain.gain.linearRampToValueAtTime(0.25, at + 0.02); gain.gain.exponentialRampToValueAtTime(0.001, at + 0.16);
+    osc.start(at); osc.stop(at + 0.17);
+  }
+  run.toned = true;
+}
+renderer.xr.addEventListener('sessionstart', entryTone);
 
 function frame(now) {
   if (!renderer.xr.isPresenting || run.done) return;
@@ -195,6 +218,7 @@ renderer.xr.addEventListener('sessionend', () => {
 });
 async function start() {
   try {
+    audio ??= new AudioContext();
     const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
     await renderer.xr.setSession(session);
     startBtn.disabled = true;

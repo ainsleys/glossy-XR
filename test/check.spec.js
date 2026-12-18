@@ -50,6 +50,10 @@ test('the thumb check runs every step, logs both hands, and the report reads the
   await expect(start).toBeEnabled();
   await start.click();
   await page.waitForFunction(() => window.__check.step >= 0, null, { timeout: 15_000 });
+  // entry: two notes, and the panel at eye height 1.2 m straight ahead of the emulated head (at 0, 1.2, 0, looking along -z)
+  expect(await page.evaluate(() => window.__check.toned)).toBe(true);
+  const at = await page.evaluate(() => window.__check.panel);
+  expect(Math.abs(at[0])).toBeLessThan(0.05); expect(Math.abs(at[1] - 1.2)).toBeLessThan(0.05); expect(Math.abs(at[2] + 1.2)).toBeLessThan(0.05);
   // the steps the page showed, sampled while it runs: the tip and knuckle holds come up on both hands
   const seen = await page.evaluate(() => new Promise((resolve) => {
     const kinds = new Set();
