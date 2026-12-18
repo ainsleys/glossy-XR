@@ -20,6 +20,7 @@
 //   gestures      a gesture library for the driver (--gestures); without one the travel step is skipped
 //   ports         { driver, api, vite }, by default 3480, 3390, 5480
 //   gl            "metal" (the default) or "swiftshader"
+//   posture       "standing" (the default) or "seated": the driver's body (--posture)
 //   pinchClips    recorded pinch clips for playback-baseline.mjs --pinch-clips
 //   playbackTasks playback-baseline.mjs --tasks, by default "A"
 //   distances     playback-baseline.mjs --distances, as a list of metres or a comma-separated string
@@ -215,7 +216,7 @@ async function main() {
   // The site as a name that is the same from run to run: its path in the repo when it is there, else its path from home.
   const siteAbs = path.resolve(siteFile), inRepo = !path.relative(REPO, siteAbs).startsWith('..');
   const siteName = inRepo ? path.relative(REPO, siteAbs) : siteAbs.replace(os.homedir(), '~');
-  const summary = { date: new Date().toISOString(), commit: null, site: siteName, model: path.basename(model), tallies: {}, numbers: {}, steps: {} };
+  const summary = { date: new Date().toISOString(), commit: null, site: siteName, model: path.basename(model), posture: site.posture || 'standing', tallies: {}, numbers: {}, steps: {} };
   try { summary.commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO, encoding: 'utf8' }).trim(); } catch {}
   const write = (name, obj) => fs.writeFileSync(path.join(OUT, `${name}.json`), JSON.stringify(obj, null, 2) + '\n');
   let failedToRun = false, stopRun = false;
@@ -264,6 +265,7 @@ async function main() {
   await step('driver', async () => {
     const args = ['test/embodied/driver.mjs', '--port', String(P.driver), '--api-port', String(P.api), '--vite-port', String(P.vite), '--gl', site.gl || 'metal', '--model', model, '--out', path.join(OUT, 'frames')];
     if (gestures) args.push('--gestures', gestures);
+    if (site.posture) args.push('--posture', String(site.posture));
     const log = fs.createWriteStream(path.join(OUT, 'driver.log'));
     driver = spawn('node', args, { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] });
     let text = '';

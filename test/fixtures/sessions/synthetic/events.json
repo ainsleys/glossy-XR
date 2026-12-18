@@ -1,0 +1,51 @@
+[
+ {
+  "kind": "input:microgesture",
+  "t": 400,
+  "data": {
+   "hand": "left",
+   "gesture": "tap-thumb"
+  }
+ },
+ {
+  "kind": "input:microgesture",
+  "t": 2000,
+  "data": "{\"hand\":\"left\",\"gesture\":\"swipe-right\"}"
+ },
+ {
+  "kind": "input:thumb",
+  "t": 2000,
+  "data": {
+   "hand": "left",
+   "intent": "push",
+   "source": "meta"
+  }
+ },
+ {
+  "kind": "move",
+  "t": 2100,
+  "data": "{\"dx\":0.1}"
+ },
+ {
+  "kind": "input:thumb",
+  "t": 3000,
+  "data": {
+   "hand": "left",
+   "intent": "push",
+   "source": "ours"
+  }
+ },
+ {
+  "kind": "input:thumb",
+  "t": 3200,
+  "data": "{\"hand\":\"right\",\"intent\":\"brake\",\"source\":\"ours\"}"
+ },
+ {
+  "kind": "input:microgesture",
+  "t": 3800,
+  "data": {
+   "hand": "right",
+   "gesture": "swipe-left"
+  }
+ }
+]
