@@ -211,6 +211,8 @@ HTTPS=1 npm run dev     # then open https://<your-ip>:5173 and press Enter VR
 
 or, for Quest over USB, `adb reverse tcp:5173 tcp:5173` and open `http://localhost:5173`. Trigger records while held (release to save) or plays a marker you are pointing at. Squeeze cycles the layer.
 
+**Thumb check:** `https://<your-ip>:5173/check.html` is a separate page for setting the thumb travel reader from a wearer's own hands before its thresholds are chosen. Seated, with hand tracking, it asks for a fixed list of holds (the thumb toward the fingertip and toward the knuckle on each hand, the left thumb's own way of turning right and left, the right thumb's way of backing up, and whole-hand tilts and rolls) with a countdown on each, about three and a half minutes in all. Every frame in the headset is logged with the head, both hands' 25 joints and the prompt shown, and posted to `/api/checks/<id>` (stored as `<data>/checks/<id>.ndjson`). `node test/embodied/check-report.mjs <file.ndjson>` prints, per hand and prompt, where the thumb tip sat along and across the index finger, the hand's pitch and roll, how much of the time the hand was tracked, and which way the thumb went for each turn. `?fast=1` shortens every step to 0.3 s for the test.
+
 **Production:** `npm run build && npm start` serves client and API from one process on `:3000`. `GLOSSY_MAX_MODEL_MB` caps uploads (default 1024).
 
 ## Testing
