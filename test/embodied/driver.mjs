@@ -16,6 +16,7 @@
 //   curl -s localhost:3400/checker/act -d '{"replay":{"trace":"<file.ndjson>","from":0,"to":10}}'   (a recorded trace; not for the actor)
 //        add "pinch":true to read pinches off the thumb-to-index gap; the reply's `replay.pinches` gives when each started and ended
 //   curl -s localhost:3400/checker/set -d '{"thumbSource":"meta"}'   (a setting on the page, by the id of its control)
+//   curl -s localhost:3400/checker/act -d '{"rig":{"x":0.09,"z":0.5,"yaw":30}}'   (put the play area at a scene place and facing: a test's start pose; not for the actor)
 //   curl -s localhost:3400/checker/act -d '{"network":{"dropSessionAudioFor":10}}'   (session-audio posts fail for 10 s; not for the actor)
 //   curl -s -X POST localhost:3400/quit
 //
@@ -469,6 +470,11 @@ async function act(cmd, checker = false) {
   if (cmd.network) {   // {"dropSessionAudioFor": seconds}: a condition of the run, so the checker's side only
     if (!checker) throw new Error('unknown command: network');
     if (cmd.network.dropSessionAudioFor != null) { await dropSessionAudio(Number(cmd.network.dropSessionAudioFor)); done.push(`network:drop-session-audio:${Number(cmd.network.dropSessionAudioFor)}s`); }
+  }
+  if (cmd.rig && !checker) throw new Error('unknown command: rig');         // placing the wearer is the checker's side only
+  if (cmd.rig) {   // put the play area at a place and facing in the scene, as a test's starting pose: {"rig":{"x":0,"z":0,"yaw":30}} (yaw in degrees, the page's rig.rotation.y)
+    await page.evaluate((r) => { const g = window.__glossy; if (r.x != null) g.rig.position.x = r.x; if (r.y != null) g.rig.position.y = r.y; if (r.z != null) g.rig.position.z = r.z; if (r.yaw != null) g.rig.rotation.y = r.yaw * Math.PI / 180; }, cmd.rig);
+    done.push(`rig:${['x', 'y', 'z', 'yaw'].filter((k) => cmd.rig[k] != null).map((k) => `${k}=${cmd.rig[k]}`).join(',')}`);
   }
   if (cmd.replay && !checker) throw new Error('unknown command: replay');   // a trace file is named by the checker's side only (/checker/act)
   if (cmd.gesture) {   // a named gesture from the library of real recordings, played on the hand that made it, wherever the head is now
