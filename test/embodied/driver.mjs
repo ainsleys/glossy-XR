@@ -525,7 +525,7 @@ async function checkerState() {
   const comfortNow = trace && trace.length > 1 ? comfort(trace) : null;
   const fps = events.filter((e) => e.kind === 'stats' && e.data?.fps != null).map((e) => e.data.fps);
   const kinds = {}; for (const e of events) kinds[e.kind] = (kinds[e.kind] || 0) + 1;
-  return { page: pageState, annotations: annotations.map((a) => ({ id: a.id, author: a.author, at: a.anchor && [a.anchor.x, a.anchor.y, a.anchor.z], objectId: a.anchor?.objectId, ms: a.durationMs, transcript: a.transcript, source: a.poseSource })), events: kinds,
+  return { page: pageState, gestures: Object.keys(GESTURES), annotations: annotations.map((a) => ({ id: a.id, author: a.author, at: a.anchor && [a.anchor.x, a.anchor.y, a.anchor.z], objectId: a.anchor?.objectId, ms: a.durationMs, transcript: a.transcript, source: a.poseSource })), events: kinds,
     recordStarts: events.filter((e) => e.kind === 'record:start').map((e) => ({ t: e.t, source: e.data.source })), micro: events.filter((e) => e.kind === 'input:microgesture').map((e) => ({ t: e.t, hand: e.data.hand, gesture: e.data.gesture })), moves: events.filter((e) => e.kind === 'move').length, dropped: pageState.dropped,
       thumb: events.filter((e) => e.kind === 'input:thumb').map((e) => ({ t: e.t, hand: e.data.hand, intent: e.data.intent, source: e.data.source })), played: events.filter((e) => e.kind === 'play:start').map((e) => e.data), pageErrors,
     sessionAudio: sessionAudio && { parts: sessionAudio.map((p) => ({ part: p.part, pieces: p.pieces, bytes: p.bytes })), lost: events.filter((e) => e.kind === 'session-audio:lost').map((e) => e.data), dropping: Date.now() < network.dropUntil, droppedRequests: network.dropped },

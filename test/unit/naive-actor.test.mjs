@@ -10,13 +10,20 @@ test('the effect of an attempt is read along the facing: a rig that went backwar
   const before = [0, 0, 0, 30 * rad], after = [0.5 * Math.sin(30 * rad), 0, 0.5 * Math.cos(30 * rad), 0 * rad];   // 0.5 m straight back, turned to yaw 0
   const e = effectOf(before, after, 30);
   assert.ok(Math.abs(e.forward + 0.5) < 0.01, `forward ${e.forward}`);
-  assert.ok(Math.abs(e.across) < 0.01, `across ${e.across}`);
+  assert.ok(Math.abs(e.left) < 0.01, `left ${e.left}`);
   assert.equal(e.turn, -30);
   assert.equal(judge('back', e), 'yes');
   assert.equal(judge('forward', e), 'wrong way');
   assert.equal(judge('turn-right', e), 'yes');
   assert.equal(judge('turn-left', e), 'wrong way');
   assert.equal(judge('back', effectOf(before, before, 30)), 'nothing');
+  // a sideways move is the wrong way for back and forward, not nothing
+  assert.equal(judge('back', effectOf([0, 0, 0, 0], [0.5, 0, 0, 0], 0)), 'wrong way');
+  // away from a thing: farther from it is yes, toward it is wrong way, with or without a facing
+  const thing = [0, -1];
+  assert.equal(judge('away', effectOf([0, 0, 0, 0], [0, 0, 0.5, 0], 0, thing)), 'yes');
+  assert.equal(judge('away', effectOf([0, 0, 0, 0], [0, 0, -0.5, 0], 0, thing)), 'wrong way');
+  assert.equal(judge('away', effectOf([0, 0, 0, 0], [0, 0, 0.5, 0], 0)), 'yes', 'without a thing, backing up counts as away');
 });
 
 test('the actor tries attempts in order of naturalness, drops one that did nothing twice or went the wrong way once, and repeats what worked', () => {
@@ -27,6 +34,7 @@ test('the actor tries attempts in order of naturalness, drops one that did nothi
   assert.equal(nextAttempt('back', twice, all), all[1], 'dropped after two nothings');
   assert.equal(nextAttempt('back', [...twice, { attempt: all[1], verdict: 'wrong way' }], all), all[2], 'dropped after one wrong way');
   assert.equal(nextAttempt('back', [...twice, { attempt: all[1], verdict: 'yes' }], all), all[1], 'repeats what worked');
+  assert.equal(nextAttempt('back', [...twice, { attempt: all[1], verdict: 'yes' }, { attempt: all[1], verdict: 'nothing' }], all), all[2], 'an attempt that worked and then stopped is dropped, not repeated');
   assert.equal(nextAttempt('back', [], [all[3]]), all[3], 'only what the library has');
   assert.equal(nextAttempt('back', [{ attempt: all[3], verdict: 'wrong way' }], [all[3]]), null, 'nothing left');
 });

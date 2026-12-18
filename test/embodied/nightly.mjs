@@ -425,10 +425,11 @@ async function main() {
     if (!gestures) return { skipped: true, why: 'the actor needs the site\'s gesture library as its repertoire' };
     d.lines = [];
     const report = await runActor({ driver: `http://127.0.0.1:${ports.driver}`, goals: site.actor.goals, budget: site.actor.budget ?? 12, seconds: site.actor.seconds ?? 60, log: (l) => { d.lines.push(l); save(); } });
+    if (report.skipped) return { skipped: true, why: report.skipped };
     const backs = report.goals.filter((g) => g.kind === 'back');
-    Object.assign(summary.numbers, { 'actor goals reached': report.goals.filter((g) => g.reached).length, 'actor goals': report.goals.length,
-      'actor attempts': report.goals.reduce((m, g) => m + g.attempts.length, 0), 'actor wrong-way metres': +report.goals.reduce((m, g) => m + g.wrongWayMetres, 0).toFixed(2),
-      'actor back-up first success attempt': backs.length ? (backs[0].firstSuccessAt ?? 0) : null });
+    summary.tallies['actor goals reached'] = { value: report.goals.filter((g) => g.reached).length, of: report.goals.length };
+    Object.assign(summary.numbers, { 'actor attempts': report.goals.reduce((m, g) => m + g.attempts.length, 0), 'actor wrong-way metres': +report.goals.reduce((m, g) => m + g.wrongWayMetres, 0).toFixed(2),
+      'actor back-up first success attempt': backs.length ? backs[0].firstSuccessAt : null });   // null: never, or no back-up goal
     summary.actor = { gates: report.gates, goals: report.goals.map((g) => ({ id: g.id, reached: g.reached, attempts: g.attempts.length, firstSuccessAt: g.firstSuccessAt, wrongWayMetres: g.wrongWayMetres, statusLines: g.statusLines })) };
     return report;
   });
