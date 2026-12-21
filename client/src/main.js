@@ -81,7 +81,7 @@ const hud = {
   assetList: $('assetList'), assetFile: $('assetFile'), uploadProgress: $('uploadProgress'), exportLink: $('exportLink'), edmLink: $('edmLink'), annList: $('annList'),
   t: { scale: $('tScale'), rotX: $('tRotX'), rotY: $('tRotY'), rotZ: $('tRotZ'), x: $('tX'), y: $('tY'), z: $('tZ'), pointSize: $('tPointSize') },
   zUp: $('zUp'), autoFit: $('autoFit'), resetFit: $('resetFit'), saveTransform: $('saveTransform'), selectedName: $('selectedName'),
-  walk: $('walk'), autoplay: $('autoplay'), voiceStart: $('voiceStart'), talkMode: $('talkMode'), locoHand: $('locoHand'), locoMode: $('locoMode'), holdTurn: $('holdTurn'), turnSmooth: $('turnSmooth'), turnRepeat: $('turnRepeat'), holdOnsetTurn: $('holdOnsetTurn'), holdOnsetMove: $('holdOnsetMove'), speakVolume: $('speakVolume'), recordMode: $('recordMode'), micAgc: $('micAgc'), thumbSource: $('thumbSource'), ghostStyle: $('ghostStyle'), ghostTrail: $('ghostTrail'), reviewLink: $('reviewLink'), language: $('language'), cloudFallback: $('cloudFallback'), consentText: $('consentText'), timeAll: $('timeAll'), year: $('year'), yearLabel: $('yearLabel'), periodBands: $('periodBands'),
+  walk: $('walk'), autoplay: $('autoplay'), voiceStart: $('voiceStart'), talkMode: $('talkMode'), locoHand: $('locoHand'), locoMode: $('locoMode'), holdTurn: $('holdTurn'), turnSmooth: $('turnSmooth'), turnRepeat: $('turnRepeat'), holdOnsetTurn: $('holdOnsetTurn'), holdOnsetMove: $('holdOnsetMove'), holdStrafe: $('holdStrafe'), speakVolume: $('speakVolume'), recordMode: $('recordMode'), micAgc: $('micAgc'), thumbSource: $('thumbSource'), ghostStyle: $('ghostStyle'), ghostTrail: $('ghostTrail'), reviewLink: $('reviewLink'), language: $('language'), cloudFallback: $('cloudFallback'), consentText: $('consentText'), timeAll: $('timeAll'), year: $('year'), yearLabel: $('yearLabel'), periodBands: $('periodBands'),
   uiLanguage: $('uiLanguage'), interview: $('interview'), visitorLink: $('visitorLink'), question: $('question'), level: $('level'), levelBar: $('levelBar'), hint: $('hint'), prevQ: $('prevQ'), askQ: $('askQ'), nextQ: $('nextQ'), scriptText: $('scriptText'), saveScript: $('saveScript'),
 };
 applyHtmlStrings();
@@ -147,6 +147,10 @@ for (const el of [hud.holdOnsetTurn, hud.holdOnsetMove]) el.addEventListener('ch
   const v = { turn: Math.max(0, Number(hud.holdOnsetTurn.value) || 0), move: Math.max(0, Number(hud.holdOnsetMove.value) || 0) };
   ls.set('glossy.holdOnsetMs', JSON.stringify(v)); log('setting', { holdOnsetMs: v });
 });
+// holdStrafe: the right thumb across the finger moves sideways. Off by default: on the wearer's hands it read sideways
+// in 20% of rest frames, and her sideways gestures were not distinct from her rest (docs/FINDINGS.md).
+hud.holdStrafe.checked = ls.get('glossy.holdStrafe', '0') === '1';
+hud.holdStrafe.addEventListener('change', () => { ls.set('glossy.holdStrafe', hud.holdStrafe.checked ? '1' : '0'); log('setting', { holdStrafe: hud.holdStrafe.checked }); });
 hud.turnRepeat.addEventListener('change', () => { ls.set('glossy.turnRepeat', hud.turnRepeat.checked ? '1' : '0'); log('setting', { turnRepeat: hud.turnRepeat.checked }); });
 hud.locoHand.addEventListener('change', () => { ls.set('glossy.locoHand', hud.locoHand.value); log('setting', { locoHand: hud.locoHand.value }); });
 hud.autoplay.addEventListener('change', () => ls.set('glossy.autoplay', hud.autoplay.checked ? '1' : '0'));

@@ -464,7 +464,7 @@ const hold = {
   began: { left: 0, right: 0 },                               // when the hand's current command began
   move: null,                                                 // { sign, dir, speed, metres, blocked }
   side: null,                                                 // the same for sideways; dir is square to the glide's line
-  snapAt: 0, smoothDeg: 0, sideBegan: 0,
+  snapAt: 0, smoothDeg: 0, sideBegan: 0, sideShown: { left: 0, right: 0 },
   frames: 0, fed: { left: 0, right: 0 },                     // frames run in hold mode, and those with a thumb sample per hand (for tests)
   norest: { left: null, right: null },                        // { since, logged }: the hand tracked with no rest taken, from when
 };
@@ -524,7 +524,7 @@ function updateHold(dt, now) {
   for (const side of ['left', 'right']) {
     const s = holdSample(side), hand = holdReader(side);
     if (s) hold.fed[side]++;
-    const was = hold.read[side]?.cmd || 'none', wasSide = Math.sign(hold.read[side]?.strafe || 0);
+    const was = hold.read[side]?.cmd || 'none', wasSide = hold.sideShown[side] || 0;
     // Whether the hand is seen and where its wrist is, in the rig's space (the hand spaces are children of the rig), so
     // the body's own travel and snap turns never count as the hand jumping. An injected thumb counts as tracked; the
     // wrist is still watched when the emulated hand is there.
@@ -536,8 +536,9 @@ function updateHold(dt, now) {
       if (was !== 'none') logHold(side, 'end', was, s, r, now - hold.began[side]);
       if (r.cmd !== 'none') { hold.began[side] = now; logHold(side, 'begin', r.cmd, s, r, 0); }
     }
-    const nowSide = Math.sign(r.strafe || 0), SIDE = { 1: 'strafe-right', '-1': 'strafe-left' };
+    const nowSide = hud.holdStrafe.checked ? Math.sign(r.strafe || 0) : 0, SIDE = { 1: 'strafe-right', '-1': 'strafe-left' };   // logged only when it moves
     if (nowSide !== wasSide) {
+      hold.sideShown[side] = nowSide;
       if (wasSide) logHold(side, 'end', SIDE[wasSide], s, r, now - hold.sideBegan);
       if (nowSide) { hold.sideBegan = now; logHold(side, 'begin', SIDE[nowSide], s, r, 0); }
     }
@@ -554,7 +555,8 @@ function updateHold(dt, now) {
     learned.travel = true; if (sign < 0) learned.back = true;
   }
   // sideways, the right hand's across axis: square to the line of the glide in progress, or of the gaze when it begins
-  const ssign = handActs('right') && R?.strafe ? Math.sign(R.strafe) : 0;
+  // off unless holdStrafe is ticked: on the wearer's hands it read sideways in 20% of rest frames (docs/FINDINGS.md)
+  const ssign = hud.holdStrafe.checked && handActs('right') && R?.strafe ? Math.sign(R.strafe) : 0;
   if (ssign && (!hold.side || hold.side.sign !== ssign || hold.side.ending)) {
     if (hold.side) endHoldSide();
     let base = hold.move && !hold.move.ending ? hold.move.dir : null;

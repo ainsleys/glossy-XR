@@ -441,8 +441,21 @@ test('hold mode: the headset labels and the slide detector move nothing, and are
   expect(events.filter((e) => e.kind === 'move')).toHaveLength(0);
 });
 
-test('hold mode: the right thumb held across the finger glides sideways, square to the gaze when the hold began, and back toward the rest stops it', async ({ page, request }) => {
+test('hold mode: with holdStrafe on (off by default), the right thumb held across the finger glides sideways, square to the gaze when the hold began, and back toward the rest stops it', async ({ page, request }) => {
   await handsInHeadset(page, request, 'xr-hold-side', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both' });
+  expect(await page.isChecked('#holdStrafe')).toBe(false);                            // off by default
+  // off: an across reading moves nothing
+  await thumb(page, 'right', REST_R);
+  await page.waitForTimeout(800);
+  const q0 = await rigPose(page);
+  await thumb(page, 'right', { ...REST_R, across: REST_R.across - 0.03 });
+  await expect.poll(() => page.evaluate(() => window.__glossy.hold.strafe)).toBeGreaterThan(0.7);   // read, not used
+  await page.waitForTimeout(800);
+  const q1 = await rigPose(page);
+  expect(Math.hypot(q1.x - q0.x, q1.z - q0.z)).toBeLessThan(0.001);
+  await thumb(page, 'right', REST_R);
+  await expect.poll(() => page.evaluate(() => window.__glossy.hold.strafe)).toBe(0);
+  await setBox(page, 'holdStrafe', true);
   await page.evaluate(() => { window.__xr.quaternion.set(0, 0.7426, 0, 0.6697); });   // toward the far corner, with open floor around
   await thumb(page, 'right', REST_R);
   await page.waitForTimeout(800);
@@ -466,6 +479,8 @@ test('hold mode: the right thumb held across the finger glides sideways, square 
   expect(Math.hypot(p2.x - p1.x, p2.z - p1.z)).toBeLessThan(0.01);                     // stopped
   const events = await holdEvents(page, request, 'xr-hold-side');
   expect(events.filter((e) => e.kind === 'input:hold' && e.data.hand === 'right' && e.data.edge !== 'norest').map((e) => [e.data.edge, e.data.cmd])).toEqual([['begin', 'strafe-right'], ['end', 'strafe-right']]);
+  expect(events.find((e) => e.kind === 'setting' && e.data.holdStrafe === true)).toBeTruthy();
+  expect(await page.evaluate(() => localStorage.getItem('glossy.holdStrafe'))).toBe('1');
   const side = events.filter((e) => e.kind === 'move' && e.data.kind === 'hold-side');
   expect(side).toHaveLength(1); expect(side[0].data.by).toBeCloseTo(went, 1);
 });
