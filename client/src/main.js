@@ -594,8 +594,16 @@ for (let i = 0; i < 2; i++) {
   // and no test could see it.
   const select = (did, extra) => log('input:select', { hand: ctrl.userData.handedness, kind: ctrl.userData.kind, did, ...extra });
   ctrl.addEventListener('selectstart', () => {
-    if (!playsNotes(ctrl)) { select(messaging ? 'message:end' : 'message:begin'); return toggleMessage(); }   // hands: the left pinch talks, anywhere; the right pinch selects or records (the wearer, 21 Oct: aiming at the box was hard)
     const onPanel = aimChat(ctrl);
+    // The hand that does not play notes (the left) works the chat panel and the unread sign as the other hand does, and
+    // in the air does nothing. Until 18 Dec 2026 a left pinch anywhere began or sent a message (the wearer, 21 Oct:
+    // aiming at the box was hard). In a worn session the left hand, busy with thumb gestures and losing its tracking,
+    // pinched by accident: the running note ended and a message nobody meant began.
+    if (!playsNotes(ctrl)) {
+      if (onPanel) { select(messaging ? 'message:end' : 'message:begin'); return toggleMessage(); }
+      if (aimSign(ctrl)) { select('chat:open'); return openChat(); }
+      return select('nothing');
+    }
     if (messaging && onPanel) { select('message:end'); return toggleMessage(); }       // a pinch on the panel while a message records sends it
     if (aimSign(ctrl)) { select('chat:open'); return openChat(); }                   // the unread-message sign on the status panel opens the chat panel, and does nothing else
     // A note under the ray comes before the chat panel, which hangs in front of everything. Over the panel only a note
@@ -841,7 +849,7 @@ renderer.setAnimationLoop(() => {
   updateMessage(performance.now());
   if (renderer.xr.isPresenting) {
     let h = false; for (const c of xrControllers) if (aimChat(c)) { h = true; break; } chatPanel.hot = h;
-    chatPanel.signHot = xrControllers.some((c) => playsNotes(c) && aimSign(c));   // the sign is drawn brighter on the next frame
+    chatPanel.signHot = xrControllers.some((c) => aimSign(c));   // the sign is drawn brighter on the next frame; either hand's pinch opens it
   }
   if (ghost.visible) ghost.update(performance.now() - playStartedAt);
   if (viewpoint.visible) viewpoint.update(performance.now() - playStartedAt, near);   // `near` is the listener's head, filled above
