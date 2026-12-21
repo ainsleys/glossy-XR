@@ -463,6 +463,7 @@ const hold = {
   move: null,                                                 // { sign, dir, speed, metres, blocked }
   snapAt: 0, smoothDeg: 0,
   frames: 0, fed: { left: 0, right: 0 },                     // frames run in hold mode, and those with a thumb sample per hand (for tests)
+  norest: { left: null, right: null },                        // { since, logged }: the hand tracked with no rest taken, from when
 };
 const _hd = new THREE.Vector3();
 const holdOn = () => hud.locoMode.value === 'hold';
@@ -520,6 +521,7 @@ function updateHold(dt, now) {
       if (was !== 'none') logHold(side, 'end', was, s, r, now - hold.began[side]);
       if (r.cmd !== 'none') { hold.began[side] = now; logHold(side, 'begin', r.cmd, s, r, 0); }
     }
+    noRest(side, tracked, s, r, now);
     drawBar(side, s, r);
   }
   // movement, the right hand
@@ -557,8 +559,21 @@ function updateHold(dt, now) {
     if (hold.began.left === now || (hud.turnRepeat.checked && L.held && now - hold.snapAt >= HOLD_SNAP_MS)) { hold.snapAt = now; turnRig(tsign * TURN_DEG); }
   }
 }
+// A thumb that rests outside the band of rests (shared/thumb-hold.js) takes no rest, and hold mode then does nothing.
+// That is logged once per episode, after NOREST_MS of a tracked hand with the thumb outside the band and no rest, so a
+// log shows why nothing moved; the bar shows it to the wearer (drawBar). The episode ends when a rest is taken or the
+// hand is lost.
+const NOREST_MS = 3000;
+function noRest(side, tracked, s, r, now) {
+  if (!tracked || r.rest) { hold.norest[side] = null; return; }
+  const e = (hold.norest[side] ||= { since: now, logged: false });
+  if (!e.logged && s && now - e.since >= NOREST_MS && (s.along < HOLD.restAlongMin || s.along > HOLD.restAlongMax)) {
+    e.logged = true;
+    log('input:hold', { hand: side, edge: 'norest', along: mm3(s.along) });
+  }
+}
 function resetHold() {
-  endHoldMove(); hold.reader.left = hold.reader.right = null; hold.read.left = hold.read.right = null;
+  endHoldMove(); hold.reader.left = hold.reader.right = null; hold.read.left = hold.read.right = null; hold.norest.left = hold.norest.right = null;
   if (hold.smoothDeg) { log('move', { kind: 'turn', by: +hold.smoothDeg.toFixed(1), smooth: true }); hold.smoothDeg = 0; }
 }
 
@@ -566,7 +581,9 @@ function resetHold() {
 // hand, turned to face the head. Drawn on a small canvas: the dead zone as a lighter band, the thumb's along position as
 // a dot, and an arrow at each end that lights while its command is read (tip end: forward or turn right; knuckle end:
 // back or turn left). Under the 'across' turn reader the left bar is taller and the dot shows across as well. The canvas
-// is redrawn only when what it shows moves by more than a pixel.
+// is redrawn only when what it shows moves by more than a pixel. Before a rest is taken the bar is centred on the band of
+// rests instead, drawn as a brighter stretch, and the thumb's dot is hollow: the thumb is to be brought into the band and
+// held still there.
 const BAR_LEN = 0.06, BAR_OUT = 0.02, BAR_W = 256, BAR_H = 48, BAR_H_ACROSS = 128;
 const BAR_SPAN = 0.06;   // along, metres shown across the bar's length, centred on the rest
 const bars = {};
@@ -576,7 +593,7 @@ function makeBar(side) {
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, side: THREE.DoubleSide }));
   mesh.name = `hold-bar-${side}`; mesh.renderOrder = 10; mesh.visible = false;
   scene.add(mesh);
-  return (bars[side] = { mesh, canvas, tex, key: '', arrow: 'none', draws: 0 });
+  return (bars[side] = { mesh, canvas, tex, key: '', arrow: 'none', draws: 0, hollow: false });
 }
 function hideBars() { for (const b of Object.values(bars)) b.mesh.visible = false; }
 const _bx = new THREE.Vector3(), _by = new THREE.Vector3(), _bz = new THREE.Vector3(), _bm = new THREE.Matrix4(), _bh = new THREE.Vector3();
@@ -600,23 +617,28 @@ function drawBar(side, s, r) {
   b.mesh.visible = true;
   // what is drawn, in pixels
   const h = across ? BAR_H_ACROSS : BAR_H, px = (m) => Math.round(BAR_W / 2 + (m / BAR_SPAN) * BAR_W);
-  const dot = r.rest && s ? px(r.deflection.along) : null;
+  const bandMid = (HOLD.restAlongMin + HOLD.restAlongMax) / 2;
+  const dot = !s ? null : r.rest ? px(r.deflection.along) : px(s.along - bandMid);   // no rest yet: the thumb against the band
+  b.hollow = !r.rest;
   const dotY = across && r.rest && s ? Math.round(h / 2 - (r.deflection.across / BAR_SPAN) * BAR_W) : Math.round(h / 2);
   const arrow = ARROW_OF[r.cmd] || 'none';
   b.arrow = arrow;
-  const key = [h, dot, dotY, arrow, px(HOLD.deadAlong)].join(' ');
+  const key = [h, dot, dotY, arrow, px(HOLD.deadAlong), b.hollow].join(' ');
   if (key === b.key) return;
   b.key = key; b.draws++;
   const g = b.canvas.getContext('2d');
   g.clearRect(0, 0, BAR_W, BAR_H_ACROSS);
   g.fillStyle = 'rgba(20,26,34,0.75)'; g.fillRect(0, 0, BAR_W, h);
   const dz = px(HOLD.deadAlong) - BAR_W / 2;
-  g.fillStyle = 'rgba(217,179,108,0.35)';
-  if (across) { const dy = Math.round((HOLD.deadAcross / BAR_SPAN) * BAR_W); g.fillRect(BAR_W / 2 - dz, h / 2 - dy, 2 * dz, 2 * dy); }
-  else g.fillRect(BAR_W / 2 - dz, 0, 2 * dz, h);
+  if (b.hollow) { g.fillStyle = 'rgba(255,224,150,0.7)'; g.fillRect(px(HOLD.restAlongMin - bandMid), 0, px(HOLD.restAlongMax - bandMid) - px(HOLD.restAlongMin - bandMid), h); }   // no rest yet: the band of rests, brighter, in place of the dead zone
+  else if (across) { g.fillStyle = 'rgba(217,179,108,0.35)'; const dy = Math.round((HOLD.deadAcross / BAR_SPAN) * BAR_W); g.fillRect(BAR_W / 2 - dz, h / 2 - dy, 2 * dz, 2 * dy); }
+  else { g.fillStyle = 'rgba(217,179,108,0.35)'; g.fillRect(BAR_W / 2 - dz, 0, 2 * dz, h); }
   const tri = (x, dir, lit) => { g.fillStyle = lit ? '#ffd27a' : 'rgba(255,255,255,0.25)'; g.beginPath(); g.moveTo(x, h / 2 - 14); g.lineTo(x + dir * 18, h / 2); g.lineTo(x, h / 2 + 14); g.closePath(); g.fill(); };
   tri(BAR_W - 22, 1, arrow === 'tip'); tri(22, -1, arrow === 'knuckle');
-  if (dot !== null) { g.fillStyle = '#ffffff'; g.beginPath(); g.arc(Math.max(8, Math.min(BAR_W - 8, dot)), Math.max(8, Math.min(h - 8, dotY)), 8, 0, Math.PI * 2); g.fill(); }
+  if (dot !== null) {
+    g.beginPath(); g.arc(Math.max(8, Math.min(BAR_W - 8, dot)), Math.max(8, Math.min(h - 8, dotY)), 8, 0, Math.PI * 2);
+    if (b.hollow) { g.strokeStyle = '#ffffff'; g.lineWidth = 3; g.stroke(); } else { g.fillStyle = '#ffffff'; g.fill(); }
+  }
   b.tex.needsUpdate = true;
 }
 /** For the dev handle (main.js window.__glossy): put a thumb position in place of a hand's joints, or null to give it back. */
@@ -632,7 +654,8 @@ const holdDev = {
     right: hold.read.right && { cmd: hold.read.right.cmd, amount: hold.read.right.amount },
     frames: hold.frames, fed: { ...hold.fed }, resets: { left: hold.reader.left?.resets ?? 0, right: hold.reader.right?.resets ?? 0 },
     move: hold.move && { sign: hold.move.sign, speed: hold.move.speed, metres: hold.move.metres },
-    bars: Object.fromEntries(Object.entries(bars).map(([k, b]) => [k, { visible: b.mesh.visible, arrow: b.arrow, draws: b.draws, position: b.mesh.position.toArray() }])),
+    bars: Object.fromEntries(Object.entries(bars).map(([k, b]) => [k, { visible: b.mesh.visible, arrow: b.arrow, draws: b.draws, hollow: b.hollow, position: b.mesh.position.toArray() }])),
+    rest: { left: hold.read.left?.rest ?? null, right: hold.read.right?.rest ?? null },
   }),
 };
 

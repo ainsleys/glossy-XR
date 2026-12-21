@@ -384,6 +384,7 @@ async function loadReply(url) {
   return listener.context.decodeAudioData(await r.arrayBuffer());
 }
 function updateTalk(now) {
+  if (spoken.queue.length && !talkMode()) spoken.queue.length = 0;   // talk mode turned off: replies not yet played are dropped
   if (spoken.loading && now - spoken.loading > TALK_LOAD_MS + 500) spoken.loading = 0;   // the abort should have done this
   if (spoken.sound && now > spoken.endBy) {
     const sound = spoken.sound; log('chat:spoken-stuck', { id: spoken.lastId, context: listener.context.state });

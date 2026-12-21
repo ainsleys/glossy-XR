@@ -333,7 +333,7 @@ test('hold mode: the right thumb held toward the tip glides along the gaze and s
   expect(((p3.x - p2.x) * g1.dx + (p3.z - p2.z) * g1.dz) / back).toBeLessThan(-0.99);
   // the log: each command's begin and end, and one move row per bout with its metres
   const events = await holdEvents(page, request, 'xr-hold-move');
-  const edges = events.filter((e) => e.kind === 'input:hold').map((e) => [e.data.hand, e.data.edge, e.data.cmd]);
+  const edges = events.filter((e) => e.kind === 'input:hold' && e.data.edge !== 'norest').map((e) => [e.data.hand, e.data.edge, e.data.cmd]);
   expect(edges).toEqual([['right', 'begin', 'forward'], ['right', 'end', 'forward'], ['right', 'begin', 'back'], ['right', 'end', 'back']]);
   const moves = events.filter((e) => e.kind === 'move' && e.data.kind === 'hold').map((e) => e.data.by);
   expect(moves).toHaveLength(2);
@@ -375,7 +375,7 @@ test('hold mode: the left thumb held toward the tip snaps one turn right per hol
   expect(Math.abs(Math.round(r2 - r0) % 30)).toBe(0);
   const events = await holdEvents(page, request, 'xr-hold-turn');
   expect(events.filter((e) => e.kind === 'move' && e.data.kind === 'turn').every((e) => e.data.by === -30)).toBe(true);
-  expect(events.filter((e) => e.kind === 'input:hold').map((e) => [e.data.hand, e.data.edge, e.data.cmd])).toEqual([0, 1, 2].flatMap(() => [['left', 'begin', 'turn-right'], ['left', 'end', 'turn-right']]));
+  expect(events.filter((e) => e.kind === 'input:hold' && e.data.edge !== 'norest').map((e) => [e.data.hand, e.data.edge, e.data.cmd])).toEqual([0, 1, 2].flatMap(() => [['left', 'begin', 'turn-right'], ['left', 'end', 'turn-right']]));
   expect(events.find((e) => e.kind === 'setting' && e.data.turnRepeat === true)).toBeTruthy();
 });
 
@@ -417,7 +417,7 @@ test('hold mode: the body turning under still hands is not a hand jump: three he
   expect(after.right).toBe(before.right);
   expect(after.left).toBe(before.left);
   const events = await holdEvents(page, request, 'xr-hold-snap');
-  expect(events.filter((e) => e.kind === 'input:hold' && e.data.hand === 'left').map((e) => e.data.edge)).toEqual(['begin', 'end', 'begin', 'end', 'begin', 'end']);
+  expect(events.filter((e) => e.kind === 'input:hold' && e.data.hand === 'left' && e.data.edge !== 'norest').map((e) => e.data.edge)).toEqual(['begin', 'end', 'begin', 'end', 'begin', 'end']);
 });
 
 test('hold mode: the headset labels and the slide detector move nothing, and are still logged', async ({ page, request }) => {
@@ -436,6 +436,31 @@ test('hold mode: the headset labels and the slide detector move nothing, and are
   const events = await holdEvents(page, request, 'xr-hold-labels');
   expect(events.filter((e) => e.kind === 'input:microgesture')).toHaveLength(4);
   expect(events.filter((e) => e.kind === 'move')).toHaveLength(0);
+});
+
+test('hold mode: a thumb resting outside the band of rests takes no rest: the bar shows a hollow dot and the log says so once', async ({ page, request }) => {
+  await handsInHeadset(page, request, 'xr-hold-norest', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both' });
+  await page.evaluate(() => { window.__xr.hands.right.position.set(0.2, 1.3, 0.3); window.__xr.hands.left.position.set(-0.2, 1.3, 0.3); });
+  const p0 = await rigPose(page);
+  await thumb(page, 'right', { ...REST_R, along: 0.066 });                            // the wearer's right thumb on 21 Dec 2026
+  await page.waitForTimeout(3600);
+  let h = await page.evaluate(() => window.__glossy.hold);
+  expect(h.rest.right).toBe(null);
+  expect(h.bars.right).toMatchObject({ visible: true, hollow: true });
+  await page.waitForTimeout(1500);
+  let events = await holdEvents(page, request, 'xr-hold-norest');
+  const norest = events.filter((e) => e.kind === 'input:hold' && e.data.edge === 'norest');
+  expect(norest.filter((e) => e.data.hand === 'right').map((e) => e.data)).toEqual([{ hand: 'right', edge: 'norest', along: 0.066 }]);   // once for the episode
+  expect(norest.filter((e) => e.data.hand === 'left')).toHaveLength(1);              // the emulated left hand's own thumb rests near 20 mm, outside the band too
+  expect(norest.find((e) => e.data.hand === 'left').data.along).toBeLessThan(0.035);
+  const p1 = await rigPose(page);
+  expect(Math.hypot(p1.x - p0.x, p1.z - p0.z)).toBeLessThan(0.001);                   // nothing moved
+  await thumb(page, 'right', { ...REST_R, along: 0.05 });                              // brought into the band: a rest, a filled dot
+  await expect.poll(() => page.evaluate(() => window.__glossy.hold.rest.right?.along)).toBeCloseTo(0.05, 3);
+  h = await page.evaluate(() => window.__glossy.hold);
+  expect(h.bars.right.hollow).toBe(false);
+  events = await holdEvents(page, request, 'xr-hold-norest');
+  expect(events.filter((e) => e.kind === 'input:hold' && e.data.edge === 'norest' && e.data.hand === 'right')).toHaveLength(1);
 });
 
 test('hold mode: a bar is drawn beside each raised index finger, and its arrow lights with the command read', async ({ page, request }) => {
@@ -2482,4 +2507,27 @@ test('in the headset, talk mode: a steady tone above the pause level does not ho
   expect(cap.data.ms).toBeGreaterThanOrEqual(45_000);
   expect(cap.data.ms).toBeLessThan(46_000);
   expect(sent.data.ms).toBeGreaterThanOrEqual(45_000);
+});
+
+test('in the headset, talk mode: a reply whose sound never ends is stopped 2 s past its length, and the wearer is heard again', async ({ page, request }) => {
+  test.skip(process.platform !== 'darwin' || !fs.existsSync('/usr/bin/say'), 'needs the macOS say command on the serving machine');
+  test.setTimeout(120_000);
+  const { project, mic, events } = await alwaysRecording(page, request, 'xr-talk-stuck', '&talk=1');
+  await mic(false);
+  await page.waitForTimeout(2500);
+  const row = await (await request.post(`${API}/api/projects/${project.id}/chat`, { data: { text: 'One moment, please.', speak: true } })).json();
+  await expect.poll(() => page.evaluate(() => window.__glossy.chat.spoken), { timeout: 15_000, intervals: [50] }).toMatchObject({ count: 1, lastId: row.id, playing: true });
+  // the audio context suspended under the reply, as a headset browser may do: its sound never ends, so onEnded never fires
+  await page.evaluate(() => window.__glossy.camera.children.find((c) => c.type === 'AudioListener').context.suspend());
+  await page.waitForFunction(() => !window.__glossy.chat.spoken.playing, null, { timeout: 15_000, polling: 50 });
+  await page.evaluate(() => window.__glossy.camera.children.find((c) => c.type === 'AudioListener').context.resume());
+  const ev = await events();
+  const spoken = ev.find((e) => e.kind === 'chat:spoken'), stuck = ev.find((e) => e.kind === 'chat:spoken-stuck');
+  expect(stuck?.data).toMatchObject({ id: row.id, context: 'suspended' });
+  const after = stuck.t - spoken.t;
+  console.log(`stuck reply: ${spoken.data.ms} ms long, stopped ${Math.round(after)} ms after it began`);
+  expect(after).toBeGreaterThanOrEqual(spoken.data.ms + 2000);
+  expect(after).toBeLessThan(spoken.data.ms + 2500);
+  await mic(true);
+  await expect.poll(() => listeningToMessage(page), { timeout: 10_000 }).toBe(true);   // heard again
 });
