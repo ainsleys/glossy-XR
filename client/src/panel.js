@@ -257,7 +257,9 @@ function updateXrPanel() {
   // A hint is for the first time. Once this visitor has left a note, or has travelled, that sentence goes, and the
   // panel is then empty unless something is happening. While a note is being recorded there is no hint at all.
   if (!q && hands && (recordMode() === 'mic' || recordMode() === 'session') && learned.note) hint = '';
-  if (!q && hands && hud.locoHand.value !== 'off' && !learned.travel) hint += (hint ? ' · ' : '') + T('hint.travel');   // nothing else in the headset says how to go further than the play area
+  const holdMode = hud.locoMode.value === 'hold', loco0 = hud.locoHand.value;
+  const holdMoves = loco0 === 'both' || loco0 === 'right', holdTurns = loco0 === 'both' || loco0 === 'left';   // hold mode: the right thumb moves, the left turns
+  if (!q && hands && loco0 !== 'off' && !learned.travel && (!holdMode || holdMoves)) hint += (hint ? ' · ' : '') + T(holdMode ? 'hint.holdTravel' : 'hint.travel');   // nothing else in the headset says how to go further than the play area
   // One tip at a time, at the moment it is useful, until the visitor has done the thing once: playing when a note is
   // near or aimed at, going back once travel forward has been blocked, turning once the visitor has travelled. A tip is
   // shown alone in the hint rows, so no other hint is cut off in the middle by it. Which thumb does what depends on who
@@ -267,6 +269,7 @@ function updateXrPanel() {
   const backHand = loco === 'both' || loco === 'left' ? 'left' : loco === 'right' && !meta ? 'right' : '';
   const tip = q || !hands ? ''
     : !learned.play && (hoverId || nearId) ? T('hint.play')
+    : holdMode ? (learned.blocked && !learned.back && holdMoves ? T('hint.holdBack') : (learned.travel || !holdMoves) && !learned.turn && holdTurns ? T('hint.holdTurn') : '')   // with only the left hand set to act there is no travel to wait for
     : learned.blocked && !learned.back && backHand ? T('hint.back', { hand: T('status.hand.' + backHand) })
     : learned.travel && !learned.turn && meta && (loco === 'both' || loco === 'right') ? T('hint.turn') : '';
   if (tip) hint = tip;

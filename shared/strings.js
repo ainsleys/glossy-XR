@@ -107,6 +107,9 @@ export const STRINGS = {
     'hint.travel': 'to move, slide a thumb forward along your index finger; you go where you look',
     'hint.turn': 'to turn, slide your right thumb along your index finger: toward the tip turns you right, toward the knuckle left',
     'hint.back': 'to go back, slide your {hand} thumb back along your index finger, toward the knuckle',
+    'hint.holdTravel': 'to move, hold your right thumb toward the tip of your index finger; you go the way you were looking',
+    'hint.holdBack': 'to back up, draw your right thumb back along your index finger and under it, toward your palm',
+    'hint.holdTurn': 'to turn, hold your left thumb still toward the tip of your index finger to go right, or toward the knuckle to go left; the turn begins after about a second and a half',
     'hint.play': 'point your right hand at a note and pinch to hear it',
     'hint.leaveVoice': 'speak to record where you are looking · or pinch and hold to record',
     'hint.leavePinch': 'pinch and hold to record where you are looking',
@@ -273,6 +276,9 @@ export const STRINGS = {
     'hint.travel': 'ilerlemek için başparmağınızı işaret parmağınız boyunca ileri kaydırın; baktığınız yöne gidersiniz',
     'hint.turn': 'dönmek için sağ başparmağınızı işaret parmağınız boyunca kaydırın: uca doğru sağa, boğuma doğru sola dönersiniz',
     'hint.back': 'geri gitmek için {hand} başparmağınızı işaret parmağınız boyunca geriye, boğuma doğru kaydırın',
+    'hint.holdTravel': 'ilerlemek için sağ başparmağınızı işaret parmağınızın ucuna doğru tutun; baktığınız yöne gidersiniz',
+    'hint.holdBack': 'geri gitmek için sağ başparmağınızı işaret parmağınız boyunca geriye ve altına, avucunuza doğru çekin',
+    'hint.holdTurn': 'dönmek için sol başparmağınızı sağa dönmek için işaret parmağınızın ucuna, sola dönmek için boğumuna doğru kıpırdatmadan tutun; dönüş yaklaşık bir buçuk saniye sonra başlar',
     'hint.play': 'dinlemek için sağ elinizle bir notu gösterip çimdikleyin',
     'hint.leaveVoice': 'baktığınız yere kayıt bırakmak için konuşun · ya da çimdikleyip tutun',
     'hint.leavePinch': 'baktığınız yere kayıt bırakmak için çimdikleyip tutun',
@@ -446,6 +452,9 @@ export const TR_REVIEWED = {
   'hint.travel': 'e03a71c5',
   'hint.turn': '441f6dac',
   'hint.back': '322b9983',
+  'hint.holdTravel': '753cc135',
+  'hint.holdBack': '106e3145',
+  'hint.holdTurn': '4800a5cf',
   'hint.play': '97824d9d',
   'hint.leaveVoice': '014c69c2',
   'hint.leavePinch': '58a80149',
@@ -523,8 +532,8 @@ export const TR_REVIEWED = {
   'html.visitorHelp': 'a696ce99',
 };
 // Keys in TR_REVIEWED whose current string no person has read yet: a model read them (Claude, asked for by
-// Ainsley Sutherland, 2026-12-14; hint.turn, hint.back, hint.play, hint.sayName and status.alwaysListening on 2026-12-15; status.chatUnread.one and .other later on 2026-12-15; status.savedChime written by a model on 2026-12-18 and waiting for a Turkish reader's sign-off). Take a key out of this list when a person who reads Turkish has read it.
-export const TR_MODEL_READ = ['hint.travel', 'status.savedWith', 'status.savedChime', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.sayName', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening', 'status.chatUnread.one', 'status.chatUnread.other', 'status.chatReceived', 'status.eraseAskHost', 'chat.laptop', 'chat.transcribing', 'chat.idle', 'html.visitorHelp'];
+// Ainsley Sutherland, 2026-12-14; hint.turn, hint.back, hint.play, hint.sayName and status.alwaysListening on 2026-12-15; status.chatUnread.one and .other later on 2026-12-15; status.savedChime written by a model on 2026-12-18 and waiting for a Turkish reader's sign-off; hint.holdTravel, hint.holdBack and hint.holdTurn the same, 2026-12-18). Take a key out of this list when a person who reads Turkish has read it.
+export const TR_MODEL_READ = ['hint.travel', 'hint.holdTravel', 'hint.holdBack', 'hint.holdTurn', 'status.savedWith', 'status.savedChime', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.sayName', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening', 'status.chatUnread.one', 'status.chatUnread.other', 'status.chatReceived', 'status.eraseAskHost', 'chat.laptop', 'chat.transcribing', 'chat.idle', 'html.visitorHelp'];
 
 
 /** Eight hex digits of FNV-1a over the string's UTF-16 code units: enough to notice an edit, no dependency. */

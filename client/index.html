@@ -179,11 +179,18 @@
           <option value="ours">this page (tracked joints)</option>
           <option value="meta">the headset (microgestures)</option>
         </select>
-        <label for="locoMode" title="Steps: each forward swipe is one metre along the gaze. Vehicle: a forward swipe starts you moving where you look and keeps you moving, turning with your head; swipe back to slow, stop, reverse.">Moving</label>
+        <label for="locoMode" title="Hold: the right thumb held toward the index fingertip glides you where you were looking, drawn back and tucked toward the palm glides you back; the left thumb held off its rest turns you. A small bar beside each index finger shows the reading. The headset's swipe labels are not used. Scooter: a forward swipe is a push along the gaze that fades. Steps: each forward swipe is one metre along the gaze.">Moving</label>
         <select id="locoMode">
+          <option value="hold">hold: right thumb moves, left thumb turns</option>
           <option value="scooter">scooter: swipes push you where you look</option>
           <option value="steps">one step per swipe</option>
         </select>
+        <label for="holdTurn" title="Hold mode, left thumb. Along: held toward the fingertip turns right, toward the knuckle turns left. Across: moved across the finger turns right, across and drawn toward the knuckle turns left.">Turn with the left thumb</label>
+        <select id="holdTurn">
+          <option value="along">along the finger: tip right, knuckle left</option>
+          <option value="across">across the finger</option>
+        </select>
+        <div class="row" style="margin-top:4px"><input type="checkbox" id="turnSmooth" /><label for="turnSmooth" style="margin:0" title="Hold mode: turn smoothly while the left thumb is held, up to 45 degrees a second, instead of 30 degree snaps every 0.6 s">Smooth turning (hold mode)</label></div>
         <label for="recordMode" title="Hands in a headset. Always recording: the whole session is recorded, and what you say is cut into notes at your pauses; each lands on what you were looking at while you spoke. Microphone: a small microphone sits on your left wrist; raise it to your mouth to record, lower it to save; the clip lands on what you were looking at when you raised it. Pinch: pinch and hold to record. Speak: talking starts a clip.">Recording</label>
         <select id="recordMode">
           <option value="session">always recording</option>

@@ -7,10 +7,12 @@
 
 import * as THREE from 'three';
 import { SlideDetector } from '../../shared/thumb-slide.js';
+import { HandHold, HOLD } from '../../shared/thumb-hold.js';
+import { thumbInFingerFrame } from '../../shared/thumb-joystick.js';
 import { STRINGS } from '../../shared/strings.js';
 import { JOINTS } from './hands.js';
 import { say, T, learned } from './panel.js';
-import { renderer, camera, rig, room, loaded, xrHands, xrControllers, hud, log, project, lock, keys, captured } from './main.js';
+import { renderer, camera, rig, room, loaded, xrHands, xrControllers, hud, log, project, lock, keys, captured, scene } from './main.js';
 
 // ---- walking: floor-following and wall collision (desktop) ----------------
 const EYE_HEIGHT = 1.6, BODY_RADIUS = 0.35, STEP_UP = 0.4;
@@ -241,19 +243,29 @@ function updateCruise(dt) {
   if (!push || !renderer.xr.isPresenting) return;
   push *= Math.exp(-dt / PUSH_TAU);
   if (Math.abs(push) < PUSH_END) { push = 0; stoppedAt = performance.now(); return; }   // faded out: a brake in the next moment is a brake that came late, not a step back
-  headWorld();
   const v = push;
-  _vel.copy(_pushDir).multiplyScalar(v * dt);
+  const blockedBy = glideBy(_pushDir, v, dt);
+  if (blockedBy) { if (v > 0) learned.blocked = true; push = 0; stoppedAt = performance.now(); say('status.inTheWay', {}, { hold: 1000 }); log('move', { kind: 'push', by: 0, blocked: true, blockedBy }); }   // the log says what stopped the push, as it does for a step
+}
+/** Moves the rig `v * dt` metres along the unit floor direction `dir` (v < 0 goes backward), following the floor, unless
+ *  a wall or a low thing is in the way: then nothing moves and the thing's name is returned. Shared by the scooter's
+ *  push and the held thumb's glide. */
+function glideBy(dir, v, dt) {
+  headWorld();
+  _vel.copy(dir).multiplyScalar(v * dt);
+  if (_vel.lengthSq() === 0) return null;
   const targets = collidables();
   if (targets.length) {
     const hit = aheadHit(_vel.clone().normalize(), Math.abs(v * dt) + BODY_RADIUS, targets);
     const lead = BODY_RADIUS * 0.7 / Math.max(1e-6, Math.abs(v * dt));
     const blockedBy = nameOf(hit) || lowObstacleAhead(_head.x + _vel.x * (1 + lead), _head.z + _vel.z * (1 + lead), rig.position.y);
-    if (blockedBy) { if (v > 0) learned.blocked = true; push = 0; stoppedAt = performance.now(); say('status.inTheWay', {}, { hold: 1000 }); log('move', { kind: 'push', by: 0, blocked: true, blockedBy }); return; }   // the log says what stopped the push, as it does for a step
+    if (blockedBy) return blockedBy;
   }
   rig.position.add(_vel);
+  if (glide) { glide.fromPos.add(_vel); glide.toPos.add(_vel); }   // a snap turn gliding meanwhile carries the move along instead of undoing it
   const floor = floorBelow(_probe.set(_head.x + _vel.x, rig.position.y + EYE_HEIGHT, _head.z + _vel.z));
   if (floor !== null) rig.position.y += (floor - rig.position.y) * Math.min(1, dt * 10);
+  return null;
 }
 function onMicrogesture(hand, gesture, injected = false) {
   const intent = THUMB[hand]?.[gesture] || gesture;
@@ -266,6 +278,7 @@ const RETURN_MS = 900;                                  // a stroke's way back, 
 let lastIntent = null;                                  // { hand, intent, at }
 function onThumbIntent(hand, intent, source) {
   if (intent === 'none') return;                                             // an across swipe: logged, not a command
+  if (hud.locoMode.value === 'hold') return;                                 // hold mode reads the held thumb (updateHold); labels and slides are logged only
   const which = hud.locoHand.value;
   if (which === 'off' || (which !== 'both' && which !== hand)) { say('status.thumb', { hand: () => T('status.hand.' + hand), intent: () => (STRINGS.en['status.intent.' + intent] ? T('status.intent.' + intent) : intent) }, { hold: 1200 }); return; }
   // The wearer slides out slowly and snaps back fast; the headset reports the snap as the opposite swipe
@@ -310,7 +323,9 @@ const thumbSeen = { left: 0, right: 0 };               // when the hand's joints
 const THUMB_SETTLE_MS = 300, THUMB_JUMP_M = 0.03;      // and a jump of 3 cm between frames is a tracking glitch, not a thumb
 const _ia = new THREE.Vector3(), _ib = new THREE.Vector3(), _tt = new THREE.Vector3(), _ax = new THREE.Vector3();
 const _pk = new THREE.Vector3(), _pn = new THREE.Vector3();   // pinky direction, palm normal (sampleThumb)
+let sampledAt = 0;                                      // the time of the last sampleThumb pass: a trail entry with this time is this frame's
 function sampleThumb(now) {
+  sampledAt = now;
   for (const side of ['left', 'right']) {
     const j = xrHands[side]?.joints; const buf = thumbTrail[side];
     if (!j || !j['thumb-tip']?.visible || !j['index-finger-tip']?.visible || !j['index-finger-phalanx-proximal']?.visible) { buf.length = 0; thumbSeen[side] = 0; continue; }
@@ -386,8 +401,7 @@ function thumbSummary(side, now) {
   return { ms: Math.round(now - buf[0][0]), along: +(a1 - a0).toFixed(3), across: +((buf[buf.length - 1][3] || 0) - (buf[0][3] || 0)).toFixed(3), from: +a0.toFixed(3), off: +(buf.reduce((m, s) => m + s[2], 0) / buf.length).toFixed(3), pts: buf.filter((_, i) => i % 3 === 0).map((s) => [Math.round(s[0] - buf[0][0]), +s[1].toFixed(3), +s[2].toFixed(3)]) };
 }
 const queuedMicro = [];
-function pollMicrogestures() {
-  const now = performance.now();
+function pollMicrogestures(now = performance.now()) {
   sampleThumb(now); detectSlides(now);
   while (queuedMicro.length) { const [h, g] = queuedMicro.shift(); onMicrogesture(h, g, true); }   // from the dev handle, handled inside the frame like the real ones
   const session = renderer.xr.getSession(); if (!session) return;
@@ -431,11 +445,200 @@ function updateDesktopMove(dt) {
   }
 }
 
-// A change of locomotion mode and the end of the headset session stop the scooter push here (main.js cannot assign `push`).
-function resetPush() { push = 0; }
+// ---- hold: travel from a held thumb position (locoMode 'hold') -------------
+// The thumb held on the index finger, read every frame from the tracked joints by shared/thumb-hold.js; the headset's
+// labels and the slide detector are logged and do not drive. The right thumb moves: held toward the fingertip glides
+// along the line of sight at the moment the hold began, drawn back and tucked toward the palm glides back. The left
+// thumb turns: 30 degree snaps when the command begins and every 600 ms while it is held, or a smooth turn with the
+// turnSmooth setting. A bar beside each index finger shows the reading.
+const HOLD_FWD = 1.0, HOLD_BACK = 0.6, HOLD_RAMP_S = 0.3;    // m/s at amount 1; seconds from standstill to full speed and back
+const HOLD_SNAP_MS = 600, HOLD_SMOOTH_DEG = 45;             // a snap every 600 ms while held; smooth: degrees a second at amount 1
+const hold = {
+  reader: { left: null, right: null }, turn: null,           // the readers, made again when the turn setting changes
+  inject: { left: null, right: null },                        // the dev handle's thumb position, in place of the joints'
+  read: { left: null, right: null },                          // this frame's reading per hand
+  began: { left: 0, right: 0 },                               // when the hand's current command began
+  move: null,                                                 // { sign, dir, speed, metres, blocked }
+  snapAt: 0, smoothDeg: 0,
+  frames: 0, fed: { left: 0, right: 0 },                     // frames run in hold mode, and those with a thumb sample per hand (for tests)
+};
+const _hd = new THREE.Vector3();
+const holdOn = () => hud.locoMode.value === 'hold';
+const handActs = (side) => { const w = hud.locoHand.value; return w === 'both' || w === side; };
+function holdReader(side) {
+  if (hold.turn !== hud.holdTurn.value) { hold.turn = hud.holdTurn.value; hold.reader.left = hold.reader.right = null; }
+  return (hold.reader[side] ||= new HandHold({ hand: side, turn: hold.turn }));
+}
+const P = (name, v) => { const j = xrHands[name[0]]?.joints?.[name[1]]; if (!j?.visible) return null; j.getWorldPosition(v); return [v.x, v.y, v.z]; };
+const _j = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+/** The thumb tip in the index finger's frame from this frame's joints: along and across from thumbInFingerFrame (the
+ *  in-plane across the reader and the check report use), off the page's way (sampleThumb). Null while sampleThumb has no
+ *  fresh sample (hand lost, just reappeared, or a tracking jump). */
+function holdSample(side) {
+  if (hold.inject[side]) return hold.inject[side];
+  const buf = thumbTrail[side], last = buf[buf.length - 1];
+  if (!last || last[0] !== sampledAt) return null;   // compared with the pass that made it, not with the caller's clock (a second performance.now() differs)
+  const names = ['wrist', 'index-finger-metacarpal', 'index-finger-phalanx-proximal', 'index-finger-tip', 'pinky-finger-metacarpal', 'thumb-tip'];
+  const p = names.map((n, i) => P([side, n], _j[i])); if (p.some((x) => !x)) return null;
+  const f = thumbInFingerFrame({ wrist: p[0], indexMeta: p[1], indexProx: p[2], indexTip: p[3], pinkyMeta: p[4], thumbTip: p[5] }, side === 'left');
+  return { along: f.along, across: f.across, off: last[2] };
+}
+const mm3 = (x) => +x.toFixed(3);
+function logHold(side, edge, cmd, s, r, ms) {
+  log('input:hold', { hand: side, edge, cmd, along: mm3(s?.along ?? 0), across: mm3(s?.across ?? 0), off: mm3(s?.off ?? 0), rest: r.rest ? { along: mm3(r.rest.along), across: mm3(r.rest.across) } : null, ms: Math.round(ms) });
+}
+function endHoldMove() {
+  const m = hold.move; if (!m) return;
+  if (m.metres > 0.005) log('move', { kind: 'hold', by: +(m.sign * m.metres).toFixed(2), dir: [+m.dir.x.toFixed(2), +m.dir.z.toFixed(2)] });
+  hold.move = null;
+}
+/** Turn about the vertical through the head at once (the smooth turn: a glide per frame would lag behind). */
+function turnNow(deg) {
+  headWorld();
+  const a = THREE.MathUtils.degToRad(deg), c = Math.cos(a), s = Math.sin(a);
+  const dx = rig.position.x - _head.x, dz = rig.position.z - _head.z;
+  rig.position.set(_head.x + dx * c + dz * s, rig.position.y, _head.z - dx * s + dz * c);
+  rig.rotation.y += a;
+}
+function updateHold(dt, now) {
+  if (!holdOn() || !renderer.xr.isPresenting) { if (hold.move) endHoldMove(); hideBars(); return; }
+  hold.frames++;
+  for (const side of ['left', 'right']) {
+    const s = holdSample(side), hand = holdReader(side);
+    if (s) hold.fed[side]++;
+    const was = hold.read[side]?.cmd || 'none';
+    // Whether the hand is seen and where its wrist is, in the rig's space (the hand spaces are children of the rig), so
+    // the body's own travel and snap turns never count as the hand jumping. An injected thumb counts as tracked; the
+    // wrist is still watched when the emulated hand is there.
+    const wj = xrHands[side]?.joints?.wrist, tracked = !!hold.inject[side] || !!wj?.visible;
+    const wrist = wj?.visible ? [wj.position.x, wj.position.y, wj.position.z] : null;   // the joint's pose in the reference space, which is the rig's
+    const r = hand.feed(now, { tracked, wrist, sample: s });   // a hand back from being lost, or one whose wrist jumped, takes its rest again; any command ends
+    hold.read[side] = r;
+    if (r.cmd !== was) {
+      if (was !== 'none') logHold(side, 'end', was, s, r, now - hold.began[side]);
+      if (r.cmd !== 'none') { hold.began[side] = now; logHold(side, 'begin', r.cmd, s, r, 0); }
+    }
+    drawBar(side, s, r);
+  }
+  // movement, the right hand
+  const R = hold.read.right, mcmd = handActs('right') && (R?.cmd === 'forward' || R?.cmd === 'back') ? R.cmd : 'none';
+  const sign = mcmd === 'forward' ? 1 : mcmd === 'back' ? -1 : 0;
+  if (sign && (!hold.move || hold.move.sign !== sign || hold.move.ending)) {
+    if (hold.move) endHoldMove();
+    headWorld();
+    hold.move = { sign, dir: _fwd.clone(), speed: 0, metres: 0, blocked: false, ending: false };   // aimed once, when the hold begins
+    learned.travel = true; if (sign < 0) learned.back = true;
+  }
+  const m = hold.move;
+  if (m) {
+    const top = m.sign > 0 ? HOLD_FWD : HOLD_BACK;
+    const target = sign === m.sign && !m.blocked ? R.amount * top : 0;
+    if (!sign) m.ending = true;                                // released: ramp out; a new hold aims afresh
+    const step = (top / HOLD_RAMP_S) * dt;
+    m.speed = m.speed < target ? Math.min(target, m.speed + step) : Math.max(target, m.speed - step);
+    if (m.speed > 0) {
+      const by = glideBy(m.dir, m.sign * m.speed, dt);
+      if (by) { m.blocked = true; m.speed = 0; if (m.sign > 0) learned.blocked = true; say('status.inTheWay', {}, { hold: 1000 }); log('move', { kind: 'hold', by: 0, blocked: true, blockedBy: by }); }
+      else m.metres += m.speed * dt;
+    }
+    if (m.ending && m.speed === 0) endHoldMove();
+  }
+  // turning, the left hand
+  const L = hold.read.left, tcmd = handActs('left') && (L?.cmd === 'turn-right' || L?.cmd === 'turn-left') ? L.cmd : 'none';
+  const tsign = tcmd === 'turn-left' ? 1 : tcmd === 'turn-right' ? -1 : 0;   // rig yaw: positive turns left
+  if (hud.turnSmooth.checked) {
+    if (tsign) { const d = tsign * L.amount * HOLD_SMOOTH_DEG * dt; turnNow(d); hold.smoothDeg += d; learned.turn = true; }
+    else if (hold.smoothDeg) { log('move', { kind: 'turn', by: +hold.smoothDeg.toFixed(1), smooth: true }); hold.smoothDeg = 0; }
+  } else if (tsign) {
+    // once when the command begins, then every 600 ms only while its gate is met: not while the thumb sits between the
+    // gate and the dead zone, where the command is still on but asks for nothing
+    if (hold.began.left === now || (L.held && now - hold.snapAt >= HOLD_SNAP_MS)) { hold.snapAt = now; turnRig(tsign * TURN_DEG); }
+  }
+}
+function resetHold() {
+  endHoldMove(); hold.reader.left = hold.reader.right = null; hold.read.left = hold.read.right = null;
+  if (hold.smoothDeg) { log('move', { kind: 'turn', by: +hold.smoothDeg.toFixed(1), smooth: true }); hold.smoothDeg = 0; }
+}
+
+// The bar beside each index finger: 6 cm along the finger's axis, 2 cm out from its proximal joint on the back of the
+// hand, turned to face the head. Drawn on a small canvas: the dead zone as a lighter band, the thumb's along position as
+// a dot, and an arrow at each end that lights while its command is read (tip end: forward or turn right; knuckle end:
+// back or turn left). Under the 'across' turn reader the left bar is taller and the dot shows across as well. The canvas
+// is redrawn only when what it shows moves by more than a pixel.
+const BAR_LEN = 0.06, BAR_OUT = 0.02, BAR_W = 256, BAR_H = 48, BAR_H_ACROSS = 128;
+const BAR_SPAN = 0.06;   // along, metres shown across the bar's length, centred on the rest
+const bars = {};
+function makeBar(side) {
+  const canvas = document.createElement('canvas'); canvas.width = BAR_W; canvas.height = BAR_H_ACROSS;
+  const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, side: THREE.DoubleSide }));
+  mesh.name = `hold-bar-${side}`; mesh.renderOrder = 10; mesh.visible = false;
+  scene.add(mesh);
+  return (bars[side] = { mesh, canvas, tex, key: '', arrow: 'none', draws: 0 });
+}
+function hideBars() { for (const b of Object.values(bars)) b.mesh.visible = false; }
+const _bx = new THREE.Vector3(), _by = new THREE.Vector3(), _bz = new THREE.Vector3(), _bm = new THREE.Matrix4(), _bh = new THREE.Vector3();
+const ARROW_OF = { forward: 'tip', 'turn-right': 'tip', back: 'knuckle', 'turn-left': 'knuckle' };
+function drawBar(side, s, r) {
+  const b = bars[side] || makeBar(side);
+  const prox = P([side, 'index-finger-phalanx-proximal'], _j[0]), tip = P([side, 'index-finger-tip'], _j[1]);
+  const wrist = P([side, 'wrist'], _j[2]), im = P([side, 'index-finger-metacarpal'], _j[3]), pm = P([side, 'pinky-finger-metacarpal'], _j[4]);
+  const cam = renderer.xr.getCamera(); cam.getWorldPosition(_bh);
+  // tracked and up: the hand's joints are seen and the hand is raised to within 0.6 m below the eyes (not hanging at the side)
+  if (!prox || !tip || !wrist || !im || !pm || prox[1] < _bh.y - 0.6) { b.mesh.visible = false; return; }
+  _bx.set(tip[0] - prox[0], tip[1] - prox[1], tip[2] - prox[2]).normalize();   // along the finger
+  _by.set(im[0] - wrist[0], im[1] - wrist[1], im[2] - wrist[2]).cross(_hd.set(pm[0] - wrist[0], pm[1] - wrist[1], pm[2] - wrist[2])).normalize();
+  if (side === 'right') _by.negate();                                          // out of the back of the hand (as thumbInFingerFrame)
+  const across = r.rest && hud.holdTurn.value === 'across' && side === 'left';
+  b.mesh.position.set(prox[0], prox[1], prox[2]).addScaledVector(_bx, BAR_LEN / 2).addScaledVector(_by, BAR_OUT);
+  _bz.copy(_bh).sub(b.mesh.position); _bz.addScaledVector(_bx, -_bz.dot(_bx)).normalize();   // facing the head, kept square to the finger
+  _by.crossVectors(_bz, _bx).normalize();
+  _bm.makeBasis(_bx, _by, _bz); b.mesh.quaternion.setFromRotationMatrix(_bm);
+  b.mesh.scale.set(BAR_LEN, BAR_LEN * (across ? BAR_H_ACROSS : BAR_H) / BAR_W, 1);
+  b.mesh.visible = true;
+  // what is drawn, in pixels
+  const h = across ? BAR_H_ACROSS : BAR_H, px = (m) => Math.round(BAR_W / 2 + (m / BAR_SPAN) * BAR_W);
+  const dot = r.rest && s ? px(r.deflection.along) : null;
+  const dotY = across && r.rest && s ? Math.round(h / 2 - (r.deflection.across / BAR_SPAN) * BAR_W) : Math.round(h / 2);
+  const arrow = ARROW_OF[r.cmd] || 'none';
+  b.arrow = arrow;
+  const key = [h, dot, dotY, arrow, px(HOLD.deadAlong)].join(' ');
+  if (key === b.key) return;
+  b.key = key; b.draws++;
+  const g = b.canvas.getContext('2d');
+  g.clearRect(0, 0, BAR_W, BAR_H_ACROSS);
+  g.fillStyle = 'rgba(20,26,34,0.75)'; g.fillRect(0, 0, BAR_W, h);
+  const dz = px(HOLD.deadAlong) - BAR_W / 2;
+  g.fillStyle = 'rgba(217,179,108,0.35)';
+  if (across) { const dy = Math.round((HOLD.deadAcross / BAR_SPAN) * BAR_W); g.fillRect(BAR_W / 2 - dz, h / 2 - dy, 2 * dz, 2 * dy); }
+  else g.fillRect(BAR_W / 2 - dz, 0, 2 * dz, h);
+  const tri = (x, dir, lit) => { g.fillStyle = lit ? '#ffd27a' : 'rgba(255,255,255,0.25)'; g.beginPath(); g.moveTo(x, h / 2 - 14); g.lineTo(x + dir * 18, h / 2); g.lineTo(x, h / 2 + 14); g.closePath(); g.fill(); };
+  tri(BAR_W - 22, 1, arrow === 'tip'); tri(22, -1, arrow === 'knuckle');
+  if (dot !== null) { g.fillStyle = '#ffffff'; g.beginPath(); g.arc(Math.max(8, Math.min(BAR_W - 8, dot)), Math.max(8, Math.min(h - 8, dotY)), 8, 0, Math.PI * 2); g.fill(); }
+  b.tex.needsUpdate = true;
+}
+/** For the dev handle (main.js window.__glossy): put a thumb position in place of a hand's joints, or null to give it back. */
+const holdDev = {
+  inject(side, sample) {
+    if (side !== 'left' && side !== 'right') throw new Error('thumbHold: side is left or right');
+    if (sample && !hold.inject[side]) hold.reader[side]?.reset();   // the reader takes its rest from the injected thumb
+    hold.inject[side] = sample ? { along: sample.along, across: sample.across ?? 0, off: sample.off ?? 0.04 } : null;
+    if (!sample) hold.reader[side]?.reset();
+  },
+  state: () => ({
+    left: hold.read.left && { cmd: hold.read.left.cmd, amount: hold.read.left.amount },
+    right: hold.read.right && { cmd: hold.read.right.cmd, amount: hold.read.right.amount },
+    frames: hold.frames, fed: { ...hold.fed }, resets: { left: hold.reader.left?.resets ?? 0, right: hold.reader.right?.resets ?? 0 },
+    move: hold.move && { sign: hold.move.sign, speed: hold.move.speed, metres: hold.move.metres },
+    bars: Object.fromEntries(Object.entries(bars).map(([k, b]) => [k, { visible: b.mesh.visible, arrow: b.arrow, draws: b.draws, position: b.mesh.position.toArray() }])),
+  }),
+};
+
+// A change of locomotion mode and the end of the headset session stop the scooter push and the held-thumb glide here (main.js cannot assign `push`).
+function resetPush() { push = 0; resetHold(); }
 
 export {
   EYE_HEIGHT, walkRay, _from, _probe, _fwd, collidables, floorBelow, walkMove, headWorld,
   updateSticks, updateGlide, updateCruise, pollMicrogestures, updateDesktopMove, resetPush,
-  traceTick, tracer, thumbTrail, queuedMicro,
+  traceTick, tracer, thumbTrail, queuedMicro, holdDev, updateHold,
 };

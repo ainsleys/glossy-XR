@@ -20,6 +20,8 @@
 //   gestures      a gesture library for the driver (--gestures); without one the travel step is skipped
 //   ports         { driver, api, vite }, by default 3480, 3390, 5480
 //   gl            "metal" (the default) or "swiftshader"
+//   loco          the page's travel mode for the driver (--loco): "scooter" (the driver's default, which the gesture
+//                 library's swipes drive) or "hold" (the page's own default, the thumb read as a held position)
 //   posture       "standing" (the default) or "seated": the driver's body (--posture)
 //   pinchClips    recorded pinch clips for playback-baseline.mjs --pinch-clips
 //   playbackTasks playback-baseline.mjs --tasks, by default "A"
@@ -269,6 +271,7 @@ async function main() {
   await step('driver', async () => {
     const args = ['test/embodied/driver.mjs', '--port', String(P.driver), '--api-port', String(P.api), '--vite-port', String(P.vite), '--gl', site.gl || 'metal', '--model', model, '--out', path.join(OUT, 'frames')];
     if (gestures) args.push('--gestures', gestures);
+    if (site.loco) args.push('--loco', String(site.loco));
     if (site.posture) args.push('--posture', String(site.posture));
     const log = fs.createWriteStream(path.join(OUT, 'driver.log'));
     driver = spawn('node', args, { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] });

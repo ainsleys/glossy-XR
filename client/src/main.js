@@ -32,7 +32,7 @@ import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-
 import {
   EYE_HEIGHT, walkRay, _from, _probe, _fwd, collidables, floorBelow, headWorld,
   updateSticks, updateGlide, updateCruise, pollMicrogestures, updateDesktopMove, resetPush,
-  traceTick, tracer, thumbTrail, queuedMicro,
+  traceTick, tracer, thumbTrail, queuedMicro, holdDev, updateHold,
 } from './travel.js';
 import {
   LANG_OVERRIDE, LANG, T, applyHtmlStrings, setLANG, forgetHint,
@@ -81,7 +81,7 @@ const hud = {
   assetList: $('assetList'), assetFile: $('assetFile'), uploadProgress: $('uploadProgress'), exportLink: $('exportLink'), edmLink: $('edmLink'), annList: $('annList'),
   t: { scale: $('tScale'), rotX: $('tRotX'), rotY: $('tRotY'), rotZ: $('tRotZ'), x: $('tX'), y: $('tY'), z: $('tZ'), pointSize: $('tPointSize') },
   zUp: $('zUp'), autoFit: $('autoFit'), resetFit: $('resetFit'), saveTransform: $('saveTransform'), selectedName: $('selectedName'),
-  walk: $('walk'), autoplay: $('autoplay'), voiceStart: $('voiceStart'), locoHand: $('locoHand'), locoMode: $('locoMode'), recordMode: $('recordMode'), micAgc: $('micAgc'), thumbSource: $('thumbSource'), ghostStyle: $('ghostStyle'), ghostTrail: $('ghostTrail'), reviewLink: $('reviewLink'), language: $('language'), cloudFallback: $('cloudFallback'), consentText: $('consentText'), timeAll: $('timeAll'), year: $('year'), yearLabel: $('yearLabel'), periodBands: $('periodBands'),
+  walk: $('walk'), autoplay: $('autoplay'), voiceStart: $('voiceStart'), locoHand: $('locoHand'), locoMode: $('locoMode'), holdTurn: $('holdTurn'), turnSmooth: $('turnSmooth'), recordMode: $('recordMode'), micAgc: $('micAgc'), thumbSource: $('thumbSource'), ghostStyle: $('ghostStyle'), ghostTrail: $('ghostTrail'), reviewLink: $('reviewLink'), language: $('language'), cloudFallback: $('cloudFallback'), consentText: $('consentText'), timeAll: $('timeAll'), year: $('year'), yearLabel: $('yearLabel'), periodBands: $('periodBands'),
   uiLanguage: $('uiLanguage'), interview: $('interview'), visitorLink: $('visitorLink'), question: $('question'), level: $('level'), levelBar: $('levelBar'), hint: $('hint'), prevQ: $('prevQ'), askQ: $('askQ'), nextQ: $('nextQ'), scriptText: $('scriptText'), saveScript: $('saveScript'),
 };
 applyHtmlStrings();
@@ -113,9 +113,15 @@ hud.micAgc.value = ['default', 'on', 'off'].includes(ls.get('glossy.mic.agc', 'd
 recorder.agc = hud.micAgc.value;                     // read when the microphone opens (recorder.js)
 hud.micAgc.addEventListener('change', () => { ls.set('glossy.mic.agc', hud.micAgc.value); recorder.agc = hud.micAgc.value; log('setting', { micAgc: hud.micAgc.value }); reopenMic(); });
 const recordMode = () => hud.recordMode.value;   // session | mic | pinch | voice (hands in a headset; controllers and the desktop keep their own ways)
-hud.locoMode.value = ls.get('glossy.locoMode', 'scooter');
+// Hold (18 Dec 2026) is the default for new visitors: the thumb held on the index finger, read from the joints. A stored
+// choice is kept.
+hud.locoMode.value = ls.get('glossy.locoMode', 'hold');
 if (hud.locoMode.value === 'vehicle') hud.locoMode.value = 'scooter';   // the 21 Oct morning's name
 hud.locoMode.addEventListener('change', () => { ls.set('glossy.locoMode', hud.locoMode.value); resetPush(); log('setting', { locoMode: hud.locoMode.value }); });
+hud.holdTurn.value = ls.get('glossy.holdTurn', 'along') === 'across' ? 'across' : 'along';
+hud.holdTurn.addEventListener('change', () => { ls.set('glossy.holdTurn', hud.holdTurn.value); resetPush(); log('setting', { holdTurn: hud.holdTurn.value }); });
+hud.turnSmooth.checked = ls.get('glossy.turnSmooth', '0') === '1';
+hud.turnSmooth.addEventListener('change', () => { ls.set('glossy.turnSmooth', hud.turnSmooth.checked ? '1' : '0'); log('setting', { turnSmooth: hud.turnSmooth.checked }); });
 hud.locoHand.addEventListener('change', () => { ls.set('glossy.locoHand', hud.locoHand.value); log('setting', { locoHand: hud.locoHand.value }); });
 hud.autoplay.addEventListener('change', () => ls.set('glossy.autoplay', hud.autoplay.checked ? '1' : '0'));
 hud.interview.checked = ls.get('glossy.interview', '0') === '1';
@@ -796,6 +802,7 @@ if (import.meta.env.DEV) window.__glossy = {
   get interview() { return { on: hud.interview.checked, index: qIndex, question: currentQuestion()?.text || null, total: questions().length }; },
   autoFit, frameAll, applyTransform, aimPoint, aimMarker, pickForPinch, floorBelow, spawnInside, focusMarker, play, endRecording,
   ghost, viewpoint: { get visible() { return viewpoint.visible; }, get headShown() { return viewpoint.headShown; }, get position() { return viewpoint.position; }, get forward() { return viewpoint.forward; } }, xrHands, get handsPresent() { return handsPresent(); }, log, microgesture: (hand, gesture) => queuedMicro.push([hand, gesture]),
+  thumbHold: (side, sample) => holdDev.inject(side, sample), get hold() { return holdDev.state(); },
   chat: { begin: beginMessage, end: endMessage, toggle: toggleMessage, get listening() { return !!messaging; }, get messages() { return chatPanel.messages; }, panel: chatPanel },
   wristMic, tracer,
   handRay: (side) => { const c = xrControllers.find((x) => x.userData.handedness === side && x.visible); if (!c) return null; aimRay(c); return [...raycaster.ray.origin.toArray(), ...raycaster.ray.direction.toArray()]; },   // the ray the page aims with, for comparing with the trace
@@ -857,9 +864,11 @@ renderer.setAnimationLoop(() => {
   // once a second while presenting or recording: frame rate, hand tracking coverage, microphone level
   stats.frame(); stats.level(recorder.isRecording ? level : levelNode ? measureLevel() : 0);   // the page's level is only kept while recording; the log wants it whenever the microphone is open
   for (const [side, key] of [['l', 'left'], ['r', 'right']]) { const h = xrHands[key]; stats.hand(side, !!h, !!h?.joints?.wrist?.visible); }
-  pollMicrogestures();
+  const tNow = performance.now();     // one clock for the thumb's sampling and the hold reader, so a sample is this frame's
+  pollMicrogestures(tNow);
   updateGlide();
   updateCruise(dt);
+  updateHold(dt, tNow);
   updateSticks(dt, performance.now());
   updateWristMic(performance.now());
   traceTick(performance.now());
