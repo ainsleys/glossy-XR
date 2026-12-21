@@ -15,7 +15,10 @@
 // `deflection.across` is positive toward the palm on both hands. `rest.across` is kept as given.
 //
 // Right hand (movement): toward the tip and hold = forward; drawn back and tucked toward the palm, or drawn back
-// deep, and hold = back. Left hand (turning) has two readers behind one switch, `turn`:
+// deep, and hold = back. Across the finger is a second axis read at the same time, sideways (`strafe` in the
+// reading, -1 to 1): toward the palm (toward the middle finger, which on a palm-down right hand is to the right) moves
+// right, away from the palm moves left. A tuck that is part of back is back, not sideways: while back is read, or the
+// thumb is drawn back past the back gate with the tuck, no sideways is read. Left hand (turning) has two readers behind one switch, `turn`:
 //   'along'   toward the tip = turn right, toward the knuckle = turn left (the earlier mapping of the finger's ends);
 //   'across'  across the finger either way = turn right, across with the thumb drawn toward the knuckle = turn left
 //             (what the wearer did when asked to show a turn).
@@ -38,26 +41,35 @@ export const HOLD = {
   // is taken while the thumb is still outside it, and a thumb parked outside it leaves the rest where it was. On 21 Dec 2026 in the
   // headset the rest followed the wearer's thumb to where it parked at the ends of the finger (left up to 77 mm, right
   // 66 mm). From there her relaxed left thumb at 52 mm read as turn-left for 15.5 s on end, and her right thumb could
-  // not reach rest + 15 mm for forward. Her rests on the 18 Dec check were 39 to 55 mm; the band holds those and
-  // little more. A first rest outside the band is not put at its edge: a relaxed open hand rests the thumb near 20 mm
-  // (the emulated hand does), and a rest put at 35 mm read it at once as a held command, turn-left or back.
-  restAlongMin: 35 * MM, restAlongMax: 58 * MM,
+  // not reach rest + 15 mm for forward. Her rests on the 18 Dec check were 39 to 55 mm. The floor was 35 mm at first;
+  // in a prompted session later that day her left rest drifted to 31 and then 23 mm, under it, so no rest was taken and
+  // turning "worked once and then stopped". The floor is 25 mm now; the ceiling stays at 58. A first rest outside the
+  // band is not put at its edge: a relaxed open hand rests the thumb near 20 mm (the emulated hand does), and a rest put
+  // at the edge read it at once as a held command, turn-left or back.
+  restAlongMin: 25 * MM, restAlongMax: 58 * MM,
   gapMs: 400,          // a tracking gap longer than this starts the rest again
   deadAlong: 12 * MM, deadAcross: 15 * MM,
   offMax: 80 * MM,     // farther from the finger: the sample is skipped
   offHoldMs: 200,      // and the command held as it was for this long, then none
   releaseMs: 150,      // a command ends only after the thumb has been back inside the dead zone this long
   onsetMs: 150,        // right hand: a command begins only after its gate has held this long (TUNED)
-  turnOnsetMs: 1500,   // left hand: a turn begins only 1.5 s into a steady hold, so the wind-up dip toward the knuckle on the way to the tip (a held position of 0.3 to 1.2 s on the check) passes unread; a stray turn is a 30 degree snap (TUNED)
+  // left hand: a turn begins only this far into a steady hold. 1.5 s (TUNED on the check) let the wind-up dip toward the
+  // knuckle on the way to the tip (held 0.3 to 1.2 s) pass unread; the wearer found it too long in the headset on 21 Dec
+  // 2026 and turns smoothly now, where a stray turn is a small one. The page sets both onsets from its settings.
+  turnOnsetMs: 700,
   // A further gate, off: a command begins only once the thumb has moved under onsetStillV for onsetStillMs. Tried at
   // 200 ms and 3 cm/s on the 18 Dec 2026 check, it did not stop the left hand's wind-up turns (the dip toward the knuckle
   // on the way to the tip is itself held still at 19 to 31 mm for 0.3 to 1.2 s) and it cost the right hand: tip holds 1
   // of 3 read (37%, 36%, 65%), back-up holds 0 of 2 (51%, 0%), as the tucked thumb's tracking jitters past 3 cm/s.
   onsetStillMs: 0, onsetStillV: 0.03,
   staleMs: 1000,       // a command whose gate is no longer met ends when the thumb has been still this long (TUNED)
-  fwdOn: 15 * MM, fwdFull: 35 * MM,               // forward: along >= rest + 15 mm, full at + 35 mm (TUNED from 20 and 45)
+  // forward: along >= rest + 12 mm, full at + 35 mm (TUNED from 20 and 45 on the check, then from 15 on 21 Dec 2026: her
+  // fingertip hold at 69 mm against a rest of 55 is 14 mm). At the dead zone's edge, so a forward hold ends when the
+  // thumb is back inside it for releaseMs.
+  fwdOn: 12 * MM, fwdFull: 35 * MM,
   backOn: 12 * MM, backTuck: 20 * MM, backDeep: 25 * MM, backFull: 35 * MM,   // back: along <= rest - 12 mm and (tucked 20 mm toward the palm or along <= rest - 25 mm), full at - 35 mm
   backDeepAcross: 0,   // the deep route also needs the thumb not to have gone away from the palm (TUNED)
+  sideOn: 15 * MM, sideOff: 12 * MM, sideFull: 35 * MM,   // right hand, sideways: across >= 15 mm from rest, ends under 12 mm, full at 35 mm
   turnRightOn: 15 * MM, turnLeftOn: 12 * MM,      // turn: 'along' reader. Turn right at + 15 mm, as forward (was 20): from the band's top at 58 mm, + 20 mm was past her held tip at 74 to 75 mm
   acrossOn: 25 * MM, acrossFull: 45 * MM, acrossAlong: 15 * MM,   // turn: 'across' reader
   turnFull: 25 * MM,   // 'along' reader: amount reaches 1 this far past its gate
@@ -78,9 +90,10 @@ export class ThumbHold {
     this.rest = null; this.init = []; this.trail = []; this.lastSeen = 0; this.lastGood = 0;
     this.cmd = 'none'; this.amount = 0; this.since = 0; this.insideSince = 0; this.dev = { along: 0, across: 0 };
     this.pending = null; this.staleSince = 0; this.stillSince = 0; this.held = false; this.backGate = this.k.backOn;
+    this.strafe = 0; this.strafeDir = 0; this.sidePending = null; this.sideOut = 0;
   }
   reading() {
-    return { cmd: this.cmd, amount: this.amount, held: this.held, rest: this.rest ? { along: this.rest.along, across: this.rest.across } : null, deflection: { ...this.dev } };
+    return { cmd: this.cmd, amount: this.amount, held: this.held, strafe: this.strafe, rest: this.rest ? { along: this.rest.along, across: this.rest.across } : null, deflection: { ...this.dev } };
   }
   /** `held`: the command's gate is met this frame (a command can stay on past it, between the gate and the dead zone).
    * @returns {{cmd: 'none'|'forward'|'back'|'turn-right'|'turn-left', amount: number, held: boolean, rest: {along:number, across:number}|null, deflection: {along:number, across:number}}} */
@@ -89,7 +102,7 @@ export class ThumbHold {
     if (this.lastSeen && now - this.lastSeen > k.gapMs) this.reset();   // the hand was lost for a while: start the rest again
     this.lastSeen = now;
     if (!(off <= k.offMax) || !Number.isFinite(along) || !Number.isFinite(across)) {   // too far from the finger: skip, hold the command a moment
-      if (this.cmd !== 'none' && now - this.lastGood > k.offHoldMs) this.stop();
+      if ((this.cmd !== 'none' || this.strafeDir) && now - this.lastGood > k.offHoldMs) { this.stop(); this.strafeDir = 0; this.strafe = 0; }
       return this.reading();
     }
     const dtS = this.lastGood ? Math.min(0.05, Math.max(0, (now - this.lastGood) / 1000)) : 0;   // capped: a gap is not time spent still
@@ -135,6 +148,7 @@ export class ThumbHold {
     } else this.staleSince = 0;
     this.amount = this.cmd === 'none' ? 0 : this.amountOf(this.cmd, da, dc);
     this.held = this.cmd !== 'none' && want === this.cmd;   // the gate is met now, not only held on by hysteresis
+    if (this.hand === 'right') this.sideways(now, da, dc);
     // the rest follows the thumb only while it is still, inside the dead zone and nothing is read
     if (this.cmd === 'none' && still && inside && dtS > 0) {
       const f = 1 - Math.exp(-dtS / k.restTau);
@@ -144,6 +158,22 @@ export class ThumbHold {
     return this.reading();
   }
   inBand(along) { return Math.min(this.k.restAlongMax, Math.max(this.k.restAlongMin, along)); }
+  /** The right hand's across axis: begins after onsetMs past sideOn, ends releaseMs under sideOff (or at once when back is read). */
+  sideways(now, da, dc) {
+    const k = this.k;
+    const tuck = this.cmd === 'back' || this.pending?.cmd === 'back' || (da <= -k.backOn && dc >= k.backTuck);
+    const want = !tuck && Math.abs(dc) >= k.sideOn ? Math.sign(dc) : 0;
+    if (want && want !== this.strafeDir) {
+      if (this.sidePending?.dir !== want) this.sidePending = { dir: want, at: now };
+      if (now - this.sidePending.at >= k.onsetMs) { this.strafeDir = want; this.sidePending = null; this.sideOut = 0; }
+    } else this.sidePending = null;
+    if (this.strafeDir) {
+      if (tuck) this.strafeDir = 0;
+      else if (Math.abs(dc) < k.sideOff || Math.sign(dc) !== this.strafeDir) { if (!this.sideOut) this.sideOut = now; if (now - this.sideOut >= k.releaseMs) this.strafeDir = 0; }
+      else this.sideOut = 0;
+    }
+    this.strafe = this.strafeDir ? this.strafeDir * clamp01((Math.abs(dc) - k.sideOn) / (k.sideFull - k.sideOn)) : 0;
+  }
   stop() { this.cmd = 'none'; this.amount = 0; this.held = false; this.since = 0; this.insideSince = 0; this.pending = null; }
   /** Whether the thumb has gone past the dead zone on the far side from where `cmd` is read. */
   crossed(cmd, da) {

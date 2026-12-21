@@ -56,13 +56,17 @@ test('the dead zone: 12 mm along and 15 mm across read nothing', () => {
   }
 });
 
+// The forward gate is at the dead zone's edge by default (12 mm since 21 Dec 2026). The tests of a gate beyond the dead
+// zone, and of what happens between the two, run with the earlier 15 mm gate as an option.
+const GATE15 = { hand: 'right', fwdOn: 0.015 };
 test('forward: toward the tip past the gate, amount 0 at the gate rising to 1 at full deflection', () => {
-  const f = feeder({ hand: 'right' });
+  assert.equal(HOLD.fwdOn, HOLD.deadAlong);
+  const f = feeder(GATE15), fwdOn = GATE15.fwdOn;
   f.hold(800);
   f.move({ along: 50 + HOLD.deadAlong * 1000 + 2 }, 200);   // past the dead zone (where the rest would follow), short of the gate
-  assert.ok(HOLD.deadAlong * 1000 + 2 < HOLD.fwdOn * 1000);
+  assert.ok(HOLD.deadAlong * 1000 + 2 < fwdOn * 1000);
   assert.equal(f.hold(1000).last.cmd, 'none', 'short of the gate');
-  f.move({ along: 50 + (HOLD.fwdOn + HOLD.fwdFull) * 500 }, 100);   // halfway between gate and full
+  f.move({ along: 50 + (fwdOn + HOLD.fwdFull) * 500 }, 100);   // halfway between gate and full
   const half = f.hold(500).last;
   assert.equal(half.cmd, 'forward');
   assert.ok(Math.abs(half.amount - 0.5) < 0.02, `amount ${half.amount}`);
@@ -188,7 +192,7 @@ test('a tracking gap over 400 ms takes the rest again; a shorter one keeps it', 
 });
 
 test('a command whose gate is no longer met ends when the thumb has stayed still between the gate and the dead zone', () => {
-  const f = feeder({ hand: 'right' }); f.hold(800);
+  const f = feeder(GATE15); f.hold(800);
   f.move({ along: 80 }, 150); assert.equal(f.hold(400).last.cmd, 'forward');
   f.move({ along: 63 }, 100);
   const cmds = f.hold(1600).cmds;
@@ -210,8 +214,15 @@ test('with the stillness gate on, a thumb sweeping past the gate does not begin 
   assert.equal(f.hold(400).last.cmd, 'forward');
 });
 
-test('the left hand begins a turn only 1.5 s into a steady hold, so a shorter dip toward the knuckle is not read', () => {
-  const f = feeder({ hand: 'left' }); f.hold(800, { along: 40, across: -20 });
+test('with a 1.5 s turn onset the left hand lets a 1.2 s dip toward the knuckle pass; at the default 700 ms only a shorter one passes', () => {
+  const short = feeder({ hand: 'left' }); short.hold(800, { along: 40, across: -20 });
+  assert.equal(HOLD.turnOnsetMs, 700);
+  short.move({ along: 15 }, 100);
+  assert.ok(!short.hold(500).cmds.includes('turn-left'), 'a 0.5 s dip read as a turn left');
+  const long = feeder({ hand: 'left' }); long.hold(800, { along: 40, across: -20 });
+  long.move({ along: 15 }, 100);
+  assert.ok(long.hold(1200).cmds.includes('turn-left'), 'the cost of 700 ms: the longest dip on the check is read');
+  const f = feeder({ hand: 'left', turnOnsetMs: 1500 }); f.hold(800, { along: 40, across: -20 });
   f.move({ along: 15 }, 100);                         // the wind-up: 25 mm toward the knuckle, held 1.2 s, the longest on the check
   const dip = f.hold(1200).cmds;
   f.move({ along: 72 }, 150);
@@ -221,7 +232,7 @@ test('the left hand begins a turn only 1.5 s into a steady hold, so a shorter di
 });
 
 test('held says whether the gate is met now, not only whether the command is still on', () => {
-  const f = feeder({ hand: 'right' }); f.hold(800);
+  const f = feeder(GATE15); f.hold(800);
   f.move({ along: 80 }, 150);
   let o = f.hold(400).last; assert.equal(o.cmd, 'forward'); assert.equal(o.held, true);
   f.move({ along: 63 }, 100);                         // between the dead zone and the gate: still on, asks for nothing
@@ -306,4 +317,35 @@ test('from a rest of 58 mm a relaxed thumb at 52 mm reads none, and a hold at 74
     g.move({ along: 74 }, 300);
     assert.equal(g.hold(2000).last.cmd, want, hand);
   }
+});
+
+// The right thumb as a two-axis joystick (21 Dec 2026): across the finger is sideways, read with forward and back.
+test('right hand, across the finger: 25 mm reads a sideways amount either way, combined with forward, and the tuck still reads back', () => {
+  const f = feeder({ hand: 'right' }); f.hold(800, { along: 45, across: 0 });
+  assert.deepEqual(restMm(f.r.reading()), { along: 45, across: 0 });
+  f.move({ across: -25 }, 150);                        // toward the palm on the right hand is -across: right
+  let o = f.hold(400).last;
+  assert.equal(o.cmd, 'none');
+  assert.ok(Math.abs(o.strafe - 0.5) < 0.01, `strafe ${o.strafe}`);   // (25 - 15) / (35 - 15)
+  f.move({ across: 0 }, 150); o = f.hold(400).last;
+  assert.equal(o.strafe, 0, 'back near the rest: no sideways');
+  f.move({ across: 25 }, 150); o = f.hold(400).last;
+  assert.ok(Math.abs(o.strafe + 0.5) < 0.01, 'away from the palm: left');
+  f.move({ along: 65 }, 150); o = f.hold(400).last;    // and toward the tip at the same time: forward and left together
+  assert.equal(o.cmd, 'forward'); assert.ok(o.strafe < -0.4);
+  const g = feeder({ hand: 'right' }); g.hold(800, { along: 45, across: 0 });
+  g.move({ along: 30, across: -25 }, 150);             // drawn back 15 mm and tucked 25 mm toward the palm
+  const tuck = g.hold(600);
+  assert.equal(tuck.last.cmd, 'back');
+  assert.equal(tuck.last.strafe, 0, 'a tuck is back, not sideways');
+  const left = feeder({ hand: 'left' }); left.hold(800, { along: 45, across: 0 }); left.move({ across: 25 }, 150);
+  assert.equal(left.hold(400).last.strafe, 0, 'the left hand has no sideways axis');
+});
+
+test('forward reads at 12 mm past the rest: her fingertip hold at 69 mm against a rest of 55', () => {
+  const f = feeder({ hand: 'right' }); f.hold(800, { along: 55 });
+  f.move({ along: 69 }, 150);
+  assert.equal(f.hold(600).last.cmd, 'forward');
+  const g = feeder({ hand: 'left' }); g.hold(5000, { along: 28 });
+  assert.equal(restMm(g.r.reading()).along, 28, 'a left rest at 28 mm, under the old 35 mm floor, is taken');
 });

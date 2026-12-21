@@ -81,7 +81,7 @@ const hud = {
   assetList: $('assetList'), assetFile: $('assetFile'), uploadProgress: $('uploadProgress'), exportLink: $('exportLink'), edmLink: $('edmLink'), annList: $('annList'),
   t: { scale: $('tScale'), rotX: $('tRotX'), rotY: $('tRotY'), rotZ: $('tRotZ'), x: $('tX'), y: $('tY'), z: $('tZ'), pointSize: $('tPointSize') },
   zUp: $('zUp'), autoFit: $('autoFit'), resetFit: $('resetFit'), saveTransform: $('saveTransform'), selectedName: $('selectedName'),
-  walk: $('walk'), autoplay: $('autoplay'), voiceStart: $('voiceStart'), talkMode: $('talkMode'), locoHand: $('locoHand'), locoMode: $('locoMode'), holdTurn: $('holdTurn'), turnSmooth: $('turnSmooth'), turnRepeat: $('turnRepeat'), speakVolume: $('speakVolume'), recordMode: $('recordMode'), micAgc: $('micAgc'), thumbSource: $('thumbSource'), ghostStyle: $('ghostStyle'), ghostTrail: $('ghostTrail'), reviewLink: $('reviewLink'), language: $('language'), cloudFallback: $('cloudFallback'), consentText: $('consentText'), timeAll: $('timeAll'), year: $('year'), yearLabel: $('yearLabel'), periodBands: $('periodBands'),
+  walk: $('walk'), autoplay: $('autoplay'), voiceStart: $('voiceStart'), talkMode: $('talkMode'), locoHand: $('locoHand'), locoMode: $('locoMode'), holdTurn: $('holdTurn'), turnSmooth: $('turnSmooth'), turnRepeat: $('turnRepeat'), holdOnsetTurn: $('holdOnsetTurn'), holdOnsetMove: $('holdOnsetMove'), speakVolume: $('speakVolume'), recordMode: $('recordMode'), micAgc: $('micAgc'), thumbSource: $('thumbSource'), ghostStyle: $('ghostStyle'), ghostTrail: $('ghostTrail'), reviewLink: $('reviewLink'), language: $('language'), cloudFallback: $('cloudFallback'), consentText: $('consentText'), timeAll: $('timeAll'), year: $('year'), yearLabel: $('yearLabel'), periodBands: $('periodBands'),
   uiLanguage: $('uiLanguage'), interview: $('interview'), visitorLink: $('visitorLink'), question: $('question'), level: $('level'), levelBar: $('levelBar'), hint: $('hint'), prevQ: $('prevQ'), askQ: $('askQ'), nextQ: $('nextQ'), scriptText: $('scriptText'), saveScript: $('saveScript'),
 };
 applyHtmlStrings();
@@ -134,9 +134,19 @@ if (hud.locoMode.value === 'vehicle') hud.locoMode.value = 'scooter';   // the 2
 hud.locoMode.addEventListener('change', () => { ls.set('glossy.locoMode', hud.locoMode.value); resetPush(); log('setting', { locoMode: hud.locoMode.value }); });
 hud.holdTurn.value = ls.get('glossy.holdTurn', 'along') === 'across' ? 'across' : 'along';
 hud.holdTurn.addEventListener('change', () => { ls.set('glossy.holdTurn', hud.holdTurn.value); resetPush(); log('setting', { holdTurn: hud.holdTurn.value }); });
-hud.turnSmooth.checked = ls.get('glossy.turnSmooth', '0') === '1';
+// Smooth and repeating turns are the defaults since 21 Dec 2026: the wearer prefers continuous turning.
+hud.turnSmooth.checked = ls.get('glossy.turnSmooth', '1') === '1';
 hud.turnSmooth.addEventListener('change', () => { ls.set('glossy.turnSmooth', hud.turnSmooth.checked ? '1' : '0'); log('setting', { turnSmooth: hud.turnSmooth.checked }); });
-hud.turnRepeat.checked = ls.get('glossy.turnRepeat', '0') === '1';
+hud.turnRepeat.checked = ls.get('glossy.turnRepeat', '1') === '1';
+// holdOnsetMs: how long a held thumb must stay past its gate before the command begins, for the turn (left) and for
+// movement (right). Read by travel.js every frame, so a change applies without a reload.
+const storedOnset = (() => { try { return JSON.parse(ls.get('glossy.holdOnsetMs', '{}')) || {}; } catch { return {}; } })();
+hud.holdOnsetTurn.value = String(Number.isFinite(storedOnset.turn) ? storedOnset.turn : 700);
+hud.holdOnsetMove.value = String(Number.isFinite(storedOnset.move) ? storedOnset.move : 150);
+for (const el of [hud.holdOnsetTurn, hud.holdOnsetMove]) el.addEventListener('change', () => {
+  const v = { turn: Math.max(0, Number(hud.holdOnsetTurn.value) || 0), move: Math.max(0, Number(hud.holdOnsetMove.value) || 0) };
+  ls.set('glossy.holdOnsetMs', JSON.stringify(v)); log('setting', { holdOnsetMs: v });
+});
 hud.turnRepeat.addEventListener('change', () => { ls.set('glossy.turnRepeat', hud.turnRepeat.checked ? '1' : '0'); log('setting', { turnRepeat: hud.turnRepeat.checked }); });
 hud.locoHand.addEventListener('change', () => { ls.set('glossy.locoHand', hud.locoHand.value); log('setting', { locoHand: hud.locoHand.value }); });
 hud.autoplay.addEventListener('change', () => ls.set('glossy.autoplay', hud.autoplay.checked ? '1' : '0'));

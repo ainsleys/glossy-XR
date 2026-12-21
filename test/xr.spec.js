@@ -340,9 +340,11 @@ test('hold mode: the right thumb held toward the tip glides along the gaze and s
   expect(moves[0]).toBeCloseTo(went, 1); expect(moves[1]).toBeCloseTo(-back, 1);
 });
 
-test('hold mode: the left thumb held toward the tip snaps one turn right per hold; with turnRepeat on, again every 600 ms', async ({ page, request }) => {
+const setBox = (page, id, on) => page.evaluate(([id, on]) => { const c = document.querySelector('#' + id); c.checked = on; c.dispatchEvent(new Event('change')); }, [id, on]);
+
+test('hold mode: with smooth turning and repeat off, the left thumb held toward the tip snaps one turn right per hold; with turnRepeat on, again every 600 ms', async ({ page, request }) => {
   await handsInHeadset(page, request, 'xr-hold-turn', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both', holdTurn: 'along' });
-  expect(await page.isChecked('#turnRepeat')).toBe(false);                            // one snap per hold is the default (21 Dec 2026)
+  await setBox(page, 'turnSmooth', false); await setBox(page, 'turnRepeat', false);   // smooth and repeating are the defaults since 21 Dec 2026
   await thumb(page, 'left', REST_L);
   await page.waitForTimeout(800);
   const r0 = (await rigPose(page)).rot;
@@ -400,6 +402,7 @@ test('hold mode: the body turning under still hands is not a hand jump: three he
   // The wrists are watched for jumps in the rig's space. In world space a snap moves a hand 0.4 m from the head by 2 to 4
   // cm a frame, which reset the readers, took the left rest at the held tip and ended the turn.
   await handsInHeadset(page, request, 'xr-hold-snap', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both', holdTurn: 'along' });
+  await setBox(page, 'turnSmooth', false); await setBox(page, 'turnRepeat', false);   // snaps, one per hold
   await page.evaluate(() => { window.__xr.hands.right.position.set(0.35, 1.3, 0.25); window.__xr.hands.left.position.set(-0.35, 1.3, 0.25); });
   await thumb(page, 'left', REST_L);
   await page.waitForTimeout(1200);                                                     // the right hand's rest from its own joints, the left's from the injected thumb
@@ -436,6 +439,64 @@ test('hold mode: the headset labels and the slide detector move nothing, and are
   const events = await holdEvents(page, request, 'xr-hold-labels');
   expect(events.filter((e) => e.kind === 'input:microgesture')).toHaveLength(4);
   expect(events.filter((e) => e.kind === 'move')).toHaveLength(0);
+});
+
+test('hold mode: the right thumb held across the finger glides sideways, square to the gaze when the hold began, and back toward the rest stops it', async ({ page, request }) => {
+  await handsInHeadset(page, request, 'xr-hold-side', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both' });
+  await page.evaluate(() => { window.__xr.quaternion.set(0, 0.7426, 0, 0.6697); });   // toward the far corner, with open floor around
+  await thumb(page, 'right', REST_R);
+  await page.waitForTimeout(800);
+  const p0 = await rigPose(page), g0 = await gaze(page);
+  const right = { x: -g0.dz, z: g0.dx };                                               // right of the gaze on the floor
+  await thumb(page, 'right', { ...REST_R, across: REST_R.across - 0.03 });            // 30 mm toward the palm: right, amount 0.75
+  await expect.poll(() => page.evaluate(() => window.__glossy.hold.strafe)).toBeGreaterThan(0.7);
+  expect(await page.evaluate(() => window.__glossy.hold.right.cmd)).toBe('none');      // no forward or back
+  await page.waitForTimeout(800);
+  await page.evaluate(() => { window.__xr.quaternion.set(0, 0, 0, 1); });             // the head turns: the glide keeps its line
+  await page.waitForTimeout(400);
+  await thumb(page, 'right', REST_R);
+  await page.waitForTimeout(700);
+  const p1 = await rigPose(page);
+  const dx = p1.x - p0.x, dz = p1.z - p0.z, went = Math.hypot(dx, dz);
+  expect(went).toBeGreaterThan(0.4);                                                   // about 0.45 m/s for 1.2 s, less the ramps
+  expect((dx * right.x + dz * right.z) / went).toBeGreaterThan(0.99);                  // sideways, to the right of the gaze at the start
+  expect(p1.rot).toBeCloseTo(p0.rot, 3);
+  await page.waitForTimeout(500);
+  const p2 = await rigPose(page);
+  expect(Math.hypot(p2.x - p1.x, p2.z - p1.z)).toBeLessThan(0.01);                     // stopped
+  const events = await holdEvents(page, request, 'xr-hold-side');
+  expect(events.filter((e) => e.kind === 'input:hold' && e.data.hand === 'right' && e.data.edge !== 'norest').map((e) => [e.data.edge, e.data.cmd])).toEqual([['begin', 'strafe-right'], ['end', 'strafe-right']]);
+  const side = events.filter((e) => e.kind === 'move' && e.data.kind === 'hold-side');
+  expect(side).toHaveLength(1); expect(side[0].data.by).toBeCloseTo(went, 1);
+});
+
+test('hold mode settings: the onsets (700 ms turn, 150 ms move) and smooth, repeating turns are the defaults; an onset change applies at once and is stored and logged', async ({ page, request }) => {
+  await handsInHeadset(page, request, 'xr-hold-settings', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both', holdTurn: 'along' });
+  expect(await page.evaluate(() => [document.querySelector('#holdOnsetTurn').value, document.querySelector('#holdOnsetMove').value])).toEqual(['700', '150']);
+  expect(await page.isChecked('#turnSmooth')).toBe(true);
+  expect(await page.isChecked('#turnRepeat')).toBe(true);
+  await thumb(page, 'left', REST_L);
+  await page.waitForTimeout(800);
+  // the turn onset at 2000 ms, while the page runs: a held turn begins only after it
+  await page.evaluate(() => { const el = document.querySelector('#holdOnsetTurn'); el.value = '2000'; el.dispatchEvent(new Event('change')); });
+  const r0 = (await rigPose(page)).rot;
+  const t0 = Date.now();
+  await thumb(page, 'left', { ...REST_L, along: 0.07 });
+  await expect.poll(() => page.evaluate(() => window.__glossy.hold.left?.cmd), { timeout: 5000, intervals: [20] }).toBe('turn-right');
+  const waited = Date.now() - t0;
+  console.log(`turn began ${waited} ms into the hold with the onset at 2000 ms`);
+  expect(waited).toBeGreaterThan(1900);
+  await page.waitForTimeout(1000);
+  const r1 = (await rigPose(page)).rot;
+  expect(r1 - r0).toBeLessThan(-10);                                                  // smooth: turning right, not in 30 degree steps
+  expect(Math.abs(Math.round(r1 - r0) % 30)).not.toBe(0);
+  await thumb(page, 'left', REST_L);
+  const events = await holdEvents(page, request, 'xr-hold-settings');
+  expect(events.find((e) => e.kind === 'setting' && e.data.holdOnsetMs)?.data.holdOnsetMs).toEqual({ turn: 2000, move: 150 });
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('glossy.holdOnsetMs')))).toEqual({ turn: 2000, move: 150 });
+  await page.reload();
+  await page.waitForFunction(() => !!window.__glossy?.project);
+  expect(await page.evaluate(() => document.querySelector('#holdOnsetTurn').value)).toBe('2000');
 });
 
 test('hold mode: a thumb resting outside the band of rests takes no rest: the bar shows a hollow dot and the log says so once', async ({ page, request }) => {
