@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Glossy XR · Thumb check</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #101216; color: #e8e8e8; font: 17px/1.5 system-ui, -apple-system, sans-serif; }
+      #stage { position: fixed; inset: 0; }
+      #card { position: relative; z-index: 2; max-width: 560px; margin: 40px auto; padding: 20px 24px; background: rgba(20, 24, 32, 0.92); border: 1px solid #2c3340; border-radius: 10px; }
+      h1 { font-size: 22px; margin: 0 0 8px; }
+      button { font: inherit; font-size: 20px; padding: 10px 22px; border-radius: 8px; border: 0; background: #2f6fb0; color: #fff; cursor: pointer; }
+      button:disabled { background: #444a55; cursor: default; }
+      #status { margin-top: 12px; color: #b8c0cc; min-height: 1.5em; }
+    </style>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <div id="card">
+      <h1>Thumb check</h1>
+      <p>About four minutes, seated. The panel in the headset asks for a series of thumb and hand holds and counts each one down. Two short notes sound when the headset view opens; the panel is straight ahead. Controllers can stay on the table: it reads the hands.</p>
+      <button id="start">Start check</button>
+      <div id="status"></div>
+    </div>
+    <script type="module" src="/src/check.js"></script>
+  </body>
+</html>
