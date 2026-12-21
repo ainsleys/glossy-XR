@@ -213,6 +213,12 @@ HTTPS=1 npm run dev     # then open https://<your-ip>:5173 and press Enter VR
 
 or, for Quest over USB, `adb reverse tcp:5173 tcp:5173` and open `http://localhost:5173`. Trigger records while held (release to save) or plays a marker you are pointing at. Squeeze cycles the layer.
 
+**Talk mode (headset, always recording):** for a conversation by voice with whoever is at the laptop, with no gesture. With the *Talk mode* setting ticked (under the recording settings, stored like the others), what the wearer says becomes a chat message instead of a note: the always-on recording hears a voice, the message ends at a pause of 1.5 s, and it is sent and transcribed on the serving machine like any spoken message. No note is saved in talk mode, and the page does not wait for the hands to be tracked, so hands in the lap still work. The operator replies with `POST /api/projects/:id/chat {"text": "...", "speak": true}`. The server stores and sends the text at once, then makes it into speech on the same machine with the macOS `say` command and ffmpeg (a 22 kHz mono `.m4a` under `/audio/`, the first 1,000 characters; `GLOSSY_TTS_VOICE` picks the voice, unset is the system voice) and sends the row again with its `audioUrl`. The page in the headset plays it through the headset's own earphones, stops any note that is playing, and does not listen for a voice while the reply plays or for 500 ms after. Without `say` or ffmpeg (Linux, CI) the reply stays text only and the server logs one warning. Two URL parameters set this up for a wearer who cannot type in the headset: `?talk=1` turns talk mode on for that visit without storing it, and `?name=<text>` fills the name field. The consent box is still ticked by hand. For example, with the server on `:3000`:
+
+```sh
+curl -X POST http://localhost:3000/api/projects/<project-id>/chat -H 'content-type: application/json' -d '{"text": "Yes, I can hear you. Tell me about the table.", "speak": true}'
+```
+
 **Production:** `npm run build && npm start` serves client and API from one process on `:3000`. `GLOSSY_MAX_MODEL_MB` caps uploads (default 1024).
 
 ## Testing
@@ -256,7 +262,7 @@ The fake microphone loops its WAV and a clip can start anywhere in it, so `node 
 | GET / POST | `/api/projects` | list; create `{name}` |
 | GET / PATCH / DELETE | `/api/projects/:id` | read (includes `assets[]`, `language`, `script`, `cloudFallback`); update `{name, transform, language, script, cloudFallback}`; delete with files |
 | POST | `/api/projects/:id/control` | steer the pages open on a project: `{action, args, session?}` (see Session log) |
-| GET / POST | `/api/projects/:id/chat` | the conversation with the headset: list `?after=<id>`; send `{text, session?}` · `POST …/chat/audio` (multipart `audio`, `session`) is what the headset sends, transcribed on arrival |
+| GET / POST | `/api/projects/:id/chat` | the conversation with the headset: list `?after=<id>`; send `{text, session?, speak?}` (`speak: true` also makes the text into speech for talk mode) · `POST …/chat/audio` (multipart `audio`, `session`) is what the headset sends, transcribed on arrival |
 | GET / POST | `/api/projects/:id/assets` | list; add (multipart `model` plus optional `files` sidecars; `mode=sphere` for a panorama) |
 | PATCH / DELETE | `/api/projects/:id/assets/:aid` | update `{name, transform, options, visible, sort}`; remove |
 | GET / POST | `/api/projects/:id/annotations` | list; create (multipart `audio`, `x`, `y`, `z`, `author`, `layer`, `consent=true`; optional `objectId`, `durationMs`, `parent`, `period` (JSON), `pose` (JSON), `prompt`, `mode`, `language`, `cloudConsent`) |

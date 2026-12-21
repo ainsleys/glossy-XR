@@ -14,10 +14,10 @@ import { annotations as annotationsApi, chat as chatApi } from './api.js';
 import { T, say, setStatus, fmtDur, statusLine, chatPanel, xrPanel, CHAT_SHOW_MS, CHAT_MS_PER_WORD, learned } from './panel.js';
 import { _from, _probe } from './travel.js';
 import { MARKER_RADIUS, QUIET_PEAK, SILENT_PEAK } from './config.js';
-import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus, headAim, nearObjects } from './playback.js';
+import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus, headAim, nearObjects, stopAll } from './playback.js';
 import {
   VISITOR, scene, camera, rig, renderer, listener, hud, log, ls, project, xrHands,
-  handsPresent, handsSummary, recordMode, cloudOn, currentQuestion, qIndex, stepQuestion, crosshair, cursor,
+  handsPresent, handsSummary, recordMode, cloudOn, currentQuestion, qIndex, stepQuestion, crosshair, cursor, talkMode,
 } from './main.js';
 
 // The microphone is asked for here, on the flat page, in the gesture that ticks
@@ -360,6 +360,49 @@ function onChat(m, { history = false } = {}) {
   // the view, so only the sign on the status panel shows, and the status line keeps the note.
   if (!playingId) showChat();
   if (m.role === 'operator') { log('chat:received', { id: m.id }); if (!playingId) say('status.chatReceived', {}, { hold: 2500 }); }
+  if (m.role === 'operator' && m.audioUrl && talkMode() && !spoken.ids.has(m.id)) { spoken.ids.add(m.id); spoken.queue.push(m); }
+}
+
+// Talk mode: the operator's spoken replies. The server sends an operator row twice when it is to be spoken, first as
+// text and then with its audio_url (server/speech.js); the second is queued here once, and updateTalk plays it through
+// the scene's listener, so it is heard in the headset's own earphones. A reply waits while a message records, so it
+// is not recorded into it. From the moment a reply starts loading until TALK_HOLD_MS after it ends, sessionCapture
+// starts nothing (talkHeld), so the reply coming back through the microphone is not taken for the wearer.
+const TALK_HOLD_MS = 500;
+const replyLoader = new THREE.AudioLoader();
+const spoken = { ids: new Set(), queue: [], count: 0, lastId: null, sound: null, loading: false, until: 0 };
+const talkHeld = (now) => spoken.loading || !!spoken.sound || now < spoken.until;
+function updateTalk(now) {
+  if (!spoken.queue.length || spoken.loading || spoken.sound || messaging || starting || recorder.stopping) return;
+  const m = spoken.queue.shift();
+  spoken.loading = true;
+  if (recOpts.via === 'session' && noteRunning()) { releaseAt = now; endRecording('playback'); }   // a note begun before talk mode was turned on
+  else if (listening()) dropListening();
+  replyLoader.load(m.audioUrl, (buffer) => {
+    spoken.loading = false;
+    if (listener.context.state === 'suspended') listener.context.resume();
+    stopAll('reply');                                           // a note that is playing stops first
+    const sound = new THREE.Audio(listener);
+    sound.setBuffer(buffer);
+    sound.onEnded = () => { sound.isPlaying = false; sound.disconnect(); if (spoken.sound === sound) { spoken.sound = null; spoken.until = performance.now() + TALK_HOLD_MS; } };
+    spoken.sound = sound;
+    sound.play();
+    spoken.count++; spoken.lastId = m.id;
+    log('chat:spoken', { id: m.id, ms: Math.round(buffer.duration * 1000) });
+  }, undefined, (e) => { spoken.loading = false; log('chat:spoken-failed', { id: m.id, error: String(e?.message || e) }); });
+}
+
+// Talk mode: a voice the always-on recording hears becomes a message to the laptop instead of a note. The listening
+// clip that heard it goes on as the message, so the first words, which came before the voice was known to be one, are
+// in it. From here the message flow takes over: updateMessage ends it at a pause of MSG_STOP_MS and endMessage sends it.
+function listeningToMessage(now) {
+  poseStop(); handTrace.stop(); resetRecordingUi(); voicedReset();
+  if (cursor.userData.kind) cursorAs(null);
+  messaging = { startedAt: now, via: 'talk' }; msgQuiet = 0;
+  chatPanel.unread = 0;
+  recStatusBase = T('status.listening'); recSecs = -1;
+  setStatus(recStatusBase);
+  log('chat:listen', { via: 'talk' });
 }
 async function beginMessage() {
   // The always-on recording gives the microphone up for a message. A note that is running is ended: its recorder is
@@ -598,11 +641,13 @@ function sessionCapture(now) {
   // It begins when hands are tracked and then goes on for the session: a headset
   // that stops reporting the hands for a while must not stop the recording.
   // Controllers picked up in place of hands take it back: their trigger records, and a listening clip would be in its way.
-  if (handsPresent()) sess.hands = true;
-  else if ([...(renderer.xr.getSession()?.inputSources || [])].some((src) => !src.hand && src.gamepad)) sess.hands = false;
+  // In talk mode the hands are not waited for: a wearer with the hands in the lap or out of view still talks.
+  const controllers = [...(renderer.xr.getSession()?.inputSources || [])].some((src) => !src.hand && src.gamepad);
+  if (handsPresent() || (talkMode() && !controllers)) sess.hands = true;
+  else if (controllers) sess.hands = false;
   if (!sess.hands) { if (listening()) dropListening(); return; }
   if (listening() && recOpts.projectId !== project.id) { dropListening(); return; }   // a clip begun in another project: its note would be thrown away
-  const others = !!playingId || ('speechSynthesis' in window && (speechSynthesis.speaking || speechSynthesis.pending)) || !!messaging || sess.hold;   // sound that is not the visitor telling something
+  const others = !!playingId || ('speechSynthesis' in window && (speechSynthesis.speaking || speechSynthesis.pending)) || !!messaging || sess.hold || talkHeld(now);   // sound that is not the visitor telling something
   if (!recorder.isRecording) {
     if (starting || recorder.stopping || others) return;
     if (micState === 'blocked') { if (now - (sess.retryAt || 0) < MIC_RETRY_MS) return; sess.retryAt = now; }   // a refused microphone is asked for again now and then, not given up for the session
@@ -641,6 +686,7 @@ function sessionCapture(now) {
     else if (lvl < vStop) { if (!sess.low) sess.low = now; else if (now - sess.low > SESSION_DIP_MS) sess.above = sess.voiced = 0; }
     if (sess.above && now - sess.above > SESSION_VOICE_WINDOW_MS && sess.voiced <= SESSION_VOICED_MS) sess.above = sess.voiced = 0;   // scattered blips over a long time are not a voice
     if (sess.above) voicedSample(lvl, now); else voicedReset();   // the start of a voice is counted before it is known to be one
+    if (sess.voiced > SESSION_VOICED_MS && talkMode()) { listeningToMessage(now); return; }
     if (sess.voiced > SESSION_VOICED_MS) {
       sess.spokeAt = sess.above; sess.quiet = 0;              // a voice: from here this clip is a note
       voiced.floor = sess.floor;                               // the room's level when the voice began
@@ -691,7 +737,7 @@ function trackRecording() {
     // while a note plays or the chat board is open.
     const { plain, about } = head ? headAim(anchorSource, listening() ? null : near) : { plain: aimPoint(anchorSource) };
     cursor.position.copy(head ? about.point : plain.point);
-    if (listening()) cursorAs(head && handsPresent() && !playingId && !chatPanel.mesh.visible && (plain.hit || about.by === 'cone') ? 'aim' : null);
+    if (listening()) cursorAs(head && handsPresent() && !talkMode() && !playingId && !chatPanel.mesh.visible && (plain.hit || about.by === 'cone') ? 'aim' : null);
     if (head && dwellSample(about, levelNode ? measureLevel() : 1, performance.now()) && !listening() && recOpts.via === 'mic') {   // the wrist microphone's line names the thing the note is now about; the always-on line says only "talking…"
       recStatusBase = T('status.talkingAbout', { object: dwell.lead }); recSecs = -1;
     }
@@ -711,6 +757,6 @@ export {
   micState, readyMic, reopenMic, level, levelNode, measureLevel, updateLevel, recorder, attachLevel,
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
   beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
-  messaging, onChat, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
+  messaging, onChat, spoken, updateTalk, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
   wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
 };

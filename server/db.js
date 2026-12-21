@@ -151,6 +151,7 @@ export function openDb(dataDir) {
     getChat: db.prepare(`SELECT * FROM chat WHERE id = ?`),
     listChat: db.prepare(`SELECT * FROM chat WHERE project_id = ? AND id > ? ORDER BY id LIMIT ?`),
     setChatText: db.prepare(`UPDATE chat SET text = ?, status = ? WHERE id = ?`),
+    setChatAudio: db.prepare(`UPDATE chat SET audio_url = ? WHERE id = ?`),
     insertEvent: db.prepare(`INSERT INTO events (project_id, session, t, at, received, kind, data) VALUES (?, ?, ?, ?, ?, ?, ?)`),
     listEvents: db.prepare(`SELECT * FROM events WHERE project_id = ? AND (? IS NULL OR session = ?) AND id > ? ORDER BY id LIMIT ?`),
     listSessions: db.prepare(`
@@ -298,6 +299,8 @@ export function openDb(dataDir) {
       get: (id) => { const r = q.getChat.get(id); return r ? { id: r.id, project: r.project_id, session: r.session, role: r.role, text: r.text, audioUrl: r.audio_url, status: r.status, created: r.created } : null; },
       list: (projectId, { after = 0, limit = 100 } = {}) => q.listChat.all(projectId, after, limit).map((r) => api.chat.get(r.id)),
       setText: (id, { text, status }) => { q.setChatText.run(text, status, id); return api.chat.get(id); },
+      /** The spoken form of an operator message (server/speech.js), as an /audio/ URL. */
+      setAudio: (id, { audioUrl }) => { q.setChatAudio.run(audioUrl, id); return api.chat.get(id); },
     },
     events: {
       add: (projectId, session, events) => {

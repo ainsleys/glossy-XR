@@ -770,8 +770,8 @@ test('in the headset, always recording: speech becomes a note at the next pause 
 
 // Three cases of always recording that the test above does not reach (15 Dec 2026). Each starts the same way: a
 // headset session with hands, a name and consent, the default record mode, and the head facing the pot.
-async function alwaysRecording(page, request, name) {
-  const project = await openProject(page, request, name);
+async function alwaysRecording(page, request, name, query = '') {
+  const project = await openProject(page, request, name, query);
   await prepareRecording(page, 'Speaker');
   expect(await page.evaluate(() => document.querySelector('#recordMode').value)).toBe('session');
   await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; });
@@ -2325,4 +2325,92 @@ test('in the headset: with the head over a closed chest, a step back is not refu
   const last = (await moves()).at(-1);
   expect(last).toMatchObject({ kind: 'step', by: -1 });
   expect(last.blocked).toBeUndefined(); expect(last.shortenedBy).toBeUndefined();
+});
+
+// Talk mode (21 Dec 2026): in the always-on recording, speech goes to the chat as a message instead of becoming a note,
+// and an operator message sent with `speak: true` is played in the headset.
+const chatRows = async (request, project) => (await request.get(`${API}/api/projects/${project.id}/chat`)).json();
+
+test('the URL: ?name= fills the name field and ?talk=1 ticks talk mode for that visit only', async ({ page, request }) => {
+  await openProject(page, request, 'talk-url', '&talk=1&name=Guest%20Speaker');
+  expect(await page.inputValue('#author')).toBe('Guest Speaker');
+  expect(await page.isChecked('#talkMode')).toBe(true);
+  expect(await page.evaluate(() => window.__glossy.talkMode)).toBe(true);
+  expect(await page.isChecked('#consent')).toBe(false);          // consent stays a deliberate tick
+  // the visit's parameter is not stored: the same page without it opens with talk mode off, and the name kept
+  await openProject(page, request, 'talk-url-2');
+  expect(await page.isChecked('#talkMode')).toBe(false);
+  expect(await page.inputValue('#author')).toBe('Guest Speaker');
+  // the setting itself is stored like the others (the dev handle ticks the box and sends its change event)
+  await page.evaluate(() => { window.__glossy.talkMode = true; });
+  await openProject(page, request, 'talk-url-3');
+  expect(await page.isChecked('#talkMode')).toBe(true);
+});
+
+test('in the headset, talk mode: speech becomes a chat message with no gesture and no note; with talk mode off the same speech makes a note', async ({ page, request }) => {
+  test.setTimeout(120_000);
+  const { project, mic, events } = await alwaysRecording(page, request, 'xr-talk', '&talk=1');
+  expect(await page.evaluate(() => window.__glossy.talkMode)).toBe(true);
+  // the fake microphone is already speaking: a message begins by itself
+  await expect.poll(() => listeningToMessage(page), { timeout: 15_000 }).toBe(true);
+  expect(await status(page)).toMatch(/^listening to you…/);
+  await page.waitForTimeout(1500);
+  await mic(false);                                            // the person stops; the pause sends the message
+  await expect.poll(async () => (await events()).some((e) => e.kind === 'chat:sent'), { timeout: 15_000 }).toBe(true);
+  const rows = await chatRows(request, project);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ role: 'visitor' });
+  expect(rows[0].audioUrl).toMatch(/^\/audio\//);
+  let ev = await events();
+  expect(ev.find((e) => e.kind === 'chat:listen').data).toMatchObject({ via: 'talk' });
+  expect(ev.find((e) => e.kind === 'chat:sent').data.ms).toBeGreaterThan(1500);
+  expect(ev.some((e) => e.kind === 'record:start' || e.kind === 'record:saved')).toBe(false);
+  await page.waitForTimeout(2000);
+  expect(await markerCount(page)).toBe(0);
+  expect(await listAnnotations(request, project.id)).toHaveLength(0);
+
+  // talk mode off: the same speech is a note again
+  await page.evaluate(() => { window.__glossy.talkMode = false; });
+  await mic(true);
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking…/);
+  await page.waitForTimeout(1200);
+  await mic(false);
+  await expect.poll(() => markerCount(page), { timeout: 15_000 }).toBe(1);
+  ev = await events();
+  expect(ev.filter((e) => e.kind === 'record:saved')).toHaveLength(1);
+  expect(ev.filter((e) => e.kind === 'chat:listen')).toHaveLength(1);   // still only the first message
+  expect(ev.find((e) => e.kind === 'setting' && e.data.talkMode === false)).toBeTruthy();
+  expect(await chatRows(request, project)).toHaveLength(1);
+});
+
+test('in the headset, talk mode: an operator message sent with speak: true gets its audio, plays once, and no message begins while it plays', async ({ page, request }) => {
+  test.skip(process.platform !== 'darwin' || !fs.existsSync('/usr/bin/say'), 'needs the macOS say command on the serving machine');
+  test.setTimeout(120_000);
+  const { project, mic, events } = await alwaysRecording(page, request, 'xr-talk-reply', '&talk=1');
+  await mic(false);                                            // silence until the reply plays
+  await page.waitForTimeout(2500);
+  await expect.poll(() => listeningToMessage(page), { timeout: 10_000 }).toBe(false);
+  const posted = await request.post(`${API}/api/projects/${project.id}/chat`, { data: { text: 'Yes, I can hear you. Tell me more about the lamp on the table, and what happened to it.', speak: true } });
+  expect(posted.status()).toBe(201);
+  const row = await posted.json();
+  expect(row.audioUrl).toBe(null);                             // the text goes out at once; the audio follows
+  await expect.poll(async () => (await chatRows(request, project)).find((r) => r.id === row.id)?.audioUrl, { timeout: 10_000 }).toMatch(/^\/audio\/.+\.m4a$/);
+  await expect.poll(() => page.evaluate(() => window.__glossy.chat.spoken), { timeout: 10_000 }).toMatchObject({ count: 1, lastId: row.id, playing: true });
+  await mic(true);                                             // the person talks over the reply: nothing records until it is over
+  await page.waitForFunction(() => !window.__glossy.chat.spoken.playing, null, { timeout: 20_000, polling: 20 });
+  await expect.poll(() => listeningToMessage(page), { timeout: 10_000 }).toBe(true);   // and after it the voice begins a message
+  const ev = await events();
+  const spoken = ev.filter((e) => e.kind === 'chat:spoken');
+  expect(spoken).toHaveLength(1);
+  expect(spoken[0].data.id).toBe(row.id);
+  expect(spoken[0].data.ms).toBeGreaterThan(2000);
+  const listen = ev.filter((e) => e.kind === 'chat:listen');
+  expect(listen.length).toBeGreaterThan(0);
+  const heldUntil = spoken[0].t + spoken[0].data.ms + 500;
+  console.log(`reply ${spoken[0].data.ms} ms; first message began ${Math.round(listen[0].t - spoken[0].t)} ms after the reply started`);
+  expect(listen.every((e) => e.t < spoken[0].t || e.t >= heldUntil - 50), JSON.stringify(listen.map((e) => e.t - spoken[0].t))).toBe(true);
+  expect(listen.filter((e) => e.t >= spoken[0].t)[0].t).toBeGreaterThanOrEqual(heldUntil - 50);
+  expect(await page.evaluate(() => window.__glossy.chat.messages.find((m) => m.role === 'operator')?.text)).toMatch(/hear you/);
+  await page.waitForTimeout(1000);
+  expect(await page.evaluate(() => window.__glossy.chat.spoken.count)).toBe(1);   // the row came twice (text, then audio); spoken once
 });
