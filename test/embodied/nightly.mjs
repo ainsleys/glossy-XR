@@ -6,7 +6,7 @@
 //
 //   node test/embodied/nightly.mjs --site <site.json> --out <folder> [--previous <folder>] [--skip a,b] [--suite]
 //
-// Steps, in order: driver, playback, thin, speech, travel, quit, suite. --skip takes any of them by name. With the driver
+// Steps, in order: driver, playback, thin, speech, travel, actor, quit, suite. --skip takes any of them by name. With the driver
 // step skipped, the other steps talk to a driver that is already running on the site's ports. Travel comes last among
 // the measurements because it carries the wearer away (about 2 m on a real site) and the driver has no way back to the
 // start: thin and speech aim from where the wearer stands, so they run from the start position, as a hand measurement
@@ -22,10 +22,14 @@
 //   gl            "metal" (the default) or "swiftshader"
 //   loco          the page's travel mode for the driver (--loco): "scooter" (the driver's default, which the gesture
 //                 library's swipes drive) or "hold" (the page's own default, the thumb read as a held position)
+//   posture       "standing" (the default) or "seated": the driver's body (--posture)
 //   pinchClips    recorded pinch clips for playback-baseline.mjs --pinch-clips
 //   playbackTasks playback-baseline.mjs --tasks, by default "A"
 //   distances     playback-baseline.mjs --distances, as a list of metres or a comma-separated string
 //   travel        a list of steps: { "look": { "yaw": n, "pitch": n } } or { "gesture": "<name>", "wait": ms }
+//   actor         { goals: [{ id, kind: back | forward | turn-right | turn-left | away, rig: { x, y, z, yaw }, look: { yaw, pitch } }], budget, seconds }
+//                 goals in a wearer's words for an actor who does not know the controls (naive-actor.mjs); its attempts are
+//                 clips of the gesture library named <hand>-thumb-toward-tip and so on; each goal may start from a rig pose
 //   thin          { targets: { name: [x, y, z] }, large: {...}, walls: {...}, offsetsDeg: [...], sentence: "..." }
 //   speech        { sentences: [...], pose: { yaw, pitch } }
 //
@@ -38,9 +42,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { comfort, framesOf } from './comfort-rules.mjs';
+import { run as runActor } from './naive-actor.mjs';
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
-export const STEPS = ['driver', 'playback', 'thin', 'speech', 'travel', 'quit', 'suite'];
+export const STEPS = ['driver', 'playback', 'thin', 'speech', 'travel', 'actor', 'quit', 'suite'];
 
 /** The rig's place and heading from /checker/state, whose page.rig is [x, z, turn in radians, y]. */
 export function rigOf(state) {
@@ -217,7 +222,7 @@ async function main() {
   // The site as a name that is the same from run to run: its path in the repo when it is there, else its path from home.
   const siteAbs = path.resolve(siteFile), inRepo = !path.relative(REPO, siteAbs).startsWith('..');
   const siteName = inRepo ? path.relative(REPO, siteAbs) : siteAbs.replace(os.homedir(), '~');
-  const summary = { date: new Date().toISOString(), commit: null, site: siteName, model: path.basename(model), tallies: {}, numbers: {}, steps: {} };
+  const summary = { date: new Date().toISOString(), commit: null, site: siteName, model: path.basename(model), posture: site.posture || 'standing', tallies: {}, numbers: {}, steps: {} };
   try { summary.commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: REPO, encoding: 'utf8' }).trim(); } catch {}
   const write = (name, obj) => fs.writeFileSync(path.join(OUT, `${name}.json`), JSON.stringify(obj, null, 2) + '\n');
   let failedToRun = false, stopRun = false;
@@ -267,6 +272,7 @@ async function main() {
     const args = ['test/embodied/driver.mjs', '--port', String(P.driver), '--api-port', String(P.api), '--vite-port', String(P.vite), '--gl', site.gl || 'metal', '--model', model, '--out', path.join(OUT, 'frames')];
     if (gestures) args.push('--gestures', gestures);
     if (site.loco) args.push('--loco', String(site.loco));
+    if (site.posture) args.push('--posture', String(site.posture));
     const log = fs.createWriteStream(path.join(OUT, 'driver.log'));
     driver = spawn('node', args, { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] });
     let text = '';
@@ -414,6 +420,23 @@ async function main() {
     }
     // `comfort` is over this step's frames; `comfortSession` is the driver's own reading over the whole session so far.
     return { rigEnd: s1.page.rig, metres, netMetres: net, frames: frames.length, comfort: window, comfortSession: s1.comfort };
+  });
+
+  // 5b. actor: goals in a wearer's words, tried by an actor who does not know the controls, with the site's gesture library as
+  // its repertoire. It comes after travel because each goal places the rig itself. Reports how many goals were reached and
+  // at which attempt backing up first worked: the controllability half of the measurement, beside travel's comfort half.
+  await step('actor', async (d, save) => {
+    if (!site.actor?.goals?.length) return { skipped: true, why: 'the site has no actor goals' };
+    if (!gestures) return { skipped: true, why: 'the actor needs the site\'s gesture library as its repertoire' };
+    d.lines = [];
+    const report = await runActor({ driver: `http://127.0.0.1:${ports.driver}`, goals: site.actor.goals, budget: site.actor.budget ?? 12, seconds: site.actor.seconds ?? 60, log: (l) => { d.lines.push(l); save(); } });
+    if (report.skipped) return { skipped: true, why: report.skipped };
+    const backs = report.goals.filter((g) => g.kind === 'back');
+    summary.tallies['actor goals reached'] = { value: report.goals.filter((g) => g.reached).length, of: report.goals.length };
+    Object.assign(summary.numbers, { 'actor attempts': report.goals.reduce((m, g) => m + g.attempts.length, 0), 'actor wrong-way metres': +report.goals.reduce((m, g) => m + g.wrongWayMetres, 0).toFixed(2),
+      'actor back-up first success attempt': backs.length ? backs[0].firstSuccessAt : null });   // null: never, or no back-up goal
+    summary.actor = { gates: report.gates, goals: report.goals.map((g) => ({ id: g.id, reached: g.reached, attempts: g.attempts.length, firstSuccessAt: g.firstSuccessAt, wrongWayMetres: g.wrongWayMetres, statusLines: g.statusLines })) };
+    return report;
   });
 
   // 6. quit: always, even after a failure, when this run started the driver or was told a driver is running.

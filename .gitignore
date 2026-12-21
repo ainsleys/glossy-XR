@@ -2,6 +2,7 @@ node_modules
 dist/
 data/audio/*
 data/annotations.json
+data/checks/
 !data/audio/.gitkeep
 .DS_Store
 test-results/

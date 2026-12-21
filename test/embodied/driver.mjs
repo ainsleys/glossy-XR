@@ -8,14 +8,17 @@
 //        [--repo <checkout to serve>] [--gestures <library.json>] [--author <name>] [--steady-hands]
 //        [--hz 90] [--draw-every 9] [--whisper-model ~/.cache/whisper-cpp/ggml-large-v3-turbo-q5_0.bin]
 //        [--room-noise <rms>] [--second-voice <seconds>] [--thumb ours|meta] [--loco scooter|hold] [--no-self-check] [--min-hz 70] [--gl metal|swiftshader]
+//        [--posture standing|seated]
 //   curl -s localhost:3400/act -d '{"look":{"yaw":30,"pitch":-10}}'
 //   curl -s localhost:3400/act -d '{"hand":{"side":"right","pose":"point","pointAt":[640,420]}}'
 //   curl -s localhost:3400/act -d '{"say":"The lamp on the table is broken."}'
+//   curl -s localhost:3400/act -d '{"turn":90}'   (the body turns in place; a seated body refuses, see below)
 //   curl -s localhost:3400/frame            → {"frame":"<png path>"}
 //   curl -s localhost:3400/checker/state
 //   curl -s localhost:3400/checker/act -d '{"replay":{"trace":"<file.ndjson>","from":0,"to":10}}'   (a recorded trace; not for the actor)
 //        add "pinch":true to read pinches off the thumb-to-index gap; the reply's `replay.pinches` gives when each started and ended
 //   curl -s localhost:3400/checker/set -d '{"thumbSource":"meta"}'   (a setting on the page, by the id of its control)
+//   curl -s localhost:3400/checker/act -d '{"rig":{"x":0.09,"z":0.5,"yaw":30}}'   (put the play area at a scene place and facing: a test's start pose; not for the actor)
 //   curl -s localhost:3400/checker/act -d '{"network":{"dropSessionAudioFor":10}}'   (session-audio posts fail for 10 s; not for the actor)
 //   curl -s -X POST localhost:3400/quit
 //
@@ -38,6 +41,20 @@
 // the driver's default is scooter, so the gesture library, the self-check and an actor's swipes behave as before.
 // --loco hold tries the held-thumb reading; the library's clips are strokes, not holds, so expect the check to report
 // that they move nobody.
+// The body (test/embodied/body-model.mjs holds the numbers). --posture standing, the default, is the body of the October
+// 2026 sessions: head at 1.6 m, hands at the waist, and it turns with its head. --posture seated is the body of a seated
+// worn session of Dec 2026: head at 1.18 m; the wrists at rest in the lap, 0.34 m under the head and 0.40 m from it,
+// forward and a little out to each side, palms down; the head turns at most 70 degrees each way of the body's facing. A
+// look past that turns the head to the limit and the reply's `notes` says so. A seated body never turns in place: a `turn`
+// is refused with a line in `notes`. A `step` asked of a seated body is a lean: the head moves the way asked, at most
+// 0.15 m from where it sits, and `notes` says when the limit held it. The page's own turn still turns the rig, and the
+// head with it.
+// A hand's rest place and the hands' aim are kept relative to the body's facing, so a seated head turns over still hands.
+// The headset loses hands by the table in body-model.mjs (LOSS): the October rates for standing, the December rates for
+// seated, by the hand's angle off the line of sight and its distance from the head. The losses go on while a recorded
+// trace or gesture replays: the page sees the hand disconnected for the length of the loss, as it would in the headset,
+// and the replay's `handLost` counts it with the losses already in the recording. --steady-hands turns all losses off.
+// The self-check plays its clips without losses, since it checks how the page reads a gesture, not tracking.
 //
 // It listens on 127.0.0.1 only and refuses requests that come from a web page. It reads a trace file named in a
 // /checker/act request and writes frames to --out, so treat it as a development tool for your own machine.
@@ -53,6 +70,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pinchStep, pinchDelay, PINCH_CONTACT_M, PINCH_RELEASE_M, PINCH_DELAY_MS, PINCH_FALL_M, PINCH_FALL_MS } from './pinch-rule.mjs';
 import { comfort, framesOf, againstReference } from './comfort-rules.mjs';
+import { posture, lossFor, lossRate, gaze, clampYaw, capLean, LOSS_SPREAD } from './body-model.mjs';
 
 // The worn sessions' comfort rates (comfort-reference.mjs), beside this file when it exists, so /checker/state's `comfort.reference` says which of a run's rates lie beyond anything a wearer has been through; null without the file
 const COMFORT_REFERENCE = (() => { try { return JSON.parse(fs.readFileSync(new URL('./comfort-reference.json', import.meta.url), 'utf8')); } catch { return null; } })();
@@ -73,6 +91,9 @@ const ROOM_NOISE = Number(arg('room-noise', 0));   // --room-noise <rms>: steady
 // the same microphone at OTHER_LEVEL of the wearer's level. The wearer does nothing. The default is none.
 const SECOND_VOICE = Number(arg('second-voice', 0)), OTHER_LEVEL = 0.35, OTHER_VOICE = 'Daniel';
 const DROPOUTS = !process.argv.includes('--steady-hands');   // --steady-hands: the headset never loses a hand (for calibration runs)
+const POSTURE_NAME = arg('posture', 'standing');
+let POSTURE; try { POSTURE = posture(POSTURE_NAME); } catch (e) { console.error(`--${e.message}`); process.exit(1); }
+const LOSS_TABLE = lossFor(POSTURE_NAME);
 const WHISPER = arg('whisper-model', path.join(os.homedir(), '.cache/whisper-cpp/ggml-large-v3-turbo-q5_0.bin'));
 const THUMB = arg('thumb', 'meta');   // which thumb reading drives travel on the page: its own detector on the tracked joints, or the headset's labels
 if (!['ours', 'meta'].includes(THUMB)) { console.error('--thumb takes ours or meta'); process.exit(1); }
@@ -131,7 +152,9 @@ await page.addInitScript((hz) => {
 await page.addInitScript({ path: path.join(REPO, 'node_modules/iwer/build/iwer.js') });
 // The pinch rule for a replayed hand, from pinch-rule.mjs, so that the page and the unit test run the same code.
 await page.addInitScript({ content: `window.__pinchRule = (() => { const PINCH_CONTACT_M = ${PINCH_CONTACT_M}, PINCH_RELEASE_M = ${PINCH_RELEASE_M}, PINCH_DELAY_MS = ${PINCH_DELAY_MS}, PINCH_FALL_M = ${PINCH_FALL_M}, PINCH_FALL_MS = ${PINCH_FALL_MS}; return { step: ${pinchStep.toString()}, delay: ${pinchDelay.toString()} }; })();` });
-await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
+// The loss rate and the line of sight, from body-model.mjs, so the page and the unit test run the same code.
+await page.addInitScript({ content: `window.__bodyModel = { lossRate: ${lossRate.toString()}, gaze: ${gaze.toString()} };` });
+await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE, POSTURE, LOSS_TABLE, LOSS_SPREAD }) => {
   const dev = new IWER.XRDevice(IWER.metaQuest3);
   dev.installRuntime({ forceInstall: true });
   dev.fovy = FOVY * Math.PI / 180;
@@ -147,15 +170,16 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
   // relative to the head and the way the body faces: metres to the right, up, and forward.
   // Targets are approached at human rates with a small tremor, so nothing teleports.
   const rad = Math.PI / 180;
+  const rest = (side) => ({ at: POSTURE.rest[side].slice(), want: POSTURE.rest[side].slice(), aim: POSTURE.restAim.slice(), wantAim: POSTURE.restAim.slice(), pose: 'default', pinch: 0, wantPinch: 0 });
   const B = {
-    head: { yaw: 0, pitch: 0, x: 0, y: 1.6, z: 0.6 },
+    head: { yaw: 0, pitch: 0, x: 0, y: POSTURE.headY, z: 0.6 },
     want: { yaw: 0, pitch: 0, x: 0, z: 0.6 },
-    hands: {
-      left: { at: [-0.2, -0.55, 0.25], want: [-0.2, -0.55, 0.25], aim: [0, 0], wantAim: [0, 0], pose: 'default', pinch: 0, wantPinch: 0 },
-      right: { at: [0.2, -0.55, 0.25], want: [0.2, -0.55, 0.25], aim: [0, 0], wantAim: [0, 0], pose: 'default', pinch: 0, wantPinch: 0 },
-    },
+    hands: { left: rest('left'), right: rest('right') },
     speakingUntil: 0,
+    // the way the body faces, in degrees: a standing body faces where its head turns; a seated one keeps its facing
+    facing: 0, posture: POSTURE, seat: { x: 0, z: 0.6 },   // seat: where a seated body's head is when it does not lean
   };
+  const facing = () => (POSTURE.turns ? B.head.yaw : B.facing);
   let seed = 20261214; const rand = () => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return seed / 0x7fffffff - 0.5; };
   // Hand wobble, measured on the worn sessions of 20 and 21 Oct 2026 (869 one-second windows with the hand held
   // still): the wrist strays about 1.0 mm and the pointing direction about 1.0 degree from a straight-line trend.
@@ -166,14 +190,24 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
   const toward = (v, w, max) => v + Math.max(-max, Math.min(max, w - v));
   const quat = (yawDeg, pitchDeg) => { const y = yawDeg * rad / 2, p = pitchDeg * rad / 2; const sy = Math.sin(y), cy = Math.cos(y), sp = Math.sin(p), cp = Math.cos(p); return [cy * sp, sy * cp, -sy * sp, cy * cp]; };
   const rotY = (v, yawDeg) => { const c = Math.cos(yawDeg * rad), s = Math.sin(yawDeg * rad); return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c]; };
-  const handWorld = (h) => { const o = rotY([h.at[0], h.at[1], -h.at[2]], B.head.yaw); return [B.head.x + o[0], B.head.y + o[1], B.head.z + o[2]]; };
-  // Losing a hand. On the worn sessions (39,891 tracked hand-frames) the headset lost a hand about 0.9 times a second
-  // when it was within 22 cm of the head, 0.15 when it was more than 70 degrees from where the head pointed, 0.04
-  // between 45 and 70 degrees, and almost never straight ahead at arm's length. Near the head or out of view it stayed
-  // lost for about 2 s (median); elsewhere for about 170 ms. B.dropouts = false turns this off for calibration.
+  const handWorld = (h) => { const o = rotY([h.at[0], h.at[1], -h.at[2]], facing()); return [B.head.x + o[0], B.head.y + o[1], B.head.z + o[2]]; };
+  // Losing a hand, by the table in body-model.mjs (LOSS) for this posture: a chance per second by the hand's angle off
+  // the line of sight and its distance from the head, and a log-normal length around the median. `wrist` is in the
+  // play area's space. B.dropouts = false turns this off for calibration. Returns true when a loss starts now.
   B.dropouts = DROPOUTS; B.dropped = { left: 0, right: 0 };
-  const lossRate = (h) => { const d = Math.hypot(...h.at), p = B.head.pitch * rad, along = (h.at[1] * Math.sin(p) + h.at[2] * Math.cos(p)) / Math.max(d, 1e-6), ang = Math.acos(Math.max(-1, Math.min(1, along))) / rad;
-    return d < 0.22 ? [0.9, 2000] : ang > 70 ? [0.15, 2000] : ang > 45 ? [0.04, 170] : [0.005, 170]; };
+  // Losses draw from their own generator, a 32-bit xorshift, not the LCG of the wobble: a loss is a draw under a threshold
+  // of about 0.0005, and drawn from the shared LCG in the wobble's fixed order the two hands came out unequal (seated, at
+  // rest, level gaze, 100 s: left lost 2 times, right 11, where 5 each was due).
+  let lossSeed = 20261218; const lossRand = () => { lossSeed ^= lossSeed << 13; lossSeed ^= lossSeed >>> 17; lossSeed ^= lossSeed << 5; return (lossSeed >>> 0) / 4294967296; };
+  const sightNow = () => { const g = window.__bodyModel.gaze(B.head.yaw, B.head.pitch); return [g[0], g[1], -g[2]]; };   // [right, up, forward] to the play area's x, y, z
+  const maybeLose = (side, wrist, now, dt) => {
+    const h = B.hands[side], x = dev.hands[side];
+    if (h.lostUntil) { if (now >= h.lostUntil) { h.lostUntil = 0; x.connected = true; } return false; }
+    if (!B.dropouts || !wrist) return false;
+    const { perSecond, medianMs } = window.__bodyModel.lossRate(LOSS_TABLE, [wrist[0] - B.head.x, wrist[1] - B.head.y, wrist[2] - B.head.z], sightNow());
+    if (!(lossRand() < perSecond * dt)) return false;
+    h.lostUntil = now + medianMs * Math.exp(LOSS_SPREAD * gauss()); x.connected = false; B.dropped[side]++; return true;
+  };
   let last = performance.now();
   B.tick = () => {
     const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now;
@@ -193,16 +227,15 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
       for (let i = 0; i < 3; i++) h.at[i] = toward(h.at[i], h.want[i], 1.2 * dt);
       for (let i = 0; i < 2; i++) h.aim[i] = toward(h.aim[i], h.wantAim[i], 200 * dt);
       h.pinch = toward(h.pinch, h.wantPinch, 8 * dt);
-      const p = handWorld(h), n = (h.n ??= [0, 0, 0, 0, 0]);
+      const p = handWorld(h), n = (h.n ??= [0, 0, 0, 0, 0]), fy = facing();
       for (let i = 0; i < 3; i++) n[i] = drift(n[i], WOBBLE.mm / 1000 / Math.sqrt(3), dt);
       for (let i = 3; i < 5; i++) n[i] = drift(n[i], WOBBLE.deg / Math.sqrt(2), dt);
-      h.applied = [p[0] + n[0], p[1] + n[1], p[2] + n[2], hd.yaw + h.aim[0] + n[3], h.aim[1] + n[4]];
+      h.applied = [p[0] + n[0], p[1] + n[1], p[2] + n[2], fy + h.aim[0] + n[3], h.aim[1] + n[4]];
       x.position.set(h.applied[0], h.applied[1], h.applied[2]);
       x.quaternion.set(...quat(h.applied[3], h.applied[4]));
       if (x.poseId !== h.pose) x.poseId = h.pose;
       x.updatePinchValue(h.pinch);
-      if (h.lostUntil) { if (now >= h.lostUntil) { h.lostUntil = 0; x.connected = true; } }
-      else if (B.dropouts) { const [rate, ms] = lossRate(h); if (rand() + 0.5 < rate * dt) { h.lostUntil = now + ms * Math.exp(0.8 * gauss()); x.connected = false; B.dropped[side]++; } }
+      maybeLose(side, h.applied, now, dt);
     }
   };
   // The headset's own thumb-gesture label, delivered the way a Quest delivers it: a button on the hand's gamepad.
@@ -229,17 +262,18 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
     const p = B.head.pitch * rad; d = [d[0], d[1] * Math.cos(p) - d[2] * Math.sin(p), d[1] * Math.sin(p) + d[2] * Math.cos(p)];   // head pitch
     d = rotY(d, B.head.yaw);
     const n = Math.hypot(...d); depth = depth ?? B.seeDepth(d) ?? 2; const target = [B.head.x + d[0] / n * depth, B.head.y + d[1] / n * depth, B.head.z + d[2] / n * depth];
-    const h = B.hands[side]; const hw = (() => { const o = rotY([h.want[0], h.want[1], -h.want[2]], B.head.yaw); return [B.head.x + o[0], B.head.y + o[1], B.head.z + o[2]]; })();
+    const h = B.hands[side], fy = facing(); const hw = (() => { const o = rotY([h.want[0], h.want[1], -h.want[2]], fy); return [B.head.x + o[0], B.head.y + o[1], B.head.z + o[2]]; })();
     const r = [target[0] - hw[0], target[1] - hw[1], target[2] - hw[2]];
     const yawWorld = Math.atan2(-r[0], -r[2]) / rad, pitch = Math.atan2(r[1], Math.hypot(r[0], r[2])) / rad;
-    h.wantAim = [yawWorld - B.head.yaw, pitch];
+    h.wantAim = [yawWorld - fy, pitch];
   };
   B.say = async (b64) => { const { ctx, dest } = audio(); const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)); const buf = await ctx.decodeAudioData(bytes.buffer); const src = ctx.createBufferSource(); src.buffer = buf; src.connect(dest); src.start(); B.speakingUntil = performance.now() + buf.duration * 1000; return buf.duration; };
   // Another person speaking in the room: the same microphone at a lower level. It does not count as the body speaking.
   B.sayOther = async (b64, level) => { const { ctx, dest } = audio(); const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)); const buf = await ctx.decodeAudioData(bytes.buffer); const src = ctx.createBufferSource(), g = ctx.createGain(); g.gain.value = level; src.buffer = buf; src.connect(g).connect(dest); src.start(); return buf.duration; };
   // Replay of a recorded trace (the page's own 20 Hz trace format: head in the play area's space, hand
   // joints in scene space, the rig's place and turn). The recorded motion is moved rigidly so that it
-  // starts from where this body's head is now. A hand the headset lost in the recording is lost here too.
+  // starts from where this body's head is now. A hand the headset lost in the recording is lost here too, and the
+  // loss model (maybeLose) goes on losing hands as it does outside a replay, replayed or not.
   const rotX = (v, deg) => { const c = Math.cos(deg * rad), s = Math.sin(deg * rad); return [v[0], v[1] * c - v[2] * s, v[1] * s + v[2] * c]; };
   const yawOfQ = (q) => Math.atan2(2 * (q[3] * q[1] + q[0] * q[2]), 1 - 2 * (q[1] * q[1] + q[0] * q[0])) / rad;
   const pitchOfQ = (q) => Math.asin(Math.max(-1, Math.min(1, 2 * (q[3] * q[0] - q[1] * q[2])))) / rad;
@@ -276,7 +310,8 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
     // frame where the value returns to 0. So the value is 0 or 1 and changes only at a select's start and end: one
     // start and one end per pinch.
     const pin = Object.fromEntries(hands.map((side) => [side, { state: {}, delay: {}, contact: null, value: 0, list: [] }]));
-    B.replaying = true; for (const side of hands) { B.hands[side].lostUntil = 0; dev.hands[side].connected = true; dev.hands[side].updatePinchValue(0); }
+    // a replayed hand starts tracked unless the body has lost it; a loss under way runs its course
+    B.replaying = true; for (const side of hands) { dev.hands[side].connected = !B.hands[side].lostUntil; dev.hands[side].updatePinchValue(0); }
     const t0 = frames[0].t, tEnd = frames[frames.length - 1].t, began = performance.now();
     // Each pinch as { contact, start, end }: the contact by the gap rule, and the select's start and end. Each moment has
     // the page time (performance.now(), the clock of the page's trace and log), the trace time `t`, the index in the
@@ -284,21 +319,34 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
     // An end with `replayEnded` is where the replay stopped with the hand still pinched.
     const pinches = pinch ? Object.fromEntries(hands.map((side) => [side, pin[side].list])) : null;
     B.lastReplay = { began, t0, pinches };
-    let i = 0, lost = { left: 0, right: 0 };
+    let i = 0, lost = { left: 0, right: 0 }, lastStep = began;
+    const lastJ = { left: null, right: null };   // the last joints the replay placed, for handing the hand back when it ends lost
     B.replayStep = () => {
-      const now = performance.now(), t = t0 + (now - began) * speed;
+      const now = performance.now(), t = t0 + (now - began) * speed, dt = Math.min(0.1, (now - lastStep) / 1000); lastStep = now;
       while (i < frames.length - 2 && frames[i + 1].t <= t) i++;
       while (metaNo < meta.length && meta[metaNo].t <= t) { const m = meta[metaNo++]; if (hands.includes(m.hand)) B.metaLabel(m.hand, m.gesture); }
       const a = frames[i], b = frames[Math.min(i + 1, frames.length - 1)], k = b.t > a.t ? Math.max(0, Math.min(1, (t - a.t) / (b.t - a.t))) : 0;
       const mv = mover(a);
       if (head) { const p = mv.at(lerp(a.head.slice(0, 3), b.head.slice(0, 3), k)); dev.position.set(...p); const q = qMulY(mv.d, k < 0.5 ? a.head.slice(3) : b.head.slice(3)); dev.quaternion.set(...q); B.head.x = p[0]; B.head.y = p[1]; B.head.z = p[2]; B.head.yaw = yawOfQ(q); B.head.pitch = pitchOfQ(q); }
       for (const [side, key] of [['left', 'l'], ['right', 'r']]) {
-        if (!hands.includes(side)) continue;
+        if (!hands.includes(side)) { if (maybeLose(side, B.hands[side].applied, now, dt)) lost[side]++; continue; }   // a hand the replay does not move is still the body's, and can be lost
         const x = dev.hands[side];
         if (!a[key] || !b[key]) { if (x.connected) { x.connected = false; lost[side]++; } B.replayJoints[side] = null; continue; }
-        if (!x.connected) x.connected = true;
         const J = new Array(75);
         for (let j = 0; j < 25; j++) { const pa = local(a, a[key].slice(3 * j, 3 * j + 3)), pb = local(b, b[key].slice(3 * j, 3 * j + 3)); const p = mv.at(lerp(pa, pb, k)); J[3 * j] = p[0]; J[3 * j + 1] = p[1]; J[3 * j + 2] = p[2]; }
+        lastJ[side] = J;
+        // the headset losing the hand now: the page sees it disconnected until the loss ends
+        const was = x.connected;
+        if (maybeLose(side, J, now, dt) && was) lost[side]++;
+        if (B.hands[side].lostUntil) {
+          x.connected = false; B.replayJoints[side] = null;
+          if (pinch && pin[side].value === 1) {   // a pinch under way ends when the hand is lost, as the headset ends the select
+            pin[side].list[pin[side].list.length - 1].end = { page: Math.round(now), t: Math.round(t), frame: i, gapMm: null, handLost: true };
+            pin[side].value = 0; pin[side].state = {}; pin[side].delay = {}; x.updatePinchValue(0);
+          }
+          continue;
+        }
+        if (!x.connected) x.connected = true;
         B.replayJoints[side] = J;
         if (pinch) {   // set here, before the emulator's frame starts, so the select comes in this same frame
           const gap = Math.hypot(J[12] - J[27], J[13] - J[28], J[14] - J[29]), p = pin[side], c = window.__pinchRule.step(p.state, gap, t), e = window.__pinchRule.delay(p.delay, c, t);
@@ -311,24 +359,25 @@ await page.addInitScript(({ W, H, FOVY, DROPOUTS, ROOM_NOISE }) => {
       if (t >= tEnd) {
         B.replayStep = null;
         for (const side of hands) {   // hand the hands back to the body where the recording left them
-          const x = dev.hands[side], h = B.hands[side], J = B.replayJoints[side];
+          const x = dev.hands[side], h = B.hands[side], J = B.replayJoints[side] || lastJ[side];
           if (pinch && pin[side].value === 1) {   // still pinched: the pinch ends with the replay
             const gap = J ? Math.round(Math.hypot(J[12] - J[27], J[13] - J[28], J[14] - J[29]) * 10000) / 10 : null;
             pin[side].list[pin[side].list.length - 1].end = { page: Math.round(now), t: Math.round(t), frame: i, gapMm: gap, replayEnded: true };
             pin[side].value = 0; x.updatePinchValue(0);
           }
-          delete x.updateHandPose; x.connected = true; h.lostUntil = 0; B.replayJoints[side] = null;
-          if (J) { const o = rotY([J[0] - B.head.x, J[1] - B.head.y, J[2] - B.head.z], -B.head.yaw); h.at = [o[0], o[1], -o[2]]; }
+          delete x.updateHandPose; x.connected = !h.lostUntil; B.replayJoints[side] = null;   // a loss under way runs its course in B.tick
+          if (J) { const o = rotY([J[0] - B.head.x, J[1] - B.head.y, J[2] - B.head.z], -facing()); h.at = [o[0], o[1], -o[2]]; }
           h.pinch = h.wantPinch = 0; h.pose = 'default';
         }
         B.want.yaw = B.head.yaw; B.want.pitch = B.head.pitch; B.want.x = B.head.x; B.want.z = B.head.z;
+        if (POSTURE.yawLimitDeg != null) B.want.yaw = B.facing + Math.max(-POSTURE.yawLimitDeg, Math.min(POSTURE.yawLimitDeg, B.want.yaw - B.facing));   // a recorded head turned further than a seated one can: it turns back to the limit
         B.replaying = false;
         resolve({ ms: Math.round(tEnd - t0), frames: frames.length, handLost: lost, began, t0, pinches });
       }
     };
   });
   window.__body = B;
-}, { W, H, FOVY, DROPOUTS, ROOM_NOISE });
+}, { W, H, FOVY, DROPOUTS, ROOM_NOISE, POSTURE, LOSS_TABLE, LOSS_SPREAD });
 
 const project = await (await fetch(`http://localhost:${API_PORT}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'embodied' }) })).json();
 // --model <file>: a model the page loads in place of its built-in room. An .obj takes its .mtl from the same
@@ -452,14 +501,32 @@ async function frame(kind = 'frame') {
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 async function act(cmd, checker = false) {
   if (Array.isArray(cmd.sequence)) {   // one after another at the body's own pace: a person does not pause to think between raising a hand and speaking
-    const frames = [], did = [], heard = []; let last = {};
-    for (const step of cmd.sequence.slice(0, 12)) { last = await act(step, checker); frames.push(last.frame); did.push(...last.did); heard.push(...last.heard); }
-    return { ...last, did, heard, frames };
+    const frames = [], did = [], heard = [], notes = []; let last = {};
+    for (const step of cmd.sequence.slice(0, 12)) { last = await act(step, checker); frames.push(last.frame); did.push(...last.did); heard.push(...last.heard); notes.push(...(last.notes || [])); }
+    return { ...last, did, heard, frames, ...(notes.length ? { notes } : {}) };
   }
-  const done = [];
-  if (cmd.look) { await page.evaluate((l) => { const w = window.__body.want; if (l.yaw != null) w.yaw = l.yaw; if (l.pitch != null) w.pitch = Math.max(-70, Math.min(70, l.pitch)); if (l.byYaw) w.yaw += l.byYaw; if (l.byPitch) w.pitch = Math.max(-70, Math.min(70, w.pitch + l.byPitch)); }, cmd.look); done.push('look'); }
+  const done = [], notes = [];   // notes: what the body could not do as asked (a seated body's limits); in the reply only when there are some
+  if (cmd.look) {
+    const yaw = await page.evaluate((l) => { const w = window.__body.want; if (l.yaw != null) w.yaw = l.yaw; if (l.pitch != null) w.pitch = Math.max(-70, Math.min(70, l.pitch)); if (l.byYaw) w.yaw += l.byYaw; if (l.byPitch) w.pitch = Math.max(-70, Math.min(70, w.pitch + l.byPitch)); return { want: w.yaw, facing: window.__body.facing }; }, cmd.look);
+    const held = clampYaw(yaw.want, yaw.facing, POSTURE.yawLimitDeg);
+    if (held.held) {
+      await page.evaluate((y) => { window.__body.want.yaw = y; }, held.yaw);
+      notes.push(`look: the head turned to ${POSTURE.yawLimitDeg} degrees ${held.yaw > yaw.facing ? 'left' : 'right'} of where the body faces and no further: a seated body turns its head at most ${POSTURE.yawLimitDeg} degrees each way`);
+    }
+    done.push('look');
+  }
+  if (cmd.turn != null) {   // the body turns in place by this many degrees (left positive), head and all
+    if (!POSTURE.turns) notes.push('turn: refused, a seated body does not turn in place; turn the head with look, or use the app\'s own turn');
+    else { await page.evaluate((d) => { window.__body.want.yaw += Number(d) || 0; }, cmd.turn); done.push('turn'); }
+  }
   if (cmd.step) {   // a physical step inside the play area, relative to where the body faces
-    await page.evaluate((s) => { const B = window.__body, r = Math.PI / 180 * B.want.yaw; const f = s.forward || 0, rt = s.right || 0; B.want.x = Math.max(-1, Math.min(1, B.want.x - Math.sin(r) * f + Math.cos(r) * rt)); B.want.z = Math.max(-1, Math.min(1, B.want.z - Math.cos(r) * f - Math.sin(r) * rt)); }, cmd.step); done.push('step');
+    if (!POSTURE.steps) {   // a seated body leans instead: the head moves that way, within POSTURE.leanM of the seat
+      const w = await page.evaluate((s) => { const B = window.__body, r = Math.PI / 180 * B.facing; const f = s.forward || 0, rt = s.right || 0; return { seat: [B.seat.x, B.seat.z], want: [B.want.x - Math.sin(r) * f + Math.cos(r) * rt, B.want.z - Math.cos(r) * f - Math.sin(r) * rt] }; }, cmd.step);
+      const lean = capLean(w.seat, w.want, POSTURE.leanM);
+      await page.evaluate((l) => { window.__body.want.x = l.x; window.__body.want.z = l.z; }, lean);
+      if (lean.held) notes.push(`step: a seated body leans instead, and its head moved ${POSTURE.leanM} m from where it sits and no further`);
+      done.push('lean');
+    } else { await page.evaluate((s) => { const B = window.__body, r = Math.PI / 180 * B.want.yaw; const f = s.forward || 0, rt = s.right || 0; B.want.x = Math.max(-1, Math.min(1, B.want.x - Math.sin(r) * f + Math.cos(r) * rt)); B.want.z = Math.max(-1, Math.min(1, B.want.z - Math.cos(r) * f - Math.sin(r) * rt)); }, cmd.step); done.push('step'); }
   }
   for (const h of [].concat(cmd.hand || [])) {
     const at = h.at && [clamp(h.at[0], -0.7, 0.7), clamp(h.at[1], -0.9, 0.5), clamp(h.at[2], 0.05, 0.7)];   // within arm's reach of the head
@@ -477,6 +544,11 @@ async function act(cmd, checker = false) {
   if (cmd.network) {   // {"dropSessionAudioFor": seconds}: a condition of the run, so the checker's side only
     if (!checker) throw new Error('unknown command: network');
     if (cmd.network.dropSessionAudioFor != null) { await dropSessionAudio(Number(cmd.network.dropSessionAudioFor)); done.push(`network:drop-session-audio:${Number(cmd.network.dropSessionAudioFor)}s`); }
+  }
+  if (cmd.rig && !checker) throw new Error('unknown command: rig');         // placing the wearer is the checker's side only
+  if (cmd.rig) {   // put the play area at a place and facing in the scene, as a test's starting pose: {"rig":{"x":0,"z":0,"yaw":30}} (yaw in degrees, the page's rig.rotation.y)
+    await page.evaluate((r) => { const g = window.__glossy; if (r.x != null) g.rig.position.x = r.x; if (r.y != null) g.rig.position.y = r.y; if (r.z != null) g.rig.position.z = r.z; if (r.yaw != null) g.rig.rotation.y = r.yaw * Math.PI / 180; }, cmd.rig);
+    done.push(`rig:${['x', 'y', 'z', 'yaw'].filter((k) => cmd.rig[k] != null).map((k) => `${k}=${cmd.rig[k]}`).join(',')}`);
   }
   if (cmd.replay && !checker) throw new Error('unknown command: replay');   // a trace file is named by the checker's side only (/checker/act)
   if (cmd.gesture) {   // a named gesture from the library of real recordings, played on the hand that made it, wherever the head is now
@@ -499,6 +571,7 @@ async function act(cmd, checker = false) {
   await page.waitForFunction(() => window.__body.settled(), null, { timeout: 30_000 });
   await page.waitForTimeout(Math.min(cmd.wait ?? 250, 15_000));
   const out = { did: done, heard: await hear(), frame: await frame() };
+  if (notes.length) out.notes = notes;
   // the replay's timing and, with pinch: true, each pinch per hand (see B.replay); not in a gesture's reply
   if (replayed && !cmd.gesture) out.replay = replayed;
   if (cmd.sharp) {   // the middle of the view at about the headset's sharpness
@@ -513,7 +586,7 @@ async function act(cmd, checker = false) {
 let lastCount = null;
 const selfCheck = { ran: false, ok: true, thumb: THUMB, loco: LOCO, hz: null, gestures: {}, invalid: [], until: 0 };   // `until`: page time; events up to it are the check's own
 async function checkerState() {
-  const pageState0 = await page.evaluate(() => { const g = window.__glossy, B = window.__body; return { lastReplay: B.lastReplay, dropped: B.dropped, frames: B.frames, status: g.status, logSession: g.log.session, markers: g.markers.size, pending: g.pending, playingId: g.playingId, handsPresent: g.handsPresent, chatListening: g.chat.listening, session: g.session, rig: [g.rig.position.x, g.rig.position.z, g.rig.rotation.y, g.rig.position.y], head: B.head, hands: { left: { at: B.hands.left.at, pose: B.hands.left.pose, pinch: B.hands.left.pinch }, right: { at: B.hands.right.at, pose: B.hands.right.pose, pinch: B.hands.right.pinch } } }; });
+  const pageState0 = await page.evaluate(() => { const g = window.__glossy, B = window.__body; return { posture: B.posture, facing: B.facing, lastReplay: B.lastReplay, dropped: B.dropped, frames: B.frames, status: g.status, logSession: g.log.session, markers: g.markers.size, pending: g.pending, playingId: g.playingId, handsPresent: g.handsPresent, chatListening: g.chat.listening, session: g.session, rig: [g.rig.position.x, g.rig.position.z, g.rig.rotation.y, g.rig.position.y], head: B.head, hands: { left: { at: B.hands.left.at, pose: B.hands.left.pose, pinch: B.hands.left.pinch }, right: { at: B.hands.right.at, pose: B.hands.right.pose, pinch: B.hands.right.pinch } } }; });
   // frames a second since the last call here: the page's detectors depend on the rate, and a busy machine lowers it
   const at = Date.now(), pageState = { ...pageState0, hz: lastCount ? +((pageState0.frames - lastCount.frames) / ((at - lastCount.at) / 1000)).toFixed(1) : null }; lastCount = { frames: pageState0.frames, at };
   await page.evaluate(() => window.__glossy.log.flush?.());
@@ -527,7 +600,7 @@ async function checkerState() {
   const comfortNow = trace && trace.length > 1 ? comfort(trace) : null;
   const fps = events.filter((e) => e.kind === 'stats' && e.data?.fps != null).map((e) => e.data.fps);
   const kinds = {}; for (const e of events) kinds[e.kind] = (kinds[e.kind] || 0) + 1;
-  return { page: pageState, annotations: annotations.map((a) => ({ id: a.id, author: a.author, at: a.anchor && [a.anchor.x, a.anchor.y, a.anchor.z], objectId: a.anchor?.objectId, ms: a.durationMs, transcript: a.transcript, source: a.poseSource })), events: kinds,
+  return { page: pageState, gestures: Object.keys(GESTURES), annotations: annotations.map((a) => ({ id: a.id, author: a.author, at: a.anchor && [a.anchor.x, a.anchor.y, a.anchor.z], objectId: a.anchor?.objectId, ms: a.durationMs, transcript: a.transcript, source: a.poseSource })), events: kinds,
     recordStarts: events.filter((e) => e.kind === 'record:start').map((e) => ({ t: e.t, source: e.data.source })), micro: events.filter((e) => e.kind === 'input:microgesture').map((e) => ({ t: e.t, hand: e.data.hand, gesture: e.data.gesture })), moves: events.filter((e) => e.kind === 'move').length, dropped: pageState.dropped,
       thumb: events.filter((e) => e.kind === 'input:thumb').map((e) => ({ t: e.t, hand: e.data.hand, intent: e.data.intent, source: e.data.source })), played: events.filter((e) => e.kind === 'play:start').map((e) => e.data), pageErrors,
     sessionAudio: sessionAudio && { parts: sessionAudio.map((p) => ({ part: p.part, pieces: p.pieces, bytes: p.bytes })), lost: events.filter((e) => e.kind === 'session-audio:lost').map((e) => e.data), dropping: Date.now() < network.dropUntil, droppedRequests: network.dropped },
@@ -543,13 +616,21 @@ async function checkerState() {
 // for that reading (its `expect` or `ours` intents, or its `meta` labels), what the page registered, and what it did to
 // the wearer (metres along the gaze, degrees turned). Clips that carry nothing for this reading are reported as such and
 // do not count. Then the rig goes back to where it was, and the check's events are left out of /checker/state.
+// The library (build-gestures.mjs) keeps the clips the page misread when it was built, tagged `agree: false` with what the
+// page read on each of three plays (`read`). The check plays a clip that agreed, and reports per gesture how many clips
+// the page read as intended (`asIntended`) and how many it did not (`misread`). A clip without the tag comes from a
+// library built before the tag, which kept only clips that agreed, so it counts as read as intended.
+const clipCounts = (clips) => ({ asIntended: clips.filter((c) => c.agree !== false).length, misread: clips.filter((c) => c.agree === false).length });
 const stillRig = async () => { let last = null; for (let i = 0; i < 25; i++) { const rig = await page.evaluate(() => { const r = window.__glossy.rig; return [r.position.x, r.position.z, r.rotation.y]; }); if (last && rig.every((v, k) => Math.abs(v - last[k]) < 0.002)) return rig; last = rig; await page.waitForTimeout(200); } return last; };
 async function runSelfCheck() {
   const t0 = Date.now(), frames0 = await page.evaluate(() => window.__body.frames);
   const rig0 = await page.evaluate(() => { const r = window.__glossy.rig; return [r.position.x, r.position.y, r.position.z, r.rotation.y]; });
+  const dropouts = await page.evaluate(() => { const B = window.__body, was = B.dropouts; B.dropouts = false; return was; });   // the check reads the page, not tracking
+  try {
   for (const [name, clips] of Object.entries(GESTURES)) {
-    const i = THUMB === 'meta' ? clips.findIndex((c) => c.meta?.length) : clips.findIndex((c) => (c.expect || c.ours || []).length);
-    if (i < 0) { selfCheck.gestures[name] = { carries: 'nothing for this reading', clips: clips.length }; continue; }
+    const carries = (c) => (THUMB === 'meta' ? c.meta?.length : (c.expect || c.ours || []).length);
+    let i = clips.findIndex((c) => carries(c) && c.agree !== false); if (i < 0) i = clips.findIndex(carries);
+    if (i < 0) { selfCheck.gestures[name] = { carries: 'nothing for this reading', clips: clips.length, ...clipCounts(clips) }; continue; }
     const c = clips[i], expected = THUMB === 'meta' ? c.meta.map((m) => m.gesture) : (c.expect || c.ours);
     // each gesture starts where the session began, so that one that carries the wearer into furniture does not hide the next
     await page.evaluate((r) => { const g = window.__glossy; g.rig.position.set(r[0], r[1], r[2]); g.rig.rotation.y = r[3]; }, rig0);
@@ -562,9 +643,10 @@ async function runSelfCheck() {
     const effect = Math.abs(turned) > 1 ? `turned ${turned.toFixed(0)}°` : Math.abs(along) > 0.02 ? `${along > 0 ? 'forward' : 'back'} ${Math.abs(along).toFixed(2)} m` : 'none';
     const did = after.moves > before.moves ? `${after.moves - before.moves} move${after.moves - before.moves > 1 ? 's' : ''}` : 'no move';   // what the page commanded, whatever the furniture then allowed
     const registered = expected.every((g) => seen.includes(g));
-    selfCheck.gestures[name] = { hand: c.hand, clip: i, expected, registered: seen, did, effect, ok: registered };
+    selfCheck.gestures[name] = { hand: c.hand, clip: i, expected, registered: seen, did, effect, ok: registered, clips: clips.length, ...clipCounts(clips) };
     if (!registered) selfCheck.invalid.push(`${name}: the page registered [${seen.join(', ')}] where the clip carries [${expected.join(', ')}]`);
   }
+  } finally { await page.evaluate((was) => { window.__body.dropouts = was; }, dropouts); }
   const frames1 = await page.evaluate(() => window.__body.frames);
   selfCheck.hz = +((frames1 - frames0) / ((Date.now() - t0) / 1000)).toFixed(1);
   if (selfCheck.hz < MIN_HZ) selfCheck.invalid.push(`${selfCheck.hz} frames a second, under ${MIN_HZ}: the page's thumb detector needs the headset's rate`);
@@ -574,9 +656,10 @@ async function runSelfCheck() {
   selfCheck.until = await page.evaluate(() => Math.round(performance.now()));
   lastCount = null;
   selfCheck.ran = true; selfCheck.ok = selfCheck.invalid.length === 0;
-  for (const [name, g] of Object.entries(selfCheck.gestures)) console.log(`  ${g.ok === false ? 'FAIL' : g.ok ? 'ok  ' : '--  '} ${name.padEnd(22)} ${g.carries ? g.carries : `${g.hand} hand: registered ${g.registered.join(',') || 'nothing'}; ${g.did}; ${g.effect}`}`);
+  const counted = (g) => `${g.asIntended} of ${g.clips} clips read as intended, ${g.misread} misread`;
+  for (const [name, g] of Object.entries(selfCheck.gestures)) console.log(`  ${g.ok === false ? 'FAIL' : g.ok ? 'ok  ' : '--  '} ${name.padEnd(22)} ${g.carries ? g.carries : `${g.hand} hand: registered ${g.registered.join(',') || 'nothing'}; ${g.did}; ${g.effect}`}; ${counted(g)}`);
   console.log(`  ${selfCheck.hz} frames a second; thumb reading: ${THUMB}`);
-  const useful = Object.entries(selfCheck.gestures).filter(([, g]) => g.effect && g.effect !== 'none').map(([name, g]) => `${name} (${g.effect.replace(/ [\d.]+ m$/, '').replace(/ -?\d+°$/, (m) => m.includes('-') ? ' right' : ' left')})`);
+  const useful = Object.entries(selfCheck.gestures).filter(([, g]) => g.effect && g.effect !== 'none').map(([name, g]) => `${name} (${g.effect.replace(/ [\d.]+ m$/, '').replace(/ -?\d+°$/, (m) => m.includes('-') ? ' right' : ' left')}; ${g.asIntended} of ${g.clips} recordings read as intended, ${g.misread} misread)`);
   console.log(`  for an actor's brief, NAMES: ${useful.join(', ') || 'none moved the wearer'}`);
   if (!selfCheck.ok) { console.error(`self-check FAILED, so this emulation is not to be trusted:\n  ${selfCheck.invalid.join('\n  ')}`); await shutdown(); process.exit(1); }
 }
