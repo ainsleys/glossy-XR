@@ -43,7 +43,7 @@ import {
   micState, readyMic, reopenMic, level, levelNode, measureLevel, updateLevel, recorder,
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
   beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
-  messaging, onChat, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
+  messaging, onChat, spoken, updateTalk, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
   wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
 } from './capture.js';
 import { LAYERS, MARKER_RADIUS, PLAY_DISTANCE, DEFAULT_TRANSFORM } from './config.js';
@@ -81,7 +81,7 @@ const hud = {
   assetList: $('assetList'), assetFile: $('assetFile'), uploadProgress: $('uploadProgress'), exportLink: $('exportLink'), edmLink: $('edmLink'), annList: $('annList'),
   t: { scale: $('tScale'), rotX: $('tRotX'), rotY: $('tRotY'), rotZ: $('tRotZ'), x: $('tX'), y: $('tY'), z: $('tZ'), pointSize: $('tPointSize') },
   zUp: $('zUp'), autoFit: $('autoFit'), resetFit: $('resetFit'), saveTransform: $('saveTransform'), selectedName: $('selectedName'),
-  walk: $('walk'), autoplay: $('autoplay'), voiceStart: $('voiceStart'), locoHand: $('locoHand'), locoMode: $('locoMode'), holdTurn: $('holdTurn'), turnSmooth: $('turnSmooth'), recordMode: $('recordMode'), micAgc: $('micAgc'), thumbSource: $('thumbSource'), ghostStyle: $('ghostStyle'), ghostTrail: $('ghostTrail'), reviewLink: $('reviewLink'), language: $('language'), cloudFallback: $('cloudFallback'), consentText: $('consentText'), timeAll: $('timeAll'), year: $('year'), yearLabel: $('yearLabel'), periodBands: $('periodBands'),
+  walk: $('walk'), autoplay: $('autoplay'), voiceStart: $('voiceStart'), talkMode: $('talkMode'), locoHand: $('locoHand'), locoMode: $('locoMode'), holdTurn: $('holdTurn'), turnSmooth: $('turnSmooth'), turnRepeat: $('turnRepeat'), holdOnsetTurn: $('holdOnsetTurn'), holdOnsetMove: $('holdOnsetMove'), holdStrafe: $('holdStrafe'), speakVolume: $('speakVolume'), recordMode: $('recordMode'), micAgc: $('micAgc'), thumbSource: $('thumbSource'), ghostStyle: $('ghostStyle'), ghostTrail: $('ghostTrail'), reviewLink: $('reviewLink'), language: $('language'), cloudFallback: $('cloudFallback'), consentText: $('consentText'), timeAll: $('timeAll'), year: $('year'), yearLabel: $('yearLabel'), periodBands: $('periodBands'),
   uiLanguage: $('uiLanguage'), interview: $('interview'), visitorLink: $('visitorLink'), question: $('question'), level: $('level'), levelBar: $('levelBar'), hint: $('hint'), prevQ: $('prevQ'), askQ: $('askQ'), nextQ: $('nextQ'), scriptText: $('scriptText'), saveScript: $('saveScript'),
 };
 applyHtmlStrings();
@@ -113,6 +113,20 @@ hud.micAgc.value = ['default', 'on', 'off'].includes(ls.get('glossy.mic.agc', 'd
 recorder.agc = hud.micAgc.value;                     // read when the microphone opens (recorder.js)
 hud.micAgc.addEventListener('change', () => { ls.set('glossy.mic.agc', hud.micAgc.value); recorder.agc = hud.micAgc.value; log('setting', { micAgc: hud.micAgc.value }); reopenMic(); });
 const recordMode = () => hud.recordMode.value;   // session | mic | pinch | voice (hands in a headset; controllers and the desktop keep their own ways)
+// Talk mode (capture.js): with the always-on recording, what the wearer says goes to the chat as a message, not into a
+// note, and the operator's spoken replies play in the headset. ?talk=1 turns it on for this visit without storing it,
+// and ?name= fills the name field, for a wearer who cannot type in the headset. The consent box stays a deliberate tick.
+const pageq = new URLSearchParams(location.search);
+hud.talkMode.checked = pageq.get('talk') === '1' || ls.get('glossy.talkMode', '0') === '1';
+hud.talkMode.addEventListener('change', () => { ls.set('glossy.talkMode', hud.talkMode.checked ? '1' : '0'); log('setting', { talkMode: hud.talkMode.checked }); });
+const talkMode = () => hud.talkMode.checked;
+// The loudness of spoken replies, 0 to 1, as the gain of the reply's sound (capture.js). 0.6 by default: the wearer
+// asked twice for the replies to be quieter.
+const storedVolume = Number(ls.get('glossy.speakVolume', '0.6'));
+hud.speakVolume.value = String(Number.isFinite(storedVolume) ? Math.min(1, Math.max(0, storedVolume)) : 0.6);
+hud.speakVolume.addEventListener('change', () => { ls.set('glossy.speakVolume', hud.speakVolume.value); log('setting', { speakVolume: Number(hud.speakVolume.value) }); });
+const speakVolume = () => Number(hud.speakVolume.value);
+if (pageq.get('name')?.trim()) { hud.author.value = pageq.get('name').trim().slice(0, 80); ls.set('glossy.author', hud.author.value); forgetLearned(); }   // as the field's change handler
 // Hold (18 Dec 2026) is the default for new visitors: the thumb held on the index finger, read from the joints. A stored
 // choice is kept.
 hud.locoMode.value = ls.get('glossy.locoMode', 'hold');
@@ -120,8 +134,24 @@ if (hud.locoMode.value === 'vehicle') hud.locoMode.value = 'scooter';   // the 2
 hud.locoMode.addEventListener('change', () => { ls.set('glossy.locoMode', hud.locoMode.value); resetPush(); log('setting', { locoMode: hud.locoMode.value }); });
 hud.holdTurn.value = ls.get('glossy.holdTurn', 'along') === 'across' ? 'across' : 'along';
 hud.holdTurn.addEventListener('change', () => { ls.set('glossy.holdTurn', hud.holdTurn.value); resetPush(); log('setting', { holdTurn: hud.holdTurn.value }); });
-hud.turnSmooth.checked = ls.get('glossy.turnSmooth', '0') === '1';
+// Smooth and repeating turns are the defaults since 21 Dec 2026: the wearer prefers continuous turning.
+hud.turnSmooth.checked = ls.get('glossy.turnSmooth', '1') === '1';
 hud.turnSmooth.addEventListener('change', () => { ls.set('glossy.turnSmooth', hud.turnSmooth.checked ? '1' : '0'); log('setting', { turnSmooth: hud.turnSmooth.checked }); });
+hud.turnRepeat.checked = ls.get('glossy.turnRepeat', '1') === '1';
+// holdOnsetMs: how long a held thumb must stay past its gate before the command begins, for the turn (left) and for
+// movement (right). Read by travel.js every frame, so a change applies without a reload.
+const storedOnset = (() => { try { return JSON.parse(ls.get('glossy.holdOnsetMs', '{}')) || {}; } catch { return {}; } })();
+hud.holdOnsetTurn.value = String(Number.isFinite(storedOnset.turn) ? storedOnset.turn : 700);
+hud.holdOnsetMove.value = String(Number.isFinite(storedOnset.move) ? storedOnset.move : 150);
+for (const el of [hud.holdOnsetTurn, hud.holdOnsetMove]) el.addEventListener('change', () => {
+  const v = { turn: Math.max(0, Number(hud.holdOnsetTurn.value) || 0), move: Math.max(0, Number(hud.holdOnsetMove.value) || 0) };
+  ls.set('glossy.holdOnsetMs', JSON.stringify(v)); log('setting', { holdOnsetMs: v });
+});
+// holdStrafe: the right thumb across the finger moves sideways. Off by default: on the wearer's hands it read sideways
+// in 20% of rest frames, and her sideways gestures were not distinct from her rest (docs/FINDINGS.md).
+hud.holdStrafe.checked = ls.get('glossy.holdStrafe', '0') === '1';
+hud.holdStrafe.addEventListener('change', () => { ls.set('glossy.holdStrafe', hud.holdStrafe.checked ? '1' : '0'); log('setting', { holdStrafe: hud.holdStrafe.checked }); });
+hud.turnRepeat.addEventListener('change', () => { ls.set('glossy.turnRepeat', hud.turnRepeat.checked ? '1' : '0'); log('setting', { turnRepeat: hud.turnRepeat.checked }); });
 hud.locoHand.addEventListener('change', () => { ls.set('glossy.locoHand', hud.locoHand.value); log('setting', { locoHand: hud.locoHand.value }); });
 hud.autoplay.addEventListener('change', () => ls.set('glossy.autoplay', hud.autoplay.checked ? '1' : '0'));
 hud.interview.checked = ls.get('glossy.interview', '0') === '1';
@@ -798,12 +828,14 @@ if (import.meta.env.DEV) window.__glossy = {
   visibleIds: () => [...markers.values()].filter((m) => m.mesh.visible).map((m) => m.record.id),
   fullIds: () => [...markers.values()].filter((m) => m.mesh.visible && m.mesh.userData.full !== false).map((m) => m.record.id),
   nearestId: () => { camera.getWorldPosition(tmpV); let best = null, bd = Infinity; for (const m of markers.values()) { if (!m.mesh.visible) continue; const d = m.mesh.position.distanceTo(tmpV); if (d < bd) { bd = d; best = m.record.id; } } return best; },
+  get speakVolume() { return Number(hud.speakVolume.value); }, set speakVolume(v) { hud.speakVolume.value = String(v); hud.speakVolume.dispatchEvent(new Event('change')); },
+  get talkMode() { return hud.talkMode.checked; }, set talkMode(on) { hud.talkMode.checked = !!on; hud.talkMode.dispatchEvent(new Event('change')); },
   get pending() { return pendingMarkers.size; }, get frames() { return frames; }, aimSign, openChat,
   get interview() { return { on: hud.interview.checked, index: qIndex, question: currentQuestion()?.text || null, total: questions().length }; },
   autoFit, frameAll, applyTransform, aimPoint, aimMarker, pickForPinch, floorBelow, spawnInside, focusMarker, play, endRecording,
   ghost, viewpoint: { get visible() { return viewpoint.visible; }, get headShown() { return viewpoint.headShown; }, get position() { return viewpoint.position; }, get forward() { return viewpoint.forward; } }, xrHands, get handsPresent() { return handsPresent(); }, log, microgesture: (hand, gesture) => queuedMicro.push([hand, gesture]),
   thumbHold: (side, sample) => holdDev.inject(side, sample), get hold() { return holdDev.state(); },
-  chat: { begin: beginMessage, end: endMessage, toggle: toggleMessage, get listening() { return !!messaging; }, get messages() { return chatPanel.messages; }, panel: chatPanel },
+  chat: { get spoken() { return { count: spoken.count, lastId: spoken.lastId, playing: !!spoken.sound, volume: spoken.sound ? spoken.sound.getVolume() : null }; }, begin: beginMessage, end: endMessage, toggle: toggleMessage, get listening() { return !!messaging; }, get messages() { return chatPanel.messages; }, panel: chatPanel },
   wristMic, tracer,
   handRay: (side) => { const c = xrControllers.find((x) => x.userData.handedness === side && x.visible); if (!c) return null; aimRay(c); return [...raycaster.ray.origin.toArray(), ...raycaster.ray.direction.toArray()]; },   // the ray the page aims with, for comparing with the trace
   debugHead() { headWorld(); const xr = renderer.xr.getCamera(); const d1 = new THREE.Vector3(); xr.getWorldDirection(d1); const d2 = new THREE.Vector3(); camera.getWorldDirection(d2); const d3 = new THREE.Vector3(); camera.updateWorldMatrix(true, false); camera.getWorldDirection(d3); return { fwd: [+_fwd.x.toFixed(3), +_fwd.z.toFixed(3)], xrCam: [+d1.x.toFixed(3), +d1.z.toFixed(3)], userCam: [+d2.x.toFixed(3), +d2.z.toFixed(3)], userCamUpdated: [+d3.x.toFixed(3), +d3.z.toFixed(3)], rigYaw: +((rig.rotation.y * 180) / Math.PI).toFixed(1), xrParent: xr.parent?.type || null, camParent: camera.parent?.type || null }; },
@@ -854,6 +886,7 @@ renderer.setAnimationLoop(() => {
   voiceStart(performance.now());
   sessionCapture(performance.now());
   updateMessage(performance.now());
+  updateTalk(performance.now());
   if (renderer.xr.isPresenting) {
     let h = false; for (const c of xrControllers) if (aimChat(c)) { h = true; break; } chatPanel.hot = h;
     chatPanel.signHot = xrControllers.some((c) => aimSign(c));   // the sign is drawn brighter on the next frame; either hand's pinch opens it
@@ -885,6 +918,6 @@ window.addEventListener('resize', () => {
 
 // Read by the modules split out of this file (travel.js, panel.js, capture.js, playback.js). Live bindings: they see the current values.
 export { renderer, camera, rig, room, loaded, xrHands, hud, log, project, lock, keys, captured };
-export { VISITOR, recordMode, handsPresent, questions, currentQuestion, qIndex };
+export { VISITOR, recordMode, talkMode, speakVolume, handsPresent, questions, currentQuestion, qIndex };
 export { scene, listener, ls, handsSummary, cloudOn, stepQuestion, crosshair, cursor };
 export { assetsRoot, xrControllers, ghost, viewpoint };

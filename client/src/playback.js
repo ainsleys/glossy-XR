@@ -14,7 +14,7 @@ import { describeHands } from './hands.js';
 import { annotations as annotationsApi } from './api.js';
 import { MARKER_RADIUS, PLAY_DISTANCE, NEAR_VIEW_DEG, NEAR_KEEP_DEG, BLOOM_MS, DELETE_ARM_MS, MAX_FULL, OLD_AFTER_DAYS } from './config.js';
 import { LANG, T, say, setStatus, statusLine, esc, fmtDur, whenOf, linksOf, describeRecord } from './panel.js';
-import { recOpts, starting, noteRunning, endRecording, setReleaseAt, messaging } from './capture.js';
+import { recOpts, starting, noteRunning, endRecording, setReleaseAt, messaging, spoken } from './capture.js';
 import {
   scene, camera, renderer, listener, hud, log, VISITOR, project, loaded, room, assetsRoot, xrControllers, crosshair,
   captured, handsPresent, recordMode, ghost, viewpoint,
@@ -356,6 +356,7 @@ function play(id) {
   if (!m) return;
   if (!m.sound.buffer) return say('status.audioLoading', {}, { hold: 1000 });
   if (messaging) return;                                     // a message to the laptop is recording: a note would play into it. It is sent first.
+  if (spoken.sound || spoken.loading) return;                // a spoken reply (talk mode) is playing or about to: a note would play over it
   if (recOpts.via === 'session' && noteRunning()) { setReleaseAt(performance.now()); endRecording('playback'); }   // the always-on note ends here, so the played clip is not recorded into it
   if (listener.context.state === 'suspended') listener.context.resume();
   if (playingId === id) { stopAll('click'); say('status.stopped'); return; }   // click the playing marker again to stop

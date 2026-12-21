@@ -190,7 +190,10 @@
           <option value="along">along the finger: tip right, knuckle left</option>
           <option value="across">across the finger</option>
         </select>
-        <div class="row" style="margin-top:4px"><input type="checkbox" id="turnSmooth" /><label for="turnSmooth" style="margin:0" title="Hold mode: turn smoothly while the left thumb is held, up to 45 degrees a second, instead of 30 degree snaps every 0.6 s">Smooth turning (hold mode)</label></div>
+        <label for="holdOnsetTurn" title="Hold mode: how long the thumb must be held past its threshold before a command begins, in milliseconds. Shorter answers sooner; longer lets a passing movement go unread.">Hold onset, ms: turn (left) <input type="number" id="holdOnsetTurn" min="0" max="3000" step="50" value="700" style="width:5em" /> move (right) <input type="number" id="holdOnsetMove" min="0" max="3000" step="50" value="150" style="width:5em" /></label>
+        <div class="row" style="margin-top:4px"><input type="checkbox" id="holdStrafe" /><label for="holdStrafe" style="margin:0" title="Hold mode: the right thumb held across the finger glides sideways. Off by default: on one wearer's hands it read sideways while the thumb rested.">Sideways from the right thumb (hold mode)</label></div>
+        <div class="row" style="margin-top:4px"><input type="checkbox" id="turnRepeat" checked /><label for="turnRepeat" style="margin:0" title="Hold mode: while the left thumb stays held, snap again every 0.6 s. Off: one 30 degree snap per hold; let go and hold again for the next.">Repeat snap turns while held (hold mode)</label></div>
+        <div class="row" style="margin-top:4px"><input type="checkbox" id="turnSmooth" checked /><label for="turnSmooth" style="margin:0" title="Hold mode: turn smoothly while the left thumb is held, up to 45 degrees a second, instead of 30 degree snaps every 0.6 s">Smooth turning (hold mode)</label></div>
         <label for="recordMode" title="Hands in a headset. Always recording: the whole session is recorded, and what you say is cut into notes at your pauses; each lands on what you were looking at while you spoke. Microphone: a small microphone sits on your left wrist; raise it to your mouth to record, lower it to save; the clip lands on what you were looking at when you raised it. Pinch: pinch and hold to record. Speak: talking starts a clip.">Recording</label>
         <select id="recordMode">
           <option value="session">always recording</option>
@@ -205,6 +208,9 @@
           <option value="off">automatic gain off</option>
         </select>
         <div class="row" style="margin-top:4px"><input type="checkbox" id="voiceStart" checked /><label for="voiceStart" style="margin:0" title="Headset with hand tracking and no controller: speaking starts a clip anchored where you look, a pause of about a second ends it. Off: pinch and hold to record.">Start a clip when I speak (hands, headset)</label></div>
+        <label for="speakVolume" title="Talk mode: how loud the operator's spoken replies play in the headset, 0 to 1">Spoken reply volume</label>
+        <input type="range" id="speakVolume" min="0" max="1" step="0.05" value="0.6" />
+        <div class="row" style="margin-top:4px"><input type="checkbox" id="talkMode" /><label for="talkMode" style="margin:0" title="With always recording in the headset: speech becomes a chat message to the operator instead of a note, and replies the operator sends to be spoken play in the headset. ?talk=1 in the URL turns it on for one visit.">Talk mode: what I say goes to the conversation and spoken replies come back; nothing is saved as a note</label></div>
       </details>
 
       <details id="assetPanel" class="op">

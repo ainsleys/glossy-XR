@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { openDb } from './db.js';
 import { createTranscriber } from './transcribe.js';
+import { createSpeaker, SPEECH_MAX_CHARS } from './speech.js';
 import { parseNearObjects } from '../shared/name-words.js';
 import { applyWords } from './words.js';
 import { unclearReason } from '../shared/text.js';
@@ -575,6 +576,21 @@ app.get('/api/projects/:id/session-audio/:file', projectOr404, (req, res) => {
 // a laptop (or a script). Operator messages are text; the visitor's are spoken
 // in the headset, stored as audio and transcribed like clips. `session`
 // addresses one page; without it everyone on the project sees the message.
+// With `speak: true` an operator message is also made into speech on this machine (server/speech.js) for talk mode:
+// the row goes out at once as text, and again with its audio_url when the sound is ready, a second or two later.
+// Where `say` or ffmpeg is missing the row stays text only and one warning is logged.
+const speaker = createSpeaker({ dir: AUDIO_DIR });
+let speechWarned = false;
+async function speakRow(projectId, row) {
+  if (!(await speaker.available())) {
+    if (!speechWarned) { speechWarned = true; console.warn('speech: the say command or ffmpeg is not available here; operator messages stay text only'); }
+    return;
+  }
+  try {
+    const file = await speaker.speak(row.text.slice(0, SPEECH_MAX_CHARS));
+    io.to(projectId).emit('chat', db.chat.setAudio(row.id, { audioUrl: `/audio/${file}` }));
+  } catch (e) { console.warn(`speech: chat ${row.id}: ${e.message}`); }
+}
 app.get('/api/projects/:id/chat', projectOr404, (req, res) => res.json(db.chat.list(req.params.id, { after: Number(req.query.after) || 0, limit: Math.min(500, Number(req.query.limit) || 100) })));
 app.post('/api/projects/:id/chat', projectOr404, (req, res) => {
   const text = String(req.body?.text || '').trim().slice(0, 2000);
@@ -582,6 +598,7 @@ app.post('/api/projects/:id/chat', projectOr404, (req, res) => {
   const row = db.chat.add(req.params.id, { session: req.body?.session ? String(req.body.session).slice(0, 40) : null, role: req.body?.role === 'visitor' ? 'visitor' : 'operator', text, status: 'done' });
   io.to(req.params.id).emit('chat', row);
   res.status(201).json(row);
+  if (req.body?.speak === true && row.role === 'operator') speakRow(req.params.id, row);
 });
 app.post('/api/projects/:id/chat/audio', projectOr404, audioUpload.single('audio'), (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'audio file is required' });
