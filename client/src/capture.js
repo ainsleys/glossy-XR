@@ -17,7 +17,7 @@ import { MARKER_RADIUS, QUIET_PEAK, SILENT_PEAK } from './config.js';
 import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus, headAim, nearObjects, stopAll } from './playback.js';
 import {
   VISITOR, scene, camera, rig, renderer, listener, hud, log, ls, project, xrHands,
-  handsPresent, handsSummary, recordMode, cloudOn, currentQuestion, qIndex, stepQuestion, crosshair, cursor, talkMode,
+  handsPresent, handsSummary, recordMode, cloudOn, currentQuestion, qIndex, stepQuestion, crosshair, cursor, talkMode, speakVolume,
 } from './main.js';
 
 // The microphone is asked for here, on the flat page, in the gesture that ticks
@@ -340,7 +340,7 @@ async function endRecording(reason = 'release', { detach = false } = {}) {
 // of the annotations, posted as audio, transcribed by the server, shown on the
 // chat panel. While one records, clips stand down (no voice start, no pinch).
 let messaging = null, msgQuiet = 0;
-const MSG_STOP_MS = 1500, MSG_MIN_MS = 700;
+const MSG_STOP_MS = 1500, MSG_MIN_MS = 700, TALK_STOP_MS = 2500, TALK_MSG_MAX_MS = 45_000;   // talk mode waits 2.5 s: 1.5 s split the wearer's slow sentences in two (21 Dec 2026)
 // Show the chat panel from now, for CHAT_SHOW_MS or CHAT_MS_PER_WORD for each word of the newest line, whichever is longer.
 function showChat() {
   const newest = chatPanel.messages[chatPanel.messages.length - 1];
@@ -368,33 +368,52 @@ function onChat(m, { history = false } = {}) {
 // the scene's listener, so it is heard in the headset's own earphones. A reply waits while a message records, so it
 // is not recorded into it. From the moment a reply starts loading until TALK_HOLD_MS after it ends, sessionCapture
 // starts nothing (talkHeld), so the reply coming back through the microphone is not taken for the wearer.
-const TALK_HOLD_MS = 500;
-const replyLoader = new THREE.AudioLoader();
-const spoken = { ids: new Set(), queue: [], count: 0, lastId: null, sound: null, loading: false, until: 0 };
-const talkHeld = (now) => spoken.loading || !!spoken.sound || now < spoken.until;
+// The hold-off must end even when the reply does not: a load is given up after TALK_LOAD_MS (the fetch is aborted, and
+// updateTalk clears the flag in case decoding hangs), and a reply that has not ended TALK_END_SLACK_MS after its length
+// (a suspended audio context never fires the end) is stopped and cleared. Otherwise the wearer would go unheard.
+const TALK_HOLD_MS = 500, TALK_LOAD_MS = 10_000, TALK_END_SLACK_MS = 2000;
+const spoken = { ids: new Set(), queue: [], count: 0, lastId: null, sound: null, loading: 0, endBy: 0, until: 0 };   // loading: performance.now() when the load began, 0 when none
+const talkHeld = (now) => !!spoken.loading || !!spoken.sound || now < spoken.until;
+function endReply(sound, now) {
+  if (spoken.sound !== sound) return;
+  spoken.sound = null; spoken.until = now + TALK_HOLD_MS;
+}
+async function loadReply(url) {
+  const r = await fetch(url, { signal: AbortSignal.timeout(TALK_LOAD_MS) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return listener.context.decodeAudioData(await r.arrayBuffer());
+}
 function updateTalk(now) {
+  if (spoken.loading && now - spoken.loading > TALK_LOAD_MS + 500) spoken.loading = 0;   // the abort should have done this
+  if (spoken.sound && now > spoken.endBy) {
+    const sound = spoken.sound; log('chat:spoken-stuck', { id: spoken.lastId, context: listener.context.state });
+    try { if (sound.isPlaying) sound.stop(); sound.disconnect(); } catch {}
+    endReply(sound, now);
+  }
   if (!spoken.queue.length || spoken.loading || spoken.sound || messaging || starting || recorder.stopping) return;
   const m = spoken.queue.shift();
-  spoken.loading = true;
+  const began = spoken.loading = now;
   if (recOpts.via === 'session' && noteRunning()) { releaseAt = now; endRecording('playback'); }   // a note begun before talk mode was turned on
   else if (listening()) dropListening();
-  replyLoader.load(m.audioUrl, (buffer) => {
-    spoken.loading = false;
-    if (listener.context.state === 'suspended') listener.context.resume();
+  loadReply(m.audioUrl).then((buffer) => {
+    if (spoken.loading !== began) return;                       // given up on already
+    spoken.loading = 0;
+    if (listener.context.state === 'suspended') listener.context.resume().catch(() => {});
     stopAll('reply');                                           // a note that is playing stops first
     const sound = new THREE.Audio(listener);
     sound.setBuffer(buffer);
-    sound.onEnded = () => { sound.isPlaying = false; sound.disconnect(); if (spoken.sound === sound) { spoken.sound = null; spoken.until = performance.now() + TALK_HOLD_MS; } };
-    spoken.sound = sound;
+    sound.setVolume(speakVolume());
+    sound.onEnded = () => { sound.isPlaying = false; sound.disconnect(); endReply(sound, performance.now()); };
+    spoken.sound = sound; spoken.endBy = performance.now() + buffer.duration * 1000 + TALK_END_SLACK_MS;
     sound.play();
     spoken.count++; spoken.lastId = m.id;
     log('chat:spoken', { id: m.id, ms: Math.round(buffer.duration * 1000) });
-  }, undefined, (e) => { spoken.loading = false; log('chat:spoken-failed', { id: m.id, error: String(e?.message || e) }); });
+  }).catch((e) => { if (spoken.loading === began) spoken.loading = 0; log('chat:spoken-failed', { id: m.id, error: String(e?.message || e) }); });
 }
 
 // Talk mode: a voice the always-on recording hears becomes a message to the laptop instead of a note. The listening
 // clip that heard it goes on as the message, so the first words, which came before the voice was known to be one, are
-// in it. From here the message flow takes over: updateMessage ends it at a pause of MSG_STOP_MS and endMessage sends it.
+// in it. From here the message flow takes over: updateMessage ends it at a pause of TALK_STOP_MS and endMessage sends it.
 function listeningToMessage(now) {
   poseStop(); handTrace.stop(); resetRecordingUi(); voicedReset();
   if (cursor.userData.kind) cursorAs(null);
@@ -449,7 +468,12 @@ const toggleMessage = () => (messaging ? endMessage() : beginMessage());
 function updateMessage(now) {
   if (!messaging || !recorder.isRecording || !levelNode) return;
   const lvl = measureLevel();
-  if (lvl < VOICE_STOP) { if (!msgQuiet) msgQuiet = now; else if (now - msgQuiet > MSG_STOP_MS && now - messaging.startedAt > MSG_MIN_MS) endMessage(); }
+  // A talk-mode message is begun by the always-on recording, which measures pauses above the room's own level
+  // (sess.vStop); a fixed level never saw a pause in a noisy room. It is also capped at TALK_MSG_MAX_MS: it is sent,
+  // and a voice that goes on begins the next message as soon as the always-on recording listens again.
+  const talk = messaging.via === 'talk', stop = talk ? Math.max(VOICE_STOP, sess.vStop) : VOICE_STOP;
+  if (talk && now - messaging.startedAt > TALK_MSG_MAX_MS) { log('chat:cap', { ms: Math.round(now - messaging.startedAt) }); endMessage(); return; }
+  if (lvl < stop) { if (!msgQuiet) msgQuiet = now; else if (now - msgQuiet > (talk ? TALK_STOP_MS : MSG_STOP_MS) && now - messaging.startedAt > MSG_MIN_MS) endMessage(); }
   else msgQuiet = 0;
 }
 function aimChat(source) {
@@ -757,6 +781,6 @@ export {
   micState, readyMic, reopenMic, level, levelNode, measureLevel, updateLevel, recorder, attachLevel,
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
   beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
-  messaging, onChat, spoken, updateTalk, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
+  messaging, onChat, spoken, talkHeld, updateTalk, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
   wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
 };

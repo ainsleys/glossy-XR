@@ -34,6 +34,14 @@ export const HOLD = {
   stillV: 0.03,        // m/s: below this the thumb is still
   speedMs: 150,        // speed is measured over this window: the joints jitter by a millimetre a frame, so frame-to-frame speed is mostly noise
   restTau: 1.0,        // s: the rest follows a still thumb inside the dead zone with this time constant
+  // The band of plausible rests along the finger. The rest is taken and follows the thumb only inside it: no first rest
+  // is taken while the thumb is still outside it, and a thumb parked outside it leaves the rest where it was. On 21 Dec 2026 in the
+  // headset the rest followed the wearer's thumb to where it parked at the ends of the finger (left up to 77 mm, right
+  // 66 mm). From there her relaxed left thumb at 52 mm read as turn-left for 15.5 s on end, and her right thumb could
+  // not reach rest + 15 mm for forward. Her rests on the 18 Dec check were 39 to 55 mm; the band holds those and
+  // little more. A first rest outside the band is not put at its edge: a relaxed open hand rests the thumb near 20 mm
+  // (the emulated hand does), and a rest put at 35 mm read it at once as a held command, turn-left or back.
+  restAlongMin: 35 * MM, restAlongMax: 58 * MM,
   gapMs: 400,          // a tracking gap longer than this starts the rest again
   deadAlong: 12 * MM, deadAcross: 15 * MM,
   offMax: 80 * MM,     // farther from the finger: the sample is skipped
@@ -50,7 +58,7 @@ export const HOLD = {
   fwdOn: 15 * MM, fwdFull: 35 * MM,               // forward: along >= rest + 15 mm, full at + 35 mm (TUNED from 20 and 45)
   backOn: 12 * MM, backTuck: 20 * MM, backDeep: 25 * MM, backFull: 35 * MM,   // back: along <= rest - 12 mm and (tucked 20 mm toward the palm or along <= rest - 25 mm), full at - 35 mm
   backDeepAcross: 0,   // the deep route also needs the thumb not to have gone away from the palm (TUNED)
-  turnRightOn: 20 * MM, turnLeftOn: 12 * MM,      // turn: 'along' reader
+  turnRightOn: 15 * MM, turnLeftOn: 12 * MM,      // turn: 'along' reader. Turn right at + 15 mm, as forward (was 20): from the band's top at 58 mm, + 20 mm was past her held tip at 74 to 75 mm
   acrossOn: 25 * MM, acrossFull: 45 * MM, acrossAlong: 15 * MM,   // turn: 'across' reader
   turnFull: 25 * MM,   // 'along' reader: amount reaches 1 this far past its gate
 };
@@ -94,7 +102,7 @@ export class ThumbHold {
     const calm = now - t0 >= k.speedMs * 0.5 && Math.hypot(along - a0, across - c0) / ((now - t0) / 1000) < k.onsetStillV;
     if (calm) { if (!this.stillSince) this.stillSince = now; } else this.stillSince = 0;
     if (!this.rest) {
-      if (!still) { this.init.length = 0; return this.reading(); }   // the first rest is 400 ms of a still thumb
+      if (!still || along < k.restAlongMin || along > k.restAlongMax) { this.init.length = 0; return this.reading(); }   // the first rest is 400 ms of a still thumb inside the band
       this.init.push([now, along, across]);
       if (now - this.init[0][0] < k.initMs) return this.reading();
       this.rest = { along: median(this.init.map((s) => s[1])), across: median(this.init.map((s) => s[2])) }; this.init.length = 0;
@@ -130,10 +138,12 @@ export class ThumbHold {
     // the rest follows the thumb only while it is still, inside the dead zone and nothing is read
     if (this.cmd === 'none' && still && inside && dtS > 0) {
       const f = 1 - Math.exp(-dtS / k.restTau);
-      this.rest.along += (along - this.rest.along) * f; this.rest.across += (across - this.rest.across) * f;
+      if (along >= k.restAlongMin && along <= k.restAlongMax) this.rest.along = this.inBand(this.rest.along + (along - this.rest.along) * f);   // a thumb parked outside the band leaves the rest
+      this.rest.across += (across - this.rest.across) * f;
     }
     return this.reading();
   }
+  inBand(along) { return Math.min(this.k.restAlongMax, Math.max(this.k.restAlongMin, along)); }
   stop() { this.cmd = 'none'; this.amount = 0; this.held = false; this.since = 0; this.insideSince = 0; this.pending = null; }
   /** Whether the thumb has gone past the dead zone on the far side from where `cmd` is read. */
   crossed(cmd, da) {

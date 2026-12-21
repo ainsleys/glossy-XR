@@ -340,15 +340,31 @@ test('hold mode: the right thumb held toward the tip glides along the gaze and s
   expect(moves[0]).toBeCloseTo(went, 1); expect(moves[1]).toBeCloseTo(-back, 1);
 });
 
-test('hold mode: the left thumb held toward the tip snaps a turn right at once and again every 600 ms', async ({ page, request }) => {
+test('hold mode: the left thumb held toward the tip snaps one turn right per hold; with turnRepeat on, again every 600 ms', async ({ page, request }) => {
   await handsInHeadset(page, request, 'xr-hold-turn', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both', holdTurn: 'along' });
+  expect(await page.isChecked('#turnRepeat')).toBe(false);                            // one snap per hold is the default (21 Dec 2026)
   await thumb(page, 'left', REST_L);
   await page.waitForTimeout(800);
   const r0 = (await rigPose(page)).rot;
+  const turned = async () => Math.round((await rigPose(page)).rot - r0);
   await thumb(page, 'left', { ...REST_L, along: 0.07 });                              // 30 mm toward the tip
-  await expect.poll(async () => Math.round((await rigPose(page)).rot - r0), { intervals: [20] }).toBe(-30);   // turned right: the rig's yaw falls
+  await expect.poll(turned, { intervals: [20] }).toBe(-30);                           // turned right: the rig's yaw falls
+  await page.waitForTimeout(1500);
+  expect(await turned()).toBe(-30);                                                    // held on: no second snap
+  await thumb(page, 'left', REST_L);
+  await expect.poll(() => page.evaluate(() => window.__glossy.hold.left?.cmd)).toBe('none');
+  await thumb(page, 'left', { ...REST_L, along: 0.07 });                              // let go and held again: the next snap
+  await expect.poll(turned, { intervals: [20] }).toBe(-60);
+  await page.waitForTimeout(1500);
+  expect(await turned()).toBe(-60);
+  await thumb(page, 'left', REST_L);
+  await expect.poll(() => page.evaluate(() => window.__glossy.hold.left?.cmd)).toBe('none');
+  // turnRepeat restores the repeat: a snap at once and again every 600 ms while held
+  await page.evaluate(() => { const c = document.querySelector('#turnRepeat'); c.checked = true; c.dispatchEvent(new Event('change')); });
+  await thumb(page, 'left', { ...REST_L, along: 0.07 });
+  await expect.poll(turned, { intervals: [20] }).toBe(-90);
   const t1 = Date.now();
-  await expect.poll(async () => Math.round((await rigPose(page)).rot - r0), { intervals: [20] }).toBe(-60);
+  await expect.poll(turned, { intervals: [20] }).toBe(-120);
   const gap = Date.now() - t1;
   expect(gap).toBeGreaterThan(400); expect(gap).toBeLessThan(900);                     // the second snap 600 ms after the first
   await thumb(page, 'left', REST_L);
@@ -359,7 +375,8 @@ test('hold mode: the left thumb held toward the tip snaps a turn right at once a
   expect(Math.abs(Math.round(r2 - r0) % 30)).toBe(0);
   const events = await holdEvents(page, request, 'xr-hold-turn');
   expect(events.filter((e) => e.kind === 'move' && e.data.kind === 'turn').every((e) => e.data.by === -30)).toBe(true);
-  expect(events.filter((e) => e.kind === 'input:hold').map((e) => [e.data.hand, e.data.edge, e.data.cmd])).toEqual([['left', 'begin', 'turn-right'], ['left', 'end', 'turn-right']]);
+  expect(events.filter((e) => e.kind === 'input:hold').map((e) => [e.data.hand, e.data.edge, e.data.cmd])).toEqual([0, 1, 2].flatMap(() => [['left', 'begin', 'turn-right'], ['left', 'end', 'turn-right']]));
+  expect(events.find((e) => e.kind === 'setting' && e.data.turnRepeat === true)).toBeTruthy();
 });
 
 test('hold mode: the tracked joints feed the reader on every frame, and the first-time hints speak of holds', async ({ page, request }) => {
@@ -379,7 +396,7 @@ test('hold mode: the tracked joints feed the reader on every frame, and the firs
   expect(await hintOf(page)).not.toContain(t('hint.travel'));
 });
 
-test('hold mode: the body turning under still hands is not a hand jump: a held turn keeps snapping and neither rest is taken again', async ({ page, request }) => {
+test('hold mode: the body turning under still hands is not a hand jump: three held turns snap and neither rest is taken again', async ({ page, request }) => {
   // The wrists are watched for jumps in the rig's space. In world space a snap moves a hand 0.4 m from the head by 2 to 4
   // cm a frame, which reset the readers, took the left rest at the held tip and ended the turn.
   await handsInHeadset(page, request, 'xr-hold-snap', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both', holdTurn: 'along' });
@@ -388,16 +405,19 @@ test('hold mode: the body turning under still hands is not a hand jump: a held t
   await page.waitForTimeout(1200);                                                     // the right hand's rest from its own joints, the left's from the injected thumb
   const before = await page.evaluate(() => window.__glossy.hold.resets);
   const r0 = (await rigPose(page)).rot;
-  await thumb(page, 'left', { ...REST_L, along: 0.07 });
-  await expect.poll(async () => Math.round((await rigPose(page)).rot - r0), { timeout: 8000, intervals: [20] }).toBe(-90);   // three snaps in a row, each glide turning the rig under the hands
-  expect(await page.evaluate(() => window.__glossy.hold.left?.cmd)).toBe('turn-right');
-  await thumb(page, 'left', REST_L);
-  await expect.poll(() => page.evaluate(() => window.__glossy.hold.left?.cmd)).toBe('none');
+  // three holds, one snap each (one snap per hold since 21 Dec 2026), each glide turning the rig under the hands
+  for (const n of [1, 2, 3]) {
+    await thumb(page, 'left', { ...REST_L, along: 0.07 });
+    await expect.poll(async () => Math.round((await rigPose(page)).rot - r0), { timeout: 8000, intervals: [20] }).toBe(-30 * n);
+    expect(await page.evaluate(() => window.__glossy.hold.left?.cmd)).toBe('turn-right');
+    await thumb(page, 'left', REST_L);
+    await expect.poll(() => page.evaluate(() => window.__glossy.hold.left?.cmd)).toBe('none');
+  }
   const after = await page.evaluate(() => window.__glossy.hold.resets);
   expect(after.right).toBe(before.right);
   expect(after.left).toBe(before.left);
   const events = await holdEvents(page, request, 'xr-hold-snap');
-  expect(events.filter((e) => e.kind === 'input:hold' && e.data.hand === 'left').map((e) => e.data.edge)).toEqual(['begin', 'end']);
+  expect(events.filter((e) => e.kind === 'input:hold' && e.data.hand === 'left').map((e) => e.data.edge)).toEqual(['begin', 'end', 'begin', 'end', 'begin', 'end']);
 });
 
 test('hold mode: the headset labels and the slide detector move nothing, and are still logged', async ({ page, request }) => {
@@ -2396,6 +2416,7 @@ test('in the headset, talk mode: an operator message sent with speak: true gets 
   expect(row.audioUrl).toBe(null);                             // the text goes out at once; the audio follows
   await expect.poll(async () => (await chatRows(request, project)).find((r) => r.id === row.id)?.audioUrl, { timeout: 10_000 }).toMatch(/^\/audio\/.+\.m4a$/);
   await expect.poll(() => page.evaluate(() => window.__glossy.chat.spoken), { timeout: 10_000 }).toMatchObject({ count: 1, lastId: row.id, playing: true });
+  expect((await page.evaluate(() => window.__glossy.chat.spoken)).volume).toBeCloseTo(0.6, 5);   // the speakVolume setting's default, as the reply's gain
   await mic(true);                                             // the person talks over the reply: nothing records until it is over
   await page.waitForFunction(() => !window.__glossy.chat.spoken.playing, null, { timeout: 20_000, polling: 20 });
   await expect.poll(() => listeningToMessage(page), { timeout: 10_000 }).toBe(true);   // and after it the voice begins a message
@@ -2413,4 +2434,52 @@ test('in the headset, talk mode: an operator message sent with speak: true gets 
   expect(await page.evaluate(() => window.__glossy.chat.messages.find((m) => m.role === 'operator')?.text)).toMatch(/hear you/);
   await page.waitForTimeout(1000);
   expect(await page.evaluate(() => window.__glossy.chat.spoken.count)).toBe(1);   // the row came twice (text, then audio); spoken once
+});
+
+test('in the headset, talk mode: a reply whose audio never arrives does not keep the wearer unheard; the next message begins within about 12 s', async ({ page, request }) => {
+  test.skip(process.platform !== 'darwin' || !fs.existsSync('/usr/bin/say'), 'needs the macOS say command on the serving machine');
+  test.setTimeout(120_000);
+  await page.route(/\/audio\/[^/?]+\.m4a$/, () => new Promise(() => {}));   // the reply's audio: the request is never answered
+  const { project, mic, events } = await alwaysRecording(page, request, 'xr-talk-hang', '&talk=1');
+  await mic(false);
+  await page.waitForTimeout(2500);
+  await expect.poll(() => listeningToMessage(page), { timeout: 10_000 }).toBe(false);
+  const row = await (await request.post(`${API}/api/projects/${project.id}/chat`, { data: { text: 'Can you hear me?', speak: true } })).json();
+  await expect.poll(async () => (await chatRows(request, project)).find((r) => r.id === row.id)?.audioUrl, { timeout: 10_000 }).toMatch(/\.m4a$/);
+  const t0 = Date.now();
+  await mic(true);                                             // the wearer talks while the reply hangs
+  await expect.poll(() => listeningToMessage(page), { timeout: 15_000, intervals: [100] }).toBe(true);
+  const waited = Date.now() - t0;
+  console.log(`hung reply: message began ${waited} ms after its audio URL arrived`);
+  expect(waited).toBeLessThan(12_500);
+  const ev = await events();
+  expect(ev.find((e) => e.kind === 'chat:spoken-failed')?.data).toMatchObject({ id: row.id });
+  expect(ev.some((e) => e.kind === 'chat:spoken')).toBe(false);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+test('in the headset, talk mode: a steady tone above the pause level does not hold a message open; it is sent at 45 s', async ({ page, request }) => {
+  test.setTimeout(150_000);
+  // The microphone is a sine tone the test turns on and off: silent at first, so the page takes the room as quiet,
+  // then at about 0.28 on the page's meter, above the fixed pause level of 0.06, without a break.
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const ctx = new AudioContext(), osc = ctx.createOscillator(), gain = ctx.createGain(), out = ctx.createMediaStreamDestination();
+      osc.frequency.value = 220; gain.gain.value = 0; osc.connect(gain).connect(out); osc.start();
+      window.__tone = (on) => { gain.gain.value = on ? 0.1 : 0; };
+      return out.stream;
+    };
+  });
+  const { events } = await alwaysRecording(page, request, 'xr-talk-cap', '&talk=1');
+  await page.waitForTimeout(2500);
+  expect(await listeningToMessage(page)).toBe(false);
+  await page.evaluate(() => window.__tone(true));
+  await expect.poll(() => listeningToMessage(page), { timeout: 10_000 }).toBe(true);
+  await expect.poll(async () => (await events()).some((e) => e.kind === 'chat:sent'), { timeout: 70_000, intervals: [1000] }).toBe(true);
+  const ev = await events();
+  const cap = ev.find((e) => e.kind === 'chat:cap'), sent = ev.find((e) => e.kind === 'chat:sent');
+  console.log(`tone: chat:cap at ${cap?.data.ms} ms, message ${sent.data.ms} ms`);
+  expect(cap.data.ms).toBeGreaterThanOrEqual(45_000);
+  expect(cap.data.ms).toBeLessThan(46_000);
+  expect(sent.data.ms).toBeGreaterThanOrEqual(45_000);
 });

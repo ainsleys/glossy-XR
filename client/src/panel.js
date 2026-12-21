@@ -8,7 +8,7 @@
 import * as THREE from 'three';
 import { unclearReason } from '../../shared/text.js';
 import { t, num, plural, LANGS } from '../../shared/strings.js';
-import { recorder, micState, noteRunning, listening, sess, starting, level, messaging } from './capture.js';
+import { recorder, micState, noteRunning, listening, sess, starting, level, messaging, talkHeld } from './capture.js';
 import { hoverId, nearId, playingId, refreshIdleStatus } from './playback.js';
 import {
   hud, renderer, camera, VISITOR, captured, recordMode, handsPresent, questions, currentQuestion, qIndex, project,
@@ -301,7 +301,7 @@ const LISTEN_GRACE_MS = 3000;
 let listenSeenAt = 0;
 function listeningSign() {
   const may = renderer.xr.isPresenting && recordMode() === 'session' && !!project && !!hud.author.value.trim() && hud.consent.checked && micState === 'ready' && sess.hands;   // the conditions sessionCapture records under
-  const others = !!playingId || ('speechSynthesis' in window && (speechSynthesis.speaking || speechSynthesis.pending)) || !!messaging || sess.hold;   // as in sessionCapture
+  const others = !!playingId || ('speechSynthesis' in window && (speechSynthesis.speaking || speechSynthesis.pending)) || !!messaging || sess.hold || talkHeld(performance.now());   // as in sessionCapture
   if (!may || noteRunning() || others) { listenSeenAt = 0; return false; }
   if (listening()) listenSeenAt = performance.now();
   return !!listenSeenAt && performance.now() - listenSeenAt < LISTEN_GRACE_MS;

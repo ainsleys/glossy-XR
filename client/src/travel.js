@@ -449,10 +449,12 @@ function updateDesktopMove(dt) {
 // The thumb held on the index finger, read every frame from the tracked joints by shared/thumb-hold.js; the headset's
 // labels and the slide detector are logged and do not drive. The right thumb moves: held toward the fingertip glides
 // along the line of sight at the moment the hold began, drawn back and tucked toward the palm glides back. The left
-// thumb turns: 30 degree snaps when the command begins and every 600 ms while it is held, or a smooth turn with the
-// turnSmooth setting. A bar beside each index finger shows the reading.
+// thumb turns: one 30 degree snap when the command begins, so another snap needs the thumb let go and held again; the
+// turnRepeat setting adds a snap every 600 ms while it is held, and turnSmooth turns smoothly instead. Repeating snaps
+// were the default until 21 Dec 2026, when the wearer found them very disorienting. A bar beside each index finger
+// shows the reading.
 const HOLD_FWD = 1.0, HOLD_BACK = 0.6, HOLD_RAMP_S = 0.3;    // m/s at amount 1; seconds from standstill to full speed and back
-const HOLD_SNAP_MS = 600, HOLD_SMOOTH_DEG = 45;             // a snap every 600 ms while held; smooth: degrees a second at amount 1
+const HOLD_SNAP_MS = 600, HOLD_SMOOTH_DEG = 45;             // with turnRepeat, a snap every 600 ms while held; smooth: degrees a second at amount 1
 const hold = {
   reader: { left: null, right: null }, turn: null,           // the readers, made again when the turn setting changes
   inject: { left: null, right: null },                        // the dev handle's thumb position, in place of the joints'
@@ -550,9 +552,9 @@ function updateHold(dt, now) {
     if (tsign) { const d = tsign * L.amount * HOLD_SMOOTH_DEG * dt; turnNow(d); hold.smoothDeg += d; learned.turn = true; }
     else if (hold.smoothDeg) { log('move', { kind: 'turn', by: +hold.smoothDeg.toFixed(1), smooth: true }); hold.smoothDeg = 0; }
   } else if (tsign) {
-    // once when the command begins, then every 600 ms only while its gate is met: not while the thumb sits between the
-    // gate and the dead zone, where the command is still on but asks for nothing
-    if (hold.began.left === now || (L.held && now - hold.snapAt >= HOLD_SNAP_MS)) { hold.snapAt = now; turnRig(tsign * TURN_DEG); }
+    // once when the command begins; with turnRepeat, again every 600 ms but only while its gate is met: not while the
+    // thumb sits between the gate and the dead zone, where the command is still on but asks for nothing
+    if (hold.began.left === now || (hud.turnRepeat.checked && L.held && now - hold.snapAt >= HOLD_SNAP_MS)) { hold.snapAt = now; turnRig(tsign * TURN_DEG); }
   }
 }
 function resetHold() {

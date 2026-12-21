@@ -53,3 +53,16 @@ test('without say the speaker reports itself unavailable', async () => {
   const execFile = (cmd, args, opts, cb) => setImmediate(() => cb(Object.assign(new Error(`spawn ${cmd} ENOENT`), { code: 'ENOENT' }), '', ''));
   assert.equal(await createSpeaker({ dir, execFile }).available(), false);
 });
+
+test('when ffmpeg fails, the half-written file is removed and the error passes on', async () => {
+  const calls = [];
+  const execFile = (cmd, args, opts, cb) => {
+    calls.push(cmd);
+    if (cmd === 'ffmpeg') { fs.writeFileSync(args.at(-1), 'partial'); return setImmediate(() => cb(new Error('exit 1'), '', 'Invalid data')); }
+    setImmediate(() => cb(null, '', ''));
+  };
+  const before = fs.readdirSync(dir).length;
+  await assert.rejects(createSpeaker({ dir, execFile, voice: '' }).speak('Hello.'), /ffmpeg failed: Invalid data/);
+  assert.deepEqual(calls, ['say', 'ffmpeg']);
+  assert.equal(fs.readdirSync(dir).length, before);
+});

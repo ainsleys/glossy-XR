@@ -38,7 +38,8 @@ export function createSpeaker({ dir, voice = process.env.GLOSSY_TTS_VOICE || '',
     const id = randomUUID(), aiff = path.join(tmpDir, `glossy-say-${id}.aiff`), file = `${id}.m4a`;
     try {
       await run('say', [...(voice ? ['-v', voice] : []), '-o', aiff, '--', text]);
-      await run(ffmpeg, ['-v', 'error', '-y', '-i', aiff, '-ac', '1', '-ar', '22050', '-c:a', 'aac', '-b:a', '48k', path.join(dir, file)]);
+      try { await run(ffmpeg, ['-v', 'error', '-y', '-i', aiff, '-ac', '1', '-ar', '22050', '-c:a', 'aac', '-b:a', '48k', path.join(dir, file)]); }
+      catch (e) { await fsp.unlink(path.join(dir, file)).catch(() => {}); throw e; }   // no half-written file left in the audio folder
       return file;
     } finally { await fsp.unlink(aiff).catch(() => {}); }
   }
