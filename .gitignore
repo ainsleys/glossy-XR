@@ -1,7 +1,10 @@
 node_modules
 dist/
+# Everything under data/ is a session's records: the database, audio, traces, checks, models uploaded to a project.
+# Only the folder marker is tracked, so a careless `git add -A` in a checkout that has held a headset session stages nothing private.
+data/*
+!data/audio/
 data/audio/*
-data/annotations.json
 !data/audio/.gitkeep
 .DS_Store
 test-results/
