@@ -71,10 +71,14 @@ test('time without a reading too short to matter leaves a pass, and never saves 
   assert.equal(await frameRateLine(secs(5, 60)), 'frame rate: 0.0% of 5.0 s at 72 frames or more, 5.0 s under: FAIL (bar 95%)');
 });
 
-test('the headset asleep is known by its stopped clock, and is left out', async () => {
-  assert.equal(await frameRateLine([...secs(99, 90), vr(90, { after: 216, slept: 6700 })]), 'frame rate: 100.0% of 100.0 s at 72 frames or more, 0.0 s under: PASS (bar 95%); headset asleep for 215.0 s');
-  // three seconds apart is not sleep: clocks are set right now and then
-  assert.match(await frameRateLine([...secs(99, 90), vr(90, { after: 216, slept: 3 })]), /UNSURE \(bar 95%\); 215\.0 s without a reading$/);
+test('sleep is read from the date and is not time in VR; the page\'s own time around it is time without a reading', async () => {
+  // hung for 40 s, then taken off and asleep for five minutes: the hang still stops a pass
+  assert.equal(await frameRateLine([...secs(99, 90), vr(90, { after: 41, slept: 300 })]), 'frame rate: 100.0% of 100.0 s at 72 frames or more, 0.0 s under: UNSURE (bar 95%); 40.0 s without a reading; the headset slept for 300.0 s');
+  // asleep almost at once
+  assert.equal(await frameRateLine([...secs(99, 90), vr(90, { after: 4, slept: 6700 })]), 'frame rate: 100.0% of 100.0 s at 72 frames or more, 0.0 s under: PASS (bar 95%); 3.0 s without a reading; the headset slept for 6700.0 s');
+  assert.match(await frameRateLine([...secs(99, 90), vr(90, { after: 4, slept: 6 })]), /; the headset slept for 6\.0 s$/);
+  // clocks are set right now and then: three seconds is not sleep
+  assert.match(await frameRateLine([...secs(99, 90), vr(90, { after: 4, slept: 3 })]), /PASS \(bar 95%\); 3\.0 s without a reading$/);
 });
 
 test('only time in VR counts: from entering to leaving, each time', async () => {
@@ -83,16 +87,22 @@ test('only time in VR counts: from entering to leaving, each time', async () => 
   // left and entered again after 15 s
   assert.equal(await frameRateLine([start, ...secs(9, 90), end, { ...start, after: 15 }, vr(60), end], { raw: true }), 'frame rate: 90.0% of 10.0 s at 72 frames or more, 1.0 s under: FAIL (bar 95%)');
   // entered twice with no leaving logged between: that time is not known
-  assert.match(await frameRateLine([start, ...secs(9, 90), { ...start, after: 15 }, ...secs(9, 90), end], { raw: true }), /100\.0% of 18\.0 s .*UNSURE \(bar 95%\); 15\.0 s without a reading$/);
+  assert.match(await frameRateLine([start, ...secs(9, 90), { ...start, after: 15 }, ...secs(9, 90), end], { raw: true }), /100\.0% of 18\.0 s .*UNSURE \(bar 95%\); 15\.0 s without a reading; an end of VR is not in the log$/);
   // readings outside VR, which the page logs while a note runs
-  assert.equal(await frameRateLine([...secs(9, 90), vr(30), ...Array.from({ length: 50 }, () => vr(20, { presenting: false }))]), 'frame rate: 90.0% of 10.0 s at 72 frames or more, 1.0 s under: FAIL (bar 95%)');
+  assert.equal(await frameRateLine([start, ...secs(9, 90), vr(30), end, ...Array.from({ length: 50 }, () => vr(20, { presenting: false }))], { raw: true }), 'frame rate: 90.0% of 10.0 s at 72 frames or more, 1.0 s under: FAIL (bar 95%)');
   assert.equal(await frameRateLine([vr(20, { presenting: false })], { raw: true }), undefined);
 });
 
-test('a session in VR with no reading, a log that stops in VR, and a log cut at the limit do not pass', async () => {
+test('a session in VR with no reading, a log without the start or the end of VR, and a log cut at the limit do not pass', async () => {
   assert.equal(await frameRateLine([start, { ...end, after: 20 }], { raw: true }), 'frame rate: no reading: UNSURE (bar 95%); 20.0 s without a reading');
-  assert.equal(await frameRateLine([start, ...secs(99, 90)], { raw: true }), 'frame rate: 100.0% of 99.0 s at 72 frames or more, 0.0 s under: UNSURE (bar 95%); the log stops in VR');
-  assert.match(await frameRateLine([start, ...secs(99, 90), { kind: 'record:end', after: 20 }], { raw: true }), /UNSURE \(bar 95%\); 20\.0 s without a reading; the log stops in VR$/);
+  assert.equal(await frameRateLine([start, ...secs(99, 90)], { raw: true }), 'frame rate: 100.0% of 99.0 s at 72 frames or more, 0.0 s under: UNSURE (bar 95%); an end of VR is not in the log');
+  assert.match(await frameRateLine([start, ...secs(99, 90), { kind: 'record:end', after: 20 }], { raw: true }), /UNSURE \(bar 95%\); 20\.0 s without a reading; an end of VR is not in the log$/);
   assert.equal(await frameRateLine([start, ...secs(99, 90), { kind: 'session:end' }], { raw: true }), 'frame rate: 100.0% of 99.0 s at 72 frames or more, 0.0 s under: PASS (bar 95%)');
+  // the end was lost with a minute of readings, and a note runs at the page afterwards
+  assert.match(await frameRateLine([start, ...secs(100, 90), vr(20, { after: 60, presenting: false })], { raw: true }), /UNSURE \(bar 95%\); 60\.0 s without a reading; an end of VR is not in the log$/);
+  // the same, and VR entered again later: the time at the page is not time in VR
+  assert.match(await frameRateLine([start, ...secs(100, 90), vr(20, { presenting: false }), vr(20, { after: 600, presenting: false }), start, ...secs(10, 90), end], { raw: true }), /under: UNSURE \(bar 95%\); an end of VR is not in the log$/);
+  // the start was lost
+  assert.equal(await frameRateLine([...secs(100, 90), end], { raw: true }), 'frame rate: 100.0% of 100.0 s at 72 frames or more, 0.0 s under: UNSURE (bar 95%); a start of VR is not in the log');
   assert.match(await frameRateLine(secs(99, 90), { listed: 50_000 }), /UNSURE \(bar 95%\); only the first 102 of 50000 events were read$/);
 });

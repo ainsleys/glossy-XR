@@ -12,8 +12,9 @@
 // logs its rate about once a second, but only while it draws, and a batch of events that could not be sent is lost. So
 // time in VR without a reading may have been slow (a freeze), or not (the headset was off, or the log is incomplete):
 // it is shown, and the line says UNSURE when the measured time passes and would not if all of that time had been slow.
-// The headset asleep is known, because its clock stops: that time is shown and left out. A log that stops in VR, or that
-// is cut at the API's limit, does not pass either. The exit code does not change with any of it.
+// While the headset sleeps the page's clock stops, so sleep is no part of that time; it is read from the date and shown.
+// A log with the start or the end of a stay in VR missing, or cut at the API's limit, does not pass either. A stay that
+// was lost whole leaves no mark, and the line cannot know of it. The exit code does not change with any of this.
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, all) => (a.startsWith('--') ? [a.slice(2), all[i + 1] && !all[i + 1].startsWith('--') ? all[i + 1] : true] : [])).filter((x) => x.length));
 const API = args.api || process.env.GLOSSY_API || 'http://localhost:3000';
@@ -25,24 +26,25 @@ const count = (xs, f) => xs.reduce((m, x) => { const k = f(x); m[k] = (m[k] || 0
 const FPS_BAR = 72, FPS_SHARE = 0.95;                       // 72 frames a second is the bar for a session in a headset
 const GAP_MS = 2000;                                         // readings further apart than this have time without a reading between them
 const ASLEEP_MS = 5000;                                      // the date moved this much more than the page's clock did: the headset slept
-/** Milliseconds in VR at FPS_BAR or more, under it, without a reading, and with the headset asleep; and whether the log stops in VR. */
+/** Milliseconds in VR at FPS_BAR or more, under it, and without a reading; how long the headset slept; and whether the log misses the start or the end of a stay in VR. */
 function frameTime(events) {
-  const n = { over: 0, under: 0, none: 0, asleep: 0, open: false };
+  const n = { over: 0, under: 0, none: 0, asleep: 0, noStart: false, noEnd: false };
   let last = null;                                           // the reading before this one, or the start of VR
-  const missing = (ms, e) => { n[Date.parse(e.at) - Date.parse(last.at) - (e.t - last.t) > ASLEEP_MS ? 'asleep' : 'none'] += ms; };
+  const missing = (ms, e) => { n.none += ms; const slept = Date.parse(e.at) - Date.parse(last.at) - (e.t - last.t); if (slept > ASLEEP_MS) n.asleep += slept; };
   const close = (e) => { if (last && e.t - last.t > GAP_MS) missing(e.t - last.t, e); last = null; };
   for (const e of events) {
-    if (e.kind === 'xr:start') { close(e); last = e; }
-    if (e.kind === 'xr:end' || e.kind === 'session:end') close(e);
-    if (e.kind !== 'stats') continue;
-    if (!e.data?.presenting) { last = null; continue; }
-    const gap = last ? e.t - last.t : 1000, ms = gap > GAP_MS ? 1000 : gap;   // after a gap a reading speaks for its last second
+    const reading = e.kind === 'stats', inVr = reading && !!e.data?.presenting;
+    if (last && (e.kind === 'xr:start' || (reading && !inVr))) n.noEnd = true;
+    if (e.kind === 'xr:start' || e.kind === 'xr:end' || e.kind === 'session:end' || (reading && !inVr)) close(e);
+    if (e.kind === 'xr:start') last = e;
+    if (!inVr) continue;
+    if (!last) n.noStart = true;
+    const gap = last ? e.t - last.t : 1000, ms = gap > GAP_MS ? 1000 : gap;   // after a gap a reading is counted for one second, and the rest of the gap as not known
     if (gap > GAP_MS) missing(gap - ms, e);
     n[!Number.isFinite(e.data.fps) ? 'none' : e.data.fps >= FPS_BAR ? 'over' : 'under'] += ms;
     last = e;
   }
-  n.open = !!last;
-  if (last) close(events.at(-1));
+  if (last) { n.noEnd = true; close(events.at(-1)); }
   return n;
 }
 const fmtCount = (m) => Object.entries(m).map(([k, v]) => `${k} ${v}`).join(', ') || 'none';
@@ -108,10 +110,10 @@ for (const s of sessions) {
   if (st.length || xr.length) {
     const f = frameTime(ev), measured = f.over + f.under, cut = s.events > ev.length;
     const passes = (slow) => f.over > 0 && f.over >= FPS_SHARE * (f.over + slow);
-    const verdict = !measured ? 'UNSURE' : !passes(f.under) ? 'FAIL' : passes(f.under + f.none) && !f.open && !cut ? 'PASS' : 'UNSURE';
+    const verdict = !measured ? 'UNSURE' : !passes(f.under) ? 'FAIL' : passes(f.under + f.none) && !f.noStart && !f.noEnd && !cut ? 'PASS' : 'UNSURE';
     // the share is cut, not rounded, so a line that fails never reads 95.0%
     const line = [`${measured ? `${(Math.floor((1000 * f.over) / measured) / 10).toFixed(1)}% of ${secs(measured)} at ${FPS_BAR} frames or more, ${secs(f.under)} under` : 'no reading'}: ${verdict} (bar ${100 * FPS_SHARE}%)`,
-      f.none && `${secs(f.none)} without a reading`, f.asleep && `headset asleep for ${secs(f.asleep)}`, f.open && 'the log stops in VR', cut && `only the first ${ev.length} of ${s.events} events were read`];
+      f.none && `${secs(f.none)} without a reading`, f.asleep && `the headset slept for ${secs(f.asleep)}`, f.noStart && 'a start of VR is not in the log', f.noEnd && 'an end of VR is not in the log', cut && `only the first ${ev.length} of ${s.events} events were read`];
     console.log(`   frame rate: ${line.filter(Boolean).join('; ')}`);
   }
   const plays = of('play:start'), asks = of('question:ask'), errors = of('error');
