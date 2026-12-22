@@ -22,7 +22,7 @@
 //   'along'   toward the tip = turn right, toward the knuckle = turn left (the earlier mapping of the finger's ends);
 //   'across'  across the finger either way = turn right, across with the thumb drawn toward the knuckle = turn left
 //             (what the wearer did when asked to show a turn).
-// Which one she uses is her choice, to be made after both are scored on her hands (test/embodied/hold-over-check.mjs)
+// Which one she uses is her choice, to be made after both are scored on her hands (by the hold-over-check script of the measurement harness, kept outside this repository)
 // and tried in the headset.
 //
 // Constants marked TUNED were set by scoring the 18 Dec 2026 check: the forward gate is 15 mm, not 20, because her held
@@ -214,7 +214,7 @@ export class ThumbHold {
   }
 }
 
-// One hand's reader as the page feeds it (client/src/travel.js updateHold, and test/embodied/hold-over-check.mjs). The
+// One hand's reader as the page feeds it (client/src/travel.js updateHold, and the harness's hold-over-check script). The
 // rest is taken again whenever the hand may have come back somewhere else: when it is tracked again after being lost
 // for longer than the reader's gap (400 ms; a frame or two lost keeps the hold), and when its wrist jumps more than
 // HAND_JUMP_M between frames. The wrist must be given in the body's own space (the rig's, in the page), so that the
