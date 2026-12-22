@@ -9,10 +9,11 @@
 // --events prints every event of the chosen sessions after the summary, one per line.
 //
 // The frame rate line passes when at least FPS_SHARE of the time in VR ran at FPS_BAR frames a second or more. The page
-// logs its rate about once a second, but only while it draws. So a gap that ends in a slow reading was a freeze, or the
-// headset was off, and the log does not say which: the share counts it as slow, and the line says UNSURE when leaving
-// it out would change the answer. Other time without a reading is left out of the share and shown. The exit code does
-// not change with any of it.
+// logs its rate about once a second, but only while it draws, and a batch of events that could not be sent is lost. So
+// time in VR without a reading may have been slow (a freeze), or not (the headset was off, or the log is incomplete):
+// it is shown, and the line says UNSURE when the measured time passes and would not if all of that time had been slow.
+// The headset asleep is known, because its clock stops: that time is shown and left out. A log that stops in VR, or that
+// is cut at the API's limit, does not pass either. The exit code does not change with any of it.
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, all) => (a.startsWith('--') ? [a.slice(2), all[i + 1] && !all[i + 1].startsWith('--') ? all[i + 1] : true] : [])).filter((x) => x.length));
 const API = args.api || process.env.GLOSSY_API || 'http://localhost:3000';
@@ -22,25 +23,26 @@ const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
 const median = (xs) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
 const count = (xs, f) => xs.reduce((m, x) => { const k = f(x); m[k] = (m[k] || 0) + 1; return m; }, {});
 const FPS_BAR = 72, FPS_SHARE = 0.95;                       // 72 frames a second is the bar for a session in a headset
-const GAP_MS = 2000;                                         // readings further apart than this have a gap between them
-/** Milliseconds in the headset at FPS_BAR or more, under it, in gaps that ended in a slow reading, and without a reading. */
+const GAP_MS = 2000;                                         // readings further apart than this have time without a reading between them
+const ASLEEP_MS = 5000;                                      // the date moved this much more than the page's clock did: the headset slept
+/** Milliseconds in VR at FPS_BAR or more, under it, without a reading, and with the headset asleep; and whether the log stops in VR. */
 function frameTime(events) {
-  const n = { over: 0, under: 0, gap: 0, none: 0 };
-  let last = null;                                           // when the reading before this one was logged, or VR began
-  const close = (t) => { if (last !== null) n.none += t - last; last = null; };
+  const n = { over: 0, under: 0, none: 0, asleep: 0, open: false };
+  let last = null;                                           // the reading before this one, or the start of VR
+  const missing = (ms, e) => { n[Date.parse(e.at) - Date.parse(last.at) - (e.t - last.t) > ASLEEP_MS ? 'asleep' : 'none'] += ms; };
+  const close = (e) => { if (last && e.t - last.t > GAP_MS) missing(e.t - last.t, e); last = null; };
   for (const e of events) {
-    if (e.kind === 'xr:start') { close(e.t); last = e.t; }
-    if (e.kind === 'xr:end') close(e.t);
+    if (e.kind === 'xr:start') { close(e); last = e; }
+    if (e.kind === 'xr:end' || e.kind === 'session:end') close(e);
     if (e.kind !== 'stats') continue;
     if (!e.data?.presenting) { last = null; continue; }
-    const ms = last === null ? 1000 : e.t - last, good = e.data.fps >= FPS_BAR;
-    last = e.t;
-    if (!Number.isFinite(e.data.fps)) n.none += ms;
-    else if (ms <= GAP_MS) n[good ? 'over' : 'under'] += ms;
-    else if (good) { n.over += 1000; n.none += ms - 1000; }   // the rate of its last second: at a good rate all along, there would have been readings
-    else n.gap += ms;
+    const gap = last ? e.t - last.t : 1000, ms = gap > GAP_MS ? 1000 : gap;   // after a gap a reading speaks for its last second
+    if (gap > GAP_MS) missing(gap - ms, e);
+    n[!Number.isFinite(e.data.fps) ? 'none' : e.data.fps >= FPS_BAR ? 'over' : 'under'] += ms;
+    last = e;
   }
-  if (events.length) close(events.at(-1).t);
+  n.open = !!last;
+  if (last) close(events.at(-1));
   return n;
 }
 const fmtCount = (m) => Object.entries(m).map(([k, v]) => `${k} ${v}`).join(', ') || 'none';
@@ -103,11 +105,14 @@ for (const s of sessions) {
     const lv = st.map((e) => e.data.level).filter(Number.isFinite);
     console.log(`   in VR (${st.length} readings, about one a second): fps median ${median(fps)}, min ${Math.min(...fps)}; hands tracked: left ${pct(L.seen, L.of)} of ${Math.round(L.of / Math.max(1, median(fps) || 1))} s present, right ${pct(R.seen, R.of)}; longest full loss: left ${lossRuns('l')} s, right ${lossRuns('r')} s; mic level max ${Math.max(...lv, 0)}, median ${median(lv)}`);
   }
-  if (st.length) {
-    const f = frameTime(ev), slow = f.under + f.gap, s = (ms) => Math.round(ms / 1000), passes = (ms) => f.over >= FPS_SHARE * (f.over + ms);
-    const verdict = !(f.over + slow) ? 'FAIL' : passes(slow) ? 'PASS' : f.over && passes(f.under) ? 'UNSURE' : 'FAIL';
+  if (st.length || xr.length) {
+    const f = frameTime(ev), measured = f.over + f.under, cut = s.events > ev.length;
+    const passes = (slow) => f.over > 0 && f.over >= FPS_SHARE * (f.over + slow);
+    const verdict = !measured ? 'UNSURE' : !passes(f.under) ? 'FAIL' : passes(f.under + f.none) && !f.open && !cut ? 'PASS' : 'UNSURE';
     // the share is cut, not rounded, so a line that fails never reads 95.0%
-    console.log(`   frame rate: ${f.over + slow ? `${(Math.floor((1000 * f.over) / (f.over + slow)) / 10).toFixed(1)}% of ${s(f.over + slow)} s at ${FPS_BAR} frames or more, ${s(slow)} s under` : 'no reading'}: ${verdict} (bar ${100 * FPS_SHARE}%)${f.gap ? `; ${s(f.gap)} s of it in gaps: a freeze, or the headset was off` : ''}${s(f.none) ? `; ${s(f.none)} s without a reading` : ''}`);
+    const line = [`${measured ? `${(Math.floor((1000 * f.over) / measured) / 10).toFixed(1)}% of ${secs(measured)} at ${FPS_BAR} frames or more, ${secs(f.under)} under` : 'no reading'}: ${verdict} (bar ${100 * FPS_SHARE}%)`,
+      f.none && `${secs(f.none)} without a reading`, f.asleep && `headset asleep for ${secs(f.asleep)}`, f.open && 'the log stops in VR', cut && `only the first ${ev.length} of ${s.events} events were read`];
+    console.log(`   frame rate: ${line.filter(Boolean).join('; ')}`);
   }
   const plays = of('play:start'), asks = of('question:ask'), errors = of('error');
   if (plays.length || asks.length) console.log(`   played ${plays.length} clip${plays.length === 1 ? '' : 's'}${plays.filter((e) => e.data?.hands).length ? ` (${plays.filter((e) => e.data?.hands).length} with ghost hands)` : ''}; asked ${asks.length} question${asks.length === 1 ? '' : 's'}`);
