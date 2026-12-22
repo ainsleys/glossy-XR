@@ -104,5 +104,9 @@ test('a session in VR with no reading, a log without the start or the end of VR,
   assert.match(await frameRateLine([start, ...secs(100, 90), vr(20, { presenting: false }), vr(20, { after: 600, presenting: false }), start, ...secs(10, 90), end], { raw: true }), /under: UNSURE \(bar 95%\); an end of VR is not in the log$/);
   // the start was lost
   assert.equal(await frameRateLine([...secs(100, 90), end], { raw: true }), 'frame rate: 100.0% of 100.0 s at 72 frames or more, 0.0 s under: UNSURE (bar 95%); a start of VR is not in the log');
+  // the start was lost with every reading of that stay; a later one is whole
+  assert.match(await frameRateLine([{ ...end, after: 70 }, { ...start, after: 5 }, ...secs(100, 90), end], { raw: true }), /under: UNSURE \(bar 95%\); a start of VR is not in the log$/);
+  // a page that closes in VR may log the end of the session first
+  assert.match(await frameRateLine([start, ...secs(100, 90), { kind: 'session:end' }, { ...end, after: 0 }], { raw: true }), /under: PASS \(bar 95%\)$/);
   assert.match(await frameRateLine(secs(99, 90), { listed: 50_000 }), /UNSURE \(bar 95%\); only the first 102 of 50000 events were read$/);
 });
