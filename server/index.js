@@ -650,6 +650,11 @@ app.get('/api/export', (_req, res) => {
   res.json({ exportedAt: new Date().toISOString(), schema: 'glossy-xr/all/0.4', projects: db.projects.list().map(exportProject) });
 });
 
+// Optional extensions: any server/ext-*.js beside this file (none in this repository) may add routes. A measurement
+// harness lays one over a checkout for its own pages and is taken out again afterwards. Loaded before the production
+// catch-all and the error handler, so an extension's GET routes are reached and its errors answer as JSON.
+for (const f of fs.readdirSync(__dirname).filter((n) => /^ext-.*\.js$/.test(n)).sort()) (await import(`./${f}`)).default?.(app, { DATA_DIR });
+
 // serve the built client in production
 if (process.env.NODE_ENV === 'production') {
   const dist = path.join(ROOT, 'dist');
@@ -677,10 +682,6 @@ io.on('connection', (socket) => {
 });
 
 for (const a of db.annotations.listByTranscriptStatus('pending')) queueTranscription(a);
-
-// Optional extensions: any server/ext-*.js beside this file (none in this repository) may add routes. A measurement
-// harness lays one over a checkout for its own pages and is taken out again afterwards.
-for (const f of fs.readdirSync(__dirname).filter((n) => /^ext-.*\.js$/.test(n)).sort()) (await import(`./${f}`)).default?.(app, { DATA_DIR });
 
 server.listen(PORT, () => {
   console.log(`glossy-xr server on http://localhost:${PORT}  (${db.projects.list().length} projects, data in ${DATA_DIR})`);
