@@ -38,7 +38,7 @@ Order of work: T1 mutation (old settings) → sweep the candidates and choose �
 
 T1. Sweep at the old configuration first (3180 ms, current sentence, 25 ms steps): misses reported in detected mode (004 found about 52/142 at 50 ms steps), proving the tool sees the defect; plus the replay agreement figure (R1b). Then sweep every candidate; the chosen one meets R2's acceptance. All outputs in the pull request.
 
-T2. E2e: `npx playwright test test/turkish.spec.js --repeat-each=10` passes 10/10 at the chosen configuration, run from the main checkout (`/Users/ainsleys/xr-annotation/glossy-xr` on this branch via a worktree whose name does not contain "turkish").
+T2. E2e: `npx playwright test test/turkish.spec.js --repeat-each=10` passes 10/10 at the chosen configuration, run from a checkout of this branch whose folder name does not contain "turkish".
 
 T3. R4: in the worktree named `…/turkish-test`, `npx playwright test --list` lists `turkish.spec.js` under `chromium-tr` only and every other spec under `chromium` only. Mutation: restore the old patterns there: the listing shows every spec under `chromium-tr`. (Naming the spec file on the command line does not exercise R4; only `--list` or a full run does.)
 

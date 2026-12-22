@@ -651,7 +651,7 @@ test('in the headset: the panel says how to travel, "closer" shows only on the w
   await page.evaluate(() => { const d = window.__xr; d.position.set(0, 1.6, 0.6); const p = -0.35; d.quaternion.set(Math.sin(p / 2), 0, 0, Math.cos(p / 2)); d.hands.left.position.set(-0.3, 1.0, 0.4); });
   // the hint under the status line names both things a person can do
   await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.drawn.hint)).toContain(t('hint.leaveMic'));
-  expect(await page.evaluate(() => window.__glossy.xrPanel.drawn.hint)).toContain(t('hint.travel'));
+  expect(await page.evaluate(() => window.__glossy.xrPanel.drawn.hint)).toContain(t('hint.holdTravel'));   // hold is the default way to travel, and the hint is the one for the way in force
   // a left hand held in view, about 30 cm from the mouth and still: no request to bring the microphone closer
   await page.evaluate(() => window.__xr.hands.left.position.set(-0.2, 1.3, 0.3));
   await page.waitForTimeout(2500);
@@ -1906,7 +1906,7 @@ test('in the headset, always recording: the name prompt gives way to the usual h
   await expect.poll(hint, { timeout: 10_000 }).toBe(t('hint.sayName'));
   await expect.poll(hint, { timeout: 40_000, intervals: [1000] }).toContain(t('hint.leaveSession'));
   expect(await hint()).not.toContain(t('hint.sayName'));
-  expect(await hint()).toContain(t('hint.travel'));
+  expect(await hint()).toContain(t('hint.holdTravel'));   // hold is the default way to travel
 });
 
 test('in the headset, always recording: a saved note carries the mean and peak level of its voiced part and the room\'s level, and so does its export', async ({ page, request }) => {
