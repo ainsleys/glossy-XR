@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // A readable summary of the session log for one project: what each client
 // session did, how recording went by source, how often the tracker lost each
-// hand, frame rate, microphone level. Reads the API (default :3000).
+// hand, frame rate (with a pass or fail line, below), microphone level. Reads the API (default :3000).
 //
 //   node scripts/session-report.mjs --project <id> [--api http://localhost:3000] [--session <id>] [--events]
 //   node scripts/session-report.mjs --list [--api …]           the projects and how many sessions each has
 //
 // --events prints every event of the chosen sessions after the summary, one per line.
+//
+// The frame rate line passes when at least FPS_SHARE of the seconds in VR ran at FPS_BAR frames or more. A second whose
+// stats event carries no frame rate is left out of the share and counted on the line. The exit code does not change with it.
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, all) => (a.startsWith('--') ? [a.slice(2), all[i + 1] && !all[i + 1].startsWith('--') ? all[i + 1] : true] : [])).filter((x) => x.length));
 const API = args.api || process.env.GLOSSY_API || 'http://localhost:3000';
@@ -15,6 +18,7 @@ const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : '–');
 const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
 const median = (xs) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
 const count = (xs, f) => xs.reduce((m, x) => { const k = f(x); m[k] = (m[k] || 0) + 1; return m; }, {});
+const FPS_BAR = 72, FPS_SHARE = 0.95;                       // 72 frames a second is the bar for a session in a headset
 const fmtCount = (m) => Object.entries(m).map(([k, v]) => `${k} ${v}`).join(', ') || 'none';
 
 if (args.list || !args.project) {
@@ -74,6 +78,12 @@ for (const s of sessions) {
     const lossRuns = (side) => { let run = 0, worst = 0; for (const e of st) { const h = e.data.hands?.[side]; if (h && h.of && h.seen === 0) { run++; worst = Math.max(worst, run); } else run = 0; } return worst; };
     const lv = st.map((e) => e.data.level).filter(Number.isFinite);
     console.log(`   in VR (${st.length} s): fps median ${median(fps)}, min ${Math.min(...fps)}; hands tracked: left ${pct(L.seen, L.of)} of ${Math.round(L.of / Math.max(1, median(fps) || 1))} s present, right ${pct(R.seen, R.of)}; longest full loss: left ${lossRuns('l')} s, right ${lossRuns('r')} s; mic level max ${Math.max(...lv, 0)}, median ${median(lv)}`);
+  }
+  if (st.length) {
+    const fps = st.map((e) => e.data.fps).filter(Number.isFinite), under = fps.filter((f) => f < FPS_BAR).length, missing = st.length - fps.length;
+    const share = fps.length ? (fps.length - under) / fps.length : 0;
+    // the share is cut, not rounded, so a line that fails never reads 95.0%
+    console.log(`   frame rate: ${fps.length ? `${(Math.floor(1000 * share) / 10).toFixed(1)}% of ${fps.length} s at ${FPS_BAR} frames or more, ${under} s under: ${share >= FPS_SHARE ? 'PASS' : 'FAIL'}` : 'no second with a reading: FAIL'} (bar ${100 * FPS_SHARE}%)${missing ? `; ${missing} s without a reading` : ''}`);
   }
   const plays = of('play:start'), asks = of('question:ask'), errors = of('error');
   if (plays.length || asks.length) console.log(`   played ${plays.length} clip${plays.length === 1 ? '' : 's'}${plays.filter((e) => e.data?.hands).length ? ` (${plays.filter((e) => e.data?.hands).length} with ghost hands)` : ''}; asked ${asks.length} question${asks.length === 1 ? '' : 's'}`);
