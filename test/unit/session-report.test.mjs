@@ -46,19 +46,35 @@ test('seconds outside the headset do not count, and seconds with no reading are 
 });
 
 test('a session with no frame rate at all fails, and one never in the headset has no line', async () => {
-  assert.equal(await frameRateLine([vr(null)]), 'frame rate: no second with a reading: FAIL (bar 95%); 1 s without a reading');
+  assert.equal(await frameRateLine([vr(null)]), 'frame rate: no reading: FAIL (bar 95%); 1 s without a reading');
   assert.equal(await frameRateLine([vr(20, { presenting: false })]), undefined);
 });
 
-test('a freeze counts for as long as it lasted, not as one reading', async () => {
-  // 95 good seconds and five freezes of 10 s: 95 of 145
-  assert.equal(await frameRateLine([...secs(95, 90), ...Array.from({ length: 5 }, () => vr(3, { after: 10 }))]), 'frame rate: 65.5% of 145 s at 72 frames or more, 50 s under: FAIL (bar 95%)');
+test('a freeze counts for as long as it lasted, not as one reading, and a longer one never scores better', async () => {
+  // 95 good seconds and five freezes of 10 s: 95 of 145. Leaving the gaps out would make it 100%, so the line does not decide.
+  assert.equal(await frameRateLine([...secs(95, 90), ...Array.from({ length: 5 }, () => vr(3, { after: 10 }))]), 'frame rate: 65.5% of 145 s at 72 frames or more, 50 s under: UNSURE (bar 95%); 50 s of it in gaps: a freeze, or the headset was off');
+  assert.equal(await frameRateLine([...secs(99, 90), vr(3, { after: 300 })]), 'frame rate: 24.8% of 399 s at 72 frames or more, 300 s under: UNSURE (bar 95%); 300 s of it in gaps: a freeze, or the headset was off');
+  // it decides when both ways give the same answer
+  assert.match(await frameRateLine([...secs(199, 90), vr(3, { after: 5 })]), /^frame rate: 97\.5% of 204 s .*: PASS \(bar 95%\); 5 s of it in gaps/);
+  assert.match(await frameRateLine([...secs(90, 90), ...secs(10, 60), vr(3, { after: 5 })]), /^frame rate: 85\.7% of 105 s .*: FAIL \(bar 95%\); 5 s of it in gaps/);
 });
 
-test('time with the headset off is left out of the share and shown', async () => {
-  // back on after five minutes: the first reading is either that of its last second or an average over the whole gap
+test('readings a little late weigh as long as they took', async () => {
+  // 95 s good and 7.45 s slow is 92.7%; counted as readings it would be 95.0%
+  assert.equal(await frameRateLine([...secs(95, 90), ...Array.from({ length: 5 }, () => vr(40, { after: 1.49 }))]), 'frame rate: 92.7% of 102 s at 72 frames or more, 7 s under: FAIL (bar 95%)');
+});
+
+test('a gap that ends in a good reading is time without a reading', async () => {
   assert.equal(await frameRateLine([...secs(99, 90), vr(90, { after: 300 })]), 'frame rate: 100.0% of 100 s at 72 frames or more, 0 s under: PASS (bar 95%); 299 s without a reading');
-  assert.equal(await frameRateLine([...secs(99, 90), vr(0, { after: 300 })]), 'frame rate: 99.0% of 100 s at 72 frames or more, 1 s under: PASS (bar 95%); 299 s without a reading');
-  // left and entered again: the time between two headset sessions is not a freeze
-  assert.equal(await frameRateLine([...secs(9, 90), { kind: 'xr:end' }, { kind: 'xr:start', after: 15 }, vr(60)]), 'frame rate: 90.0% of 10 s at 72 frames or more, 1 s under: FAIL (bar 95%)');
+});
+
+test('the time from entering VR to the first reading counts, and so does the time from the last one to leaving', async () => {
+  const start = { kind: 'xr:start' }, end = (after) => ({ kind: 'xr:end', after });
+  // a freeze of 10 s right after entering
+  assert.equal(await frameRateLine([start, vr(3, { after: 10 }), ...secs(95, 90)]), 'frame rate: 90.4% of 105 s at 72 frames or more, 10 s under: UNSURE (bar 95%); 10 s of it in gaps: a freeze, or the headset was off');
+  // a reading 0.1 s after entering is of the page before it, and weighs 0.1 s
+  assert.equal(await frameRateLine([start, vr(20, { after: 0.1 }), ...secs(10, 90)]), 'frame rate: 99.0% of 10 s at 72 frames or more, 0 s under: PASS (bar 95%)');
+  assert.equal(await frameRateLine([start, ...secs(10, 90), end(10)]), 'frame rate: 100.0% of 10 s at 72 frames or more, 0 s under: PASS (bar 95%); 10 s without a reading');
+  // left and entered again: the time between two headset sessions is neither
+  assert.equal(await frameRateLine([start, ...secs(9, 90), end(0), { kind: 'xr:start', after: 15 }, vr(60)]), 'frame rate: 90.0% of 10 s at 72 frames or more, 1 s under: FAIL (bar 95%)');
 });
