@@ -511,26 +511,6 @@ app.get('/api/projects/:id/traces/:session', projectOr404, (req, res) => {
   res.type('application/x-ndjson').sendFile(path.resolve(file), { dotfiles: 'allow' });   // as the session-audio route: GLOSSY_DATA may be relative or under a dot directory
 });
 
-// Thumb checks: client/check.html walks a seated wearer through a fixed list of thumb holds and logs, every frame, the
-// head, both hands' 25 joints and the prompt shown. The page posts a batch every second; each batch is appended as NDJSON
-// to <data>/checks/<id>.ndjson, where the page makes the id (check-<time>). Not tied to a project. Read back with GET and
-// summarised by test/embodied/check-report.mjs.
-const CHECK_DIR = path.join(DATA_DIR, 'checks');
-const checkFile = (id) => path.join(CHECK_DIR, `${String(id).replace(/[^a-z0-9-]/gi, '').slice(0, 60)}.ndjson`);
-app.post('/api/checks/:id', (req, res) => {
-  const { frames } = req.body || {};
-  if (!Array.isArray(frames) || !frames.length) return res.status(400).json({ error: 'frames are required' });
-  if (!/^check-[a-z0-9-]{1,54}$/i.test(req.params.id)) return res.status(400).json({ error: 'the id is check-<time>' });   // 60 characters at most, so the file name is the id itself
-  fs.mkdirSync(CHECK_DIR, { recursive: true });
-  fs.appendFileSync(checkFile(req.params.id), frames.map((f) => JSON.stringify(f)).join('\n') + '\n');
-  res.status(202).json({ stored: frames.length });
-});
-app.get('/api/checks/:id', (req, res) => {
-  const file = checkFile(req.params.id);
-  if (!fs.existsSync(file)) return res.status(404).json({ error: 'no check with that id' });
-  res.type('application/x-ndjson').sendFile(path.resolve(file), { dotfiles: 'allow' });   // as the traces route
-});
-
 // Session audio: the whole of a headset session's microphone, sent by the page in pieces while it runs and appended
 // to one file per part under <data>/session-audio/<project>/. A part is one unbroken stretch of recording; `t0` is the page's clock
 // (the `t` of the trace frames and the session log) when the part began, and `wall` the time of day, so speech can be
@@ -669,6 +649,11 @@ app.get('/api/export', (_req, res) => {
   res.setHeader('Content-Disposition', 'attachment; filename="glossy-all.json"');
   res.json({ exportedAt: new Date().toISOString(), schema: 'glossy-xr/all/0.4', projects: db.projects.list().map(exportProject) });
 });
+
+// Optional extensions: any server/ext-*.js beside this file (none in this repository) may add routes. A measurement
+// harness lays one over a checkout for its own pages and is taken out again afterwards. Loaded before the production
+// catch-all and the error handler, so an extension's GET routes are reached and its errors answer as JSON.
+for (const f of fs.readdirSync(__dirname).filter((n) => /^ext-.*\.js$/.test(n)).sort()) (await import(`./${f}`)).default?.(app, { DATA_DIR });
 
 // serve the built client in production
 if (process.env.NODE_ENV === 'production') {
