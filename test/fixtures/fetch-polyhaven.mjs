@@ -1,7 +1,7 @@
 // Downloads the Poly Haven models and textures that test/fixtures/assemble-interiors.mjs places, once each, and checks
 // every file against the md5 that Poly Haven's API gives for it.
 //
-//   node test/fixtures/fetch-polyhaven.mjs --assets ~/xr-annotation/test-assets/polyhaven
+//   node test/fixtures/fetch-polyhaven.mjs --assets <assets folder>
 //
 // Models go to <assets>/models/<id>/ with the layout their .gltf expects (<id>_1k.gltf, <id>.bin, textures/*.jpg), at
 // the 1k texture size. Textures for the room shell go to <assets>/textures/<id>/<id>_diff_1k.jpg (the colour map only).

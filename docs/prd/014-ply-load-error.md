@@ -31,7 +31,7 @@ After `loadAsync` in `loadPly`: `const pos = geometry.attributes.position; if (!
 
 T1. In `test/formats.spec.js`, remove the `test.fail(true, …)` line and the "Known gap" comment block above "a .ply that is not a PLY is reported as a load error"; keep its assertion and add, inside one `page.evaluate`, `{ hasModel: !!e.model, error: e.error }` (a THREE object does not serialise), asserting `hasModel` false and `error` containing "not a PLY". Covers R1, R3. Mutation: remove the throw → the test fails (model set, error unset).
 
-T2. The existing PLY mesh and point-cloud tests in `formats.spec.js` still pass (R3), and the real-asset pass when `GLOSSY_TEST_ASSETS` is set (the bunny PLYs under `~/xr-annotation/test-assets`), run once by the implementer and recorded.
+T2. The existing PLY mesh and point-cloud tests in `formats.spec.js` still pass (R3), and the real-asset pass when `GLOSSY_TEST_ASSETS` is set (the bunny PLYs in the assets folder), run once by the implementer and recorded.
 
 ## Definition of done
 

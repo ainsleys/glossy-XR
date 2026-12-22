@@ -1,10 +1,10 @@
 // Two detailed, textured test interiors assembled from Poly Haven models (all CC0), each written as one GLB whose
 // furniture and objects are separate meshes with meaningful names.
 //
-//   node test/fixtures/fetch-polyhaven.mjs --assets ~/xr-annotation/test-assets/polyhaven      (once: the downloads)
-//   node test/fixtures/assemble-interiors.mjs --assets ~/xr-annotation/test-assets/polyhaven \
-//        --out ~/xr-annotation/test-assets/interiors [--only parlour|atelier]
-//   node test/fixtures/assemble-interiors.mjs --check ~/xr-annotation/test-assets/interiors/parlour ...   (reads a GLB back)
+//   node test/fixtures/fetch-polyhaven.mjs --assets <assets folder>      (once: the downloads)
+//   node test/fixtures/assemble-interiors.mjs --assets <assets folder> \
+//        --out <rooms folder> [--only parlour|atelier]
+//   node test/fixtures/assemble-interiors.mjs --check <rooms folder>/parlour ...   (reads a GLB back)
 //
 // For each room it writes <out>/<room>/<room>.glb, objects.json and README.md. The rooms are `parlour` (5 by 4 m, about
 // 30 objects) and `atelier` (a cluttered workroom 6 by 5 m, about 50 objects). The plans below say which model goes
