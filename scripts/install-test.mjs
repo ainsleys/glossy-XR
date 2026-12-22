@@ -19,8 +19,8 @@
 // itself is installed into the system's folders). The browser that looks at the page belongs to the checkout the
 // script runs from.
 //
-// What differs from a newcomer's first try. The code is the commit under test: of the README's own address it is only
-// checked that it can be cloned and holds this project. The ports are free ones, so a server that is already running is
+// What differs from a newcomer's first try. The code is the commit under test: the README's own clone command is only run
+// to see that it works and brings this project. The ports are free ones, so a server that is already running is
 // left alone: that the usual ports fit together, and are the ones the README names, is checked apart from that. Node is
 // this machine's: that it is new enough is checked, and the oldest version the README allows is not tried.
 
@@ -34,7 +34,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** A step that failed: which one, and why. */
-export class StepError extends Error { constructor(step, why) { super(`${step}: ${why}`); this.step = step; } }
+export class StepError extends Error { constructor(step, why) { super(`${step}: ${why}`); this.step = step; this.why = why; } }
 
 // ---- reading the README --------------------------------------------------------
 
@@ -61,6 +61,20 @@ export function cloneOf(command) {
   return { url: words[at], folder: words[at + 1] || words[at].split(/[/:]/).at(-1).replace(/\.git$/, '') };
 }
 
+/** Every local address and port that a text names, and whose it must be: the page's, the server's, or one of the two when the words do not say. */
+function portsIn(text, whose = null) {
+  const found = [], take = (of) => (m, port = '') => { found.push({ text: m.replace(/[.:;`]+$/, ''), port, of: whose || of(m) }); return ' '; };
+  text.replace(/https?:\/\/(?:localhost|127\.0\.0\.1|<[^>\s]+>)(?::(\d+))?[^\s`'",)]*/g, take((m) => (/\/\/[^/]+\/api\b/.test(m) ? 'server' : 'page')))
+    .replace(/\b(?:API|server) (?:on|at) (?:port )?`?:?(\d{2,5})\b/gi, take(() => 'server'))
+    .replace(/(?:(?<!\d):|\bport )(\d{4,5})\b/gi, take(() => null));
+  return found;
+}
+/** What is wrong with a port that the README names, given the ports that the page and the server use when nobody chooses; or null. */
+export function wrongPort(named, usual) {
+  const p = named.find((n) => (n.of ? n.port !== usual[n.of] : n.port !== usual.page && n.port !== usual.server));
+  return p ? `the README says "${p.text}"${p.of ? ` for the ${p.of}` : ''}; the page is on port ${usual.page} and the server on ${usual.server}` : null;
+}
+
 /** What the README asks a newcomer to do. Throws a StepError when it leaves out something they need. */
 export function readSteps(readme) {
   const run = section(readme, 'Run it');
@@ -71,13 +85,15 @@ export function readSteps(readme) {
   const clone = block.commands.find((c) => /^git clone\b/.test(c));
   if (!clone) throw new StepError('README', 'no "git clone" step under "Run it": it does not say how to get the code');
   if (!cloneOf(clone)) throw new StepError('README', `no address in "${clone}"`);
+  if (/^ssh:|^[^/]+@[^/]+:/.test(cloneOf(clone).url)) throw new StepError('README', `"${clone}" works only with a key that a newcomer does not have; give the https address`);
   const node = /Node (\d+)(?:\.(\d+))? or newer/.exec(run);
   if (!node) throw new StepError('README', 'it does not say which version of Node is needed ("Node X or newer")');
   const production = /\*\*Production:?\*\*:?\s*`([^`]+)`/.exec(run);
   if (!production) throw new StepError('README', 'no production command under "Run it" ("**Production:** `...`")');
+  const [last] = run.slice(production.index).split(/\n\s*\n/);   // the paragraph about production, where one process serves the page too
   return {
     setup: block.commands.slice(0, -1), start: block.commands.at(-1), url: block.url, node: node[2] ? `${node[1]}.${node[2]}` : node[1],
-    production: production[1], ports: [...new Set([...run.matchAll(/:(\d{4,5})\b/g)].map((m) => m[1]))],   // every port that the section names
+    production: production[1], ports: [...portsIn(run.replace(last, '')), ...portsIn(last, 'server')],
   };
 }
 
@@ -200,32 +216,32 @@ async function main() {
 
   let chromium;
   try { ({ chromium } = await import('@playwright/test')); } catch { console.error('This checkout has no Playwright to look at the page with: run npm install in it.'); return 2; }
-  let browser;
-  // Playwright's own handlers would end this process on Ctrl-C before the clone and its commands are cleared away
-  try { browser = await chromium.launch({ handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] }); }
-  catch (e) { console.error(`The test's own browser did not start: ${e.message.split('\n')[0]}\nInstall it with: npx playwright install chromium`); return 2; }
-
   const gitPath = which('git'), npmPath = [path.join(path.dirname(process.execPath), 'npm'), which('npm')].find((f) => f && fs.existsSync(f));
-  if (!gitPath || !npmPath) { console.error(`This machine has no ${gitPath ? 'npm' : 'git'}.`); await browser.close(); return 2; }
+  if (!gitPath || !npmPath) { console.error(`This machine has no ${gitPath ? 'npm' : 'git'}.`); return 2; }
 
   const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-install-')));
-  const home = path.join(top, 'home'), work = path.join(top, 'work'), bin = path.join(top, 'bin');
-  for (const d of [home, work, bin]) fs.mkdirSync(d);
+  const home = path.join(top, 'home'), work = path.join(top, 'work'), bin = path.join(top, 'bin'), tmp = path.join(top, 'tmp');
+  for (const d of [home, work, bin, tmp]) fs.mkdirSync(d);
   // A script that calls the program, not a link to it: npm from a version manager looks for its own files beside itself.
   for (const [name, file] of [['node', process.execPath], ['npm', npmPath], ['npx', path.join(path.dirname(npmPath), 'npx')], ['git', gitPath], ['ffmpeg', which('ffmpeg')]]) if (file && fs.existsSync(file)) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nexec '${file.replaceAll("'", `'\\''`)}' "$@"\n`, { mode: 0o755 });
+  // Playwright's own handlers would end this process on Ctrl-C before the clone and its commands are cleared away
+  const opening = chromium.launch({ handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   let stopping = null;
   const stop = () => (stopping ??= (async () => {
     for (const c of [...groups]) await end(c);
-    await browser.close().catch(() => {});
+    await opening.then((b) => b.close()).catch(() => {});
     if (args.keep) console.log(`  kept  ${top}`); else fs.rmSync(top, { recursive: true, force: true, maxRetries: 5 });
   })());
   const giveUp = () => { stopped = true; stop().finally(() => process.exit(2)); };
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, giveUp);   // not `once`: npm passes a Ctrl-C on a second time
   for (const s of ['uncaughtException', 'unhandledRejection']) process.on(s, (e) => { console.error(e); giveUp(); });
   for (const s of [process.stdout, process.stderr]) s.on('error', () => {});   // whoever read the output has gone (`| head`): carry on to the end and clear away
+  let browser;
+  try { browser = await opening; }
+  catch (e) { console.error(`The test's own browser did not start: ${e.message.split('\n')[0]}\nInstall it with: npx playwright install chromium`); await stop(); return 2; }
 
   try {
-    const env = cleanEnv(process.env, home, bin);
+    const env = { ...cleanEnv(process.env, home, bin), TMPDIR: tmp };   // npm and Node leave files in the temporary folder
     if (args['npm-cache']) env.npm_config_cache = path.resolve(args['npm-cache']);
     // The README is read from the commit under test before anything is cloned, because its first step is the clone. git
     // runs with the clean environment too: with GIT_DIR set, as in a hook, it would work on another repository than the one it is pointed at.
@@ -246,13 +262,13 @@ async function main() {
     let cwd = work;
     for (const command of steps.setup) {
       if (/^git clone\b/.test(command)) {
-        const { url, folder } = cloneOf(command);
-        const published = path.join(top, 'published.git');      // the latest commit at that address, without the files but for the one that is read
+        // As the README writes it, but light: the latest commit, without the files but for the one that is read.
+        const published = path.join(top, 'published'); fs.mkdirSync(published);
+        await runToEnd(command, command.replace(/^git clone/, 'git clone --quiet --bare --depth 1 --filter=blob:none'), { cwd: published, env }, 2 * 60_000).catch((e) => { throw new StepError(command, `it fails as it is written: ${e.why || e.message}`); });
         let name;
-        try { git('clone', '--quiet', '--bare', '--depth', '1', '--filter=blob:none', url, published); } catch (e) { throw new StepError(command, `the address cannot be cloned\n${tail(String(e.stderr || e.message))}`); }
-        try { name = JSON.parse(git('-C', published, 'show', 'HEAD:package.json')).name; } catch {}
+        try { name = JSON.parse(git('-C', path.join(published, fs.readdirSync(published)[0]), 'show', 'HEAD:package.json')).name; } catch {}
         if (name !== project.name) throw new StepError(command, `the address holds ${name ? `"${name}"` : 'something else'}, not "${project.name}"`);
-        await runToEnd(command, `git clone --quiet '${source}' '${folder}'`, { cwd, env });
+        await runToEnd(command, `git clone --quiet '${source}' '${cloneOf(command).folder}'`, { cwd, env });
         ok(`${command}  (the address holds this project; the code is the commit under test)`);
       } else if (command.startsWith('cd ')) {
         // name by name, with their case: the disk of a Mac or a Windows machine opens "glossy" for "Glossy", that of Linux does not
@@ -279,9 +295,9 @@ async function main() {
     // The usual ports, which the test moved: the page must be served where the README says, and look for its server where the server listens.
     const usual = await usualPorts({ cwd, env, top });
     if (!usual.server) throw new StepError('ports', 'the server ended before it opened a port');
-    if (usual.page !== readmeUrl.port) throw new StepError('ports', `the README says ${steps.url} and the page is served on port ${usual.page}`);
     if (usual.proxy.some((p) => p !== usual.server)) throw new StepError('ports', `the server listens on port ${usual.server} and the page looks for it on ${[...new Set(usual.proxy)].join(' and ')}`);
-    for (const port of steps.ports) if (port !== usual.page && port !== usual.server) throw new StepError('ports', `the README names port ${port} under "Run it", and the page is on ${usual.page} and the server on ${usual.server}`);
+    const wrong = wrongPort(steps.ports, usual);
+    if (wrong) throw new StepError('ports', wrong);
     ok(`usual ports: page ${usual.page}, server ${usual.server}, as in the README`);
 
     await useThePage('page', browser, url, api, dataDir);

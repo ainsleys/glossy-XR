@@ -40,15 +40,16 @@ const CASES = [
   ['page-ignores-the-address', edit('client/src/main.js', "new URLSearchParams(location.search).get('project')", 'null'), /FAIL: page: a project did not open by its address/],
   ['nothing-broken', () => {}, /^INSTALL PASS/m],
   ['readme-no-clone-step', edit(R, /^git clone .*\n/m, ''), /FAIL: README: no "git clone" step/],
-  ['readme-clone-address', edit(R, /^(git clone) \S+(\/[^/\s]+)$/m, '$1 file:///no/such/place$2'), /FAIL: git clone file:.*: the address cannot be cloned/],
+  ['readme-clone-address', edit(R, /^(git clone) \S+(\/[^/\s]+)$/m, '$1 file:///no/such/place$2'), /FAIL: git clone file:.*: it fails as it is written/],
+  ['readme-clone-option', edit(R, /^git clone /m, 'git clone --branch no-such-branch '), /FAIL: git clone --branch .*: it fails as it is written[^]*no-such-branch/],
   ['readme-address-of-another', edit(R, /^(git clone) \S+(\/[^/\s]+)$/m, '$1 file://OTHER$2'), /FAIL: git clone file:.*: the address holds "another-project"/, { otherProject: true }],
   ['readme-folder-case', edit(R, /^cd (.*)$/m, (m, f) => `cd ${f.toLowerCase()}`), /FAIL: cd .*: there is no folder/],
   ['readme-no-cd-step', edit(R, /^cd .*\n/m, ''), /FAIL: npm install: exit code[^]*package\.json/],
   ['readme-no-install-step', edit(R, /^npm install\n/m, ''), /FAIL: npm run dev: the command ended[^]*concurrently: (command )?not found/],
   ['readme-start-command', edit(R, /^npm run dev /m, 'npm run develop '), /FAIL: npm run develop: the command ended[^]*Missing script: "develop"/],
-  ['readme-page-port', edit(R, 'page on http://localhost:5173', 'page on http://localhost:5174'), /FAIL: ports: the README says .*5174/],
-  ['readme-api-port', edit(R, 'API on :3000', 'server on :3001'), /FAIL: ports: the README names port 3001/],
-  ['readme-port-in-a-sentence', edit(R, 'Then open http://localhost:5173', 'Then open http://localhost:5174'), /FAIL: ports: the README names port 5174/],
+  ['readme-page-port', edit(R, 'page on http://localhost:5173', 'page on http://localhost:5174'), /FAIL: ports: the README says "http:.*5174" for the page/],
+  ['readme-api-port', edit(R, 'API on :3000', 'server on :3001'), /FAIL: ports: the README says "server on :3001" for the server/],
+  ['readme-port-in-a-sentence', edit(R, 'Then open http://localhost:5173', 'Then open http://localhost:5174'), /FAIL: ports: the README says "http:.*5174" for the page/],
   ['readme-production-command', edit(R, 'npm run build && npm start', 'npm run build && npm run serve'), /FAIL: npm run build && npm run serve: the command ended[^]*Missing script: "serve"/],
   ['readme-node-version', edit(R, 'Node 22.13 or newer', 'Node 22.12 or newer'), /FAIL: Node: the README asks for 22.12 or newer and package.json for >=22.13/],
   ['server-port', edit('server/index.js', 'process.env.PORT || 3000', 'process.env.PORT || 3001'), /FAIL: ports: the server listens on port 3001 and the page looks for it on 3000/],
@@ -77,8 +78,15 @@ for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, async () => {
   fs.rmSync(top, { recursive: true, force: true }); process.exit(2);
 });
 
-/** Programs still running with a home folder under `folder`, as every program that the install test starts has. */
-const alive = (folder) => execFileSync('ps', ['axeww', '-o', 'pid=,command='], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\n').filter((l) => l.includes(` HOME=${folder}/`)).map((l) => l.trim().slice(0, 100));
+const ps = (columns) => execFileSync('ps', ['-axo', columns], { encoding: 'utf8', maxBuffer: 1 << 28 }).trim().split('\n').map((l) => l.trim().split(/\s+/));
+/** Add to `groups` the process groups of everything that `pid` has started. The install test gives each of its commands a group, and what a command starts stays in it when its parent has gone. */
+function noteGroups(pid, groups) {
+  const all = ps('pid=,ppid=,pgid='), below = new Set([String(pid)]);
+  for (let n = 0; n < below.size;) { n = below.size; for (const [p, parent] of all) if (below.has(parent)) below.add(p); }
+  const own = all.find(([p]) => p === String(process.pid))?.[2];
+  for (const [p, , group] of all) if (below.has(p) && group !== own) groups.add(group);
+}
+const alive = (groups) => ps('pgid=,pid=,command=').filter(([group]) => groups.has(group)).map(([, ...words]) => words.join(' ').slice(0, 100));
 
 /** Run the install test on one case. Resolves with its name when the answer is wrong, or null. */
 async function run([name, breakIt, expected, how = {}]) {
@@ -106,17 +114,19 @@ async function run([name, breakIt, expected, how = {}]) {
   });
   running.add(child);
   let text = '', sent = false;
-  const interrupt = () => { child.kill('SIGINT'); setTimeout(() => child.kill('SIGINT'), 50); };   // twice, as npm passes it on
+  const groups = new Set(), watch = setInterval(() => noteGroups(child.pid, groups), 500);
+  const interrupt = () => { noteGroups(child.pid, groups); child.kill('SIGINT'); setTimeout(() => child.kill('SIGINT'), 50); };   // twice, as npm passes it on
   for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { text += d; if (how.stopAt?.test(text) && !sent) { sent = true; setTimeout(interrupt, 500); } if (how.cutAt?.test(text)) s.destroy(); });
   const code = await new Promise((ok) => child.on('exit', (c, signal) => ok(c ?? signal)));
-  running.delete(child);
+  running.delete(child); clearInterval(watch);
   if (stopping) return null;
   const wrong = [], want = how.stopAt ? 2 : !expected || /PASS/.test(expected.source) ? 0 : 1;
   if (code !== want) wrong.push(`exit code ${code}, not ${want}`);
   if (expected && !expected.test(text)) wrong.push(`it did not say ${expected}`);
   if (how.stopAt && /INSTALL (PASS|FAIL)/.test(text)) wrong.push('it gave a verdict after it was stopped');
   if (state() !== before) wrong.push('it changed the repository it was pointed at');
-  const left = fs.readdirSync(tmp).filter((f) => f.startsWith('glossy-install-')), still = alive(tmp);
+  const left = fs.readdirSync(tmp).filter((f) => f.startsWith('glossy-install-')), still = alive(groups);
+  if (!groups.size) wrong.push('no program of the install test was seen, so what it leaves running is not known');
   if (left.length) wrong.push(`it left ${left.join(', ')} behind`);
   if (still.length) wrong.push(`it left programs running: ${still.join(' | ')}`);
   const verdict = /INSTALL (?:PASS|FAIL).*/.exec(text)?.[0] || (how.cutAt ? 'nobody read the rest' : 'stopped');
