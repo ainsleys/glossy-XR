@@ -36,7 +36,7 @@ npm test
 test('the steps are the commands under "Run it", without their comments, and the last one starts the server', () => {
   assert.deepEqual(readSteps(README), {
     setup: ['git clone https://example.org/a/tool.git', 'cd tool', 'npm install'],
-    start: 'npm run dev', url: 'http://localhost:5173', api: '3000', node: '22.13', production: 'npm run build && npm start', productionPort: '3000',
+    start: 'npm run dev', url: 'http://localhost:5173', node: '22.13', production: 'npm run build && npm start', ports: ['3000', '5173'],
   });
 });
 
@@ -45,6 +45,8 @@ test('other ways to write the same steps are read the same', () => {
   same('cd tool\nnpm install', 'cd tool && npm install');
   same('**Production:** ', '**Production**: ');
   assert.equal(readSteps(README.replace('22.13 or', '24 or')).node, '24');
+  // a port in any sentence of the section, however it is worded
+  assert.deepEqual(readSteps(README.replace('Node 22.13', 'Then open http://localhost:5174, or `adb reverse tcp:8080 tcp:8080`. Node 22.13')).ports, ['3000', '5173', '5174', '8080']);
 });
 
 test('the address and the folder of a clone command', () => {
@@ -75,6 +77,6 @@ test('the Node version is compared as numbers', () => {
 });
 
 test('the clone does not get this checkout\'s tools, settings, repository or home folder', () => {
-  const env = cleanEnv({ PATH: '/repo/node_modules/.bin:/opt/node/bin', HOME: '/home/me', LANG: 'en', GIT_DIR: '/repo/.git', npm_config_cache: '/c', NODE_PATH: '/n', GLOSSY_DATA: '/d', HTTPS: '1', PORT: '3000', API_PORT: '1', VITE_PORT: '2' }, '/empty', '/only');
-  assert.deepEqual(env, { PATH: '/only:/usr/bin:/bin:/usr/sbin:/sbin', HOME: '/empty', LANG: 'en', GIT_TERMINAL_PROMPT: '0' });
+  const env = cleanEnv({ PATH: '/repo/node_modules/.bin:/opt/node/bin', HOME: '/home/me', LANG: 'en', GIT_DIR: '/repo/.git', SSH_AUTH_SOCK: '/s', npm_config_cache: '/c', NODE_PATH: '/n', GLOSSY_DATA: '/d', HTTPS: '1', PORT: '3000', API_PORT: '1', VITE_PORT: '2' }, '/empty', '/only');
+  assert.deepEqual(env, { PATH: '/only:/usr/bin:/bin:/usr/sbin:/sbin', HOME: '/empty', LANG: 'en', GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' });
 });

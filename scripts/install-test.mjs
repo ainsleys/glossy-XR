@@ -15,12 +15,14 @@
 //
 // What it does not take from this machine: the clone gets an empty home folder, so npm starts with no cache and no
 // settings; variables that git, npm, Node or this project read are dropped; and the PATH holds only Node, npm, git,
-// ffmpeg and the system's own folders, so a tool that the install did not bring is not found, even one installed
-// globally with npm. The browser that looks at the page belongs to the checkout the script runs from.
+// ffmpeg and the system's own folders, so a tool that someone installed with `npm install -g` is not found (unless npm
+// itself is installed into the system's folders). The browser that looks at the page belongs to the checkout the
+// script runs from.
 //
-// Two things differ from what a newcomer types. The clone is made from the repository under test, and the README's own
-// address is only asked whether it answers. And the ports are free ones, so a server that is already running is left
-// alone; that the usual ports fit together, and are the ones the README names, is checked apart from that.
+// What differs from a newcomer's first try. The code is the commit under test: of the README's own address it is only
+// checked that it can be cloned and holds this project. The ports are free ones, so a server that is already running is
+// left alone: that the usual ports fit together, and are the ones the README names, is checked apart from that. Node is
+// this machine's: that it is new enough is checked, and the oldest version the README allows is not tried.
 
 import fs from 'node:fs';
 import net from 'node:net';
@@ -44,12 +46,12 @@ export function section(readme, heading) {
   return lines.slice(at + 1, end < 0 ? undefined : end).join('\n');
 }
 
-/** The commands of the first `sh` block of a text, one by one (`a && b` is two), without their comments; and the ports and the address its comments give. */
+/** The commands of the first `sh` block of a text, one by one (`a && b` is two), without their comments; and the address its comments give. */
 export function shellBlock(text) {
   const m = /^```(?:sh|bash|shell)\n([\s\S]*?)^```/m.exec(text || '');
   if (!m) return null;
   const commands = m[1].split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).flatMap((l) => l.split('&&')).map((c) => c.trim()).filter(Boolean);
-  return { commands, url: /https?:\/\/localhost:\d+[^\s,)]*/.exec(m[1])?.[0] || null, api: /API on :(\d+)/.exec(m[1])?.[1] || null };
+  return { commands, url: /https?:\/\/localhost:\d+[^\s,)]*/.exec(m[1])?.[0] || null };
 }
 
 /** The address and the folder of a `git clone` command. */
@@ -71,11 +73,11 @@ export function readSteps(readme) {
   if (!cloneOf(clone)) throw new StepError('README', `no address in "${clone}"`);
   const node = /Node (\d+)(?:\.(\d+))? or newer/.exec(run);
   if (!node) throw new StepError('README', 'it does not say which version of Node is needed ("Node X or newer")');
-  const production = /\*\*Production:?\*\*:?\s*`([^`]+)`([^\n]*)/.exec(run);
+  const production = /\*\*Production:?\*\*:?\s*`([^`]+)`/.exec(run);
   if (!production) throw new StepError('README', 'no production command under "Run it" ("**Production:** `...`")');
   return {
-    setup: block.commands.slice(0, -1), start: block.commands.at(-1), url: block.url, api: block.api, node: node[2] ? `${node[1]}.${node[2]}` : node[1],
-    production: production[1], productionPort: /`:(\d+)`/.exec(production[2])?.[1] || null,
+    setup: block.commands.slice(0, -1), start: block.commands.at(-1), url: block.url, node: node[2] ? `${node[1]}.${node[2]}` : node[1],
+    production: production[1], ports: [...new Set([...run.matchAll(/:(\d{4,5})\b/g)].map((m) => m[1]))],   // every port that the section names
   };
 }
 
@@ -85,8 +87,8 @@ export const nodeIsEnough = (version, wanted) => { const [a, b] = version.split(
 /** The environment the clone's commands get: this machine's, less what git, npm, Node or this project would read from it. */
 export function cleanEnv(env, home, bin) {
   const out = {};
-  for (const [k, v] of Object.entries(env)) if (!/^(GIT_|npm_|NPM_|NODE_|GLOSSY_|OPENAI_|PLAYWRIGHT_|VITE_|XDG_|INIT_CWD$|HTTPS$|PORT$|API_PORT$|CI$)/.test(k)) out[k] = v;
-  return { ...out, PATH: [bin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'), HOME: home, GIT_TERMINAL_PROMPT: '0' };
+  for (const [k, v] of Object.entries(env)) if (!/^(GIT_|npm_|NPM_|NODE_|GLOSSY_|OPENAI_|PLAYWRIGHT_|VITE_|XDG_|INIT_CWD$|SSH_AUTH_SOCK$|HTTPS$|PORT$|API_PORT$|CI$)/.test(k)) out[k] = v;
+  return { ...out, PATH: [bin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'), HOME: home, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' };
 }
 /** Where a program is on this machine's PATH, or null. */
 function which(name) { for (const p of (process.env.PATH || '').split(path.delimiter)) { const f = path.join(p, name); try { fs.accessSync(f, fs.constants.X_OK); if (fs.statSync(f).isFile()) return f; } catch {} } return null; }
@@ -217,7 +219,10 @@ async function main() {
     await browser.close().catch(() => {});
     if (args.keep) console.log(`  kept  ${top}`); else fs.rmSync(top, { recursive: true, force: true, maxRetries: 5 });
   })());
-  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { stopped = true; stop().finally(() => process.exit(2)); });   // not `once`: npm passes a Ctrl-C on a second time
+  const giveUp = () => { stopped = true; stop().finally(() => process.exit(2)); };
+  for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, giveUp);   // not `once`: npm passes a Ctrl-C on a second time
+  for (const s of ['uncaughtException', 'unhandledRejection']) process.on(s, (e) => { console.error(e); giveUp(); });
+  for (const s of [process.stdout, process.stderr]) s.on('error', () => {});   // whoever read the output has gone (`| head`): carry on to the end and clear away
 
   try {
     const env = cleanEnv(process.env, home, bin);
@@ -234,7 +239,7 @@ async function main() {
     console.log(`Installing ${commit.slice(0, 7)} from ${args.from || 'this repository'}, following ${args.readme || 'its README'}`);
     const steps = readSteps(args.readme ? fs.readFileSync(args.readme, 'utf8') : git('-C', source, 'show', `${commit}:README.md`));
     if (!nodeIsEnough(process.versions.node, steps.node)) throw new StepError('Node', `this is ${process.versions.node} and the README asks for ${steps.node} or newer`);
-    const engines = JSON.parse(git('-C', source, 'show', `${commit}:package.json`)).engines?.node;
+    const project = JSON.parse(git('-C', source, 'show', `${commit}:package.json`)), engines = project.engines?.node;
     if (engines !== `>=${steps.node}`) throw new StepError('Node', `the README asks for ${steps.node} or newer and package.json for ${engines || 'no version'}`);
     ok(`README read: ${[...steps.setup, steps.start].join(' ; ')}`);
 
@@ -242,13 +247,16 @@ async function main() {
     for (const command of steps.setup) {
       if (/^git clone\b/.test(command)) {
         const { url, folder } = cloneOf(command);
-        try { execFileSync(gitPath, ['ls-remote', '--exit-code', url, 'HEAD'], { env, stdio: ['ignore', 'ignore', 'pipe'], timeout: 60_000 }); }
-        catch (e) { throw new StepError(command, `the address does not answer\n${tail(String(e.stderr || e.message))}`); }
+        const published = path.join(top, 'published.git');      // the latest commit at that address, without the files but for the one that is read
+        let name;
+        try { git('clone', '--quiet', '--bare', '--depth', '1', '--filter=blob:none', url, published); } catch (e) { throw new StepError(command, `the address cannot be cloned\n${tail(String(e.stderr || e.message))}`); }
+        try { name = JSON.parse(git('-C', published, 'show', 'HEAD:package.json')).name; } catch {}
+        if (name !== project.name) throw new StepError(command, `the address holds ${name ? `"${name}"` : 'something else'}, not "${project.name}"`);
         await runToEnd(command, `git clone --quiet '${source}' '${folder}'`, { cwd, env });
-        ok(`${command}  (the address answers; the code is the commit under test)`);
+        ok(`${command}  (the address holds this project; the code is the commit under test)`);
       } else if (command.startsWith('cd ')) {
         // name by name, with their case: the disk of a Mac or a Windows machine opens "glossy" for "Glossy", that of Linux does not
-        for (const name of command.slice(3).trim().split('/')) {
+        for (const name of command.slice(3).trim().split('/').filter((n) => n && n !== '.')) {
           if (!fs.readdirSync(cwd).includes(name)) throw new StepError(command, `there is no folder "${name}" at this point; there is ${fs.readdirSync(cwd).map((f) => `"${f}"`).join(', ') || 'nothing'}`);
           cwd = path.join(cwd, name);
         }
@@ -270,9 +278,10 @@ async function main() {
 
     // The usual ports, which the test moved: the page must be served where the README says, and look for its server where the server listens.
     const usual = await usualPorts({ cwd, env, top });
+    if (!usual.server) throw new StepError('ports', 'the server ended before it opened a port');
     if (usual.page !== readmeUrl.port) throw new StepError('ports', `the README says ${steps.url} and the page is served on port ${usual.page}`);
     if (usual.proxy.some((p) => p !== usual.server)) throw new StepError('ports', `the server listens on port ${usual.server} and the page looks for it on ${[...new Set(usual.proxy)].join(' and ')}`);
-    for (const [where, port] of [['the comment beside the start command', steps.api], ['the production line', steps.productionPort]]) if (port && port !== usual.server) throw new StepError('ports', `${where} in the README says :${port} and the server listens on port ${usual.server}`);
+    for (const port of steps.ports) if (port !== usual.page && port !== usual.server) throw new StepError('ports', `the README names port ${port} under "Run it", and the page is on ${usual.page} and the server on ${usual.server}`);
     ok(`usual ports: page ${usual.page}, server ${usual.server}, as in the README`);
 
     await useThePage('page', browser, url, api, dataDir);
@@ -290,6 +299,7 @@ async function main() {
     console.log(`INSTALL PASS  ${commit.slice(0, 7)}  ${Math.round((Date.now() - began) / 1000)} s`);
     return 0;
   } catch (e) {
+    await new Promise((ok) => setTimeout(ok, 50));            // a Ctrl-C that came while git ran is only heard now
     if (stopped) return 2;
     console.log(`INSTALL FAIL: ${e instanceof StepError ? e.message : e.stack}`);
     return 1;

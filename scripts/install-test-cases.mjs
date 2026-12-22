@@ -40,23 +40,28 @@ const CASES = [
   ['page-ignores-the-address', edit('client/src/main.js', "new URLSearchParams(location.search).get('project')", 'null'), /FAIL: page: a project did not open by its address/],
   ['nothing-broken', () => {}, /^INSTALL PASS/m],
   ['readme-no-clone-step', edit(R, /^git clone .*\n/m, ''), /FAIL: README: no "git clone" step/],
-  ['readme-clone-address', edit(R, /^(git clone) \S+(\/[^/\s]+)$/m, '$1 file:///no/such/place$2'), /FAIL: git clone file:.*: the address does not answer/],
+  ['readme-clone-address', edit(R, /^(git clone) \S+(\/[^/\s]+)$/m, '$1 file:///no/such/place$2'), /FAIL: git clone file:.*: the address cannot be cloned/],
+  ['readme-address-of-another', edit(R, /^(git clone) \S+(\/[^/\s]+)$/m, '$1 file://OTHER$2'), /FAIL: git clone file:.*: the address holds "another-project"/, { otherProject: true }],
   ['readme-folder-case', edit(R, /^cd (.*)$/m, (m, f) => `cd ${f.toLowerCase()}`), /FAIL: cd .*: there is no folder/],
   ['readme-no-cd-step', edit(R, /^cd .*\n/m, ''), /FAIL: npm install: exit code[^]*package\.json/],
-  ['readme-no-install-step', edit(R, /^npm install\n/m, ''), /FAIL: npm run dev: the command ended/],
-  ['readme-start-command', edit(R, /^npm run dev /m, 'npm run develop '), /FAIL: npm run develop: the command ended/],
+  ['readme-no-install-step', edit(R, /^npm install\n/m, ''), /FAIL: npm run dev: the command ended[^]*concurrently: (command )?not found/],
+  ['readme-start-command', edit(R, /^npm run dev /m, 'npm run develop '), /FAIL: npm run develop: the command ended[^]*Missing script: "develop"/],
   ['readme-page-port', edit(R, 'page on http://localhost:5173', 'page on http://localhost:5174'), /FAIL: ports: the README says .*5174/],
-  ['readme-api-port', edit(R, 'API on :3000', 'API on :3001'), /FAIL: ports: .* in the README says :3001/],
-  ['readme-production-command', edit(R, 'npm run build && npm start', 'npm run build && npm run serve'), /FAIL: npm run build && npm run serve: the command ended/],
+  ['readme-api-port', edit(R, 'API on :3000', 'server on :3001'), /FAIL: ports: the README names port 3001/],
+  ['readme-port-in-a-sentence', edit(R, 'Then open http://localhost:5173', 'Then open http://localhost:5174'), /FAIL: ports: the README names port 5174/],
+  ['readme-production-command', edit(R, 'npm run build && npm start', 'npm run build && npm run serve'), /FAIL: npm run build && npm run serve: the command ended[^]*Missing script: "serve"/],
   ['readme-node-version', edit(R, 'Node 22.13 or newer', 'Node 22.12 or newer'), /FAIL: Node: the README asks for 22.12 or newer and package.json for >=22.13/],
   ['server-port', edit('server/index.js', 'process.env.PORT || 3000', 'process.env.PORT || 3001'), /FAIL: ports: the server listens on port 3001 and the page looks for it on 3000/],
   ['page-draws-nothing', edit('client/src/main.js', 'renderer.render(scene, camera);', ''), /FAIL: page: the canvas stayed one flat colour/],
   ['page-package-missing', without('three-mesh-bvh'), /FAIL: page: the page did not start: .*three-mesh-bvh/],
   // the tool is on this machine's PATH, as after `npm install -g`, and not in the clone
-  ['tool-only-on-this-machine', without('concurrently'), /FAIL: npm run dev: the command ended[^]*concurrently/, { globalTools: true }],
-  // run from a git hook, where git points every git command at the developer's repository
-  ['git-variables-set', () => {}, /^INSTALL PASS/m, { gitDir: true }],
+  ['tool-only-on-this-machine', without('concurrently'), /FAIL: npm run dev: the command ended[^]*concurrently: (command )?not found/, { globalTools: true }],
+  // with no --from, on the checkout that the script is in; and run from a git hook, where git points every git command at that checkout
+  ['own-checkout-from-a-hook', () => {}, /^INSTALL PASS/m, { own: [], gitDir: true }],
+  // its last commit is whole, and the branch asked for is not
+  ['own-checkout-another-branch', () => {}, /^Installing [^]*FAIL: README: no "git clone" step/, { own: ['--ref', 'broken'], broken: edit(R, /^git clone .*\n/m, '') }],
   ['stopped-while-installing', () => {}, /ok +cd /, { stopAt: / ok +cd / }],
+  ['output-cut-off', () => {}, null, { cutAt: /INSTALL|ok +cd / }],
   ['stopped-while-serving', () => {}, /ok +usual ports/, { stopAt: / ok +usual ports/ }],
 ];
 
@@ -72,45 +77,60 @@ for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, async () => {
   fs.rmSync(top, { recursive: true, force: true }); process.exit(2);
 });
 
-/** Run the install test on one case. Resolves with what is wrong with its answer, or null. */
+/** Programs still running with a home folder under `folder`, as every program that the install test starts has. */
+const alive = (folder) => execFileSync('ps', ['axeww', '-o', 'pid=,command='], { encoding: 'utf8', maxBuffer: 1 << 28 }).split('\n').filter((l) => l.includes(` HOME=${folder}/`)).map((l) => l.trim().slice(0, 100));
+
+/** Run the install test on one case. Resolves with its name when the answer is wrong, or null. */
 async function run([name, breakIt, expected, how = {}]) {
-  const dir = path.join(top, name), tmp = path.join(top, `${name}.tmp`);
+  const dir = path.join(top, name), tmp = path.join(top, `${name}.tmp`), commit = () => git(dir, 'commit', '--quiet', '--allow-empty', '-a', '--no-verify', '-m', name);
   fs.mkdirSync(tmp);
   git(ROOT, 'clone', '--quiet', ROOT, dir);
   if (readme) fs.copyFileSync(readme, path.join(dir, R));
   breakIt(dir);
-  git(dir, 'commit', '--quiet', '--allow-empty', '-a', '--no-verify', '-m', name);
+  if (how.otherProject) {
+    const other = path.join(top, 'other/glossy-XR.git');
+    fs.mkdirSync(other, { recursive: true }); fs.writeFileSync(path.join(other, 'package.json'), '{ "name": "another-project" }');
+    git(other, 'init', '--quiet'); git(other, 'add', 'package.json'); git(other, 'commit', '--quiet', '-m', 'other');
+    edit(R, 'file://OTHER', `file://${path.dirname(other)}`)(dir);
+  }
+  let script = path.join(ROOT, 'scripts/install-test.mjs');
+  if (how.own) { fs.copyFileSync(script, path.join(dir, 'scripts/install-test.mjs')); script = path.join(dir, 'scripts/install-test.mjs'); fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules')); }
+  commit();
+  if (how.broken) { const at = git(dir, 'rev-parse', '--abbrev-ref', 'HEAD'); git(dir, 'switch', '--quiet', '-c', 'broken'); how.broken(dir); commit(); git(dir, 'switch', '--quiet', at === 'HEAD' ? '-' : at); }
   const tools = path.join(top, 'global-tools');
-  if (how.globalTools) fs.symlinkSync(path.join(ROOT, 'node_modules/.bin'), tools);
-  const child = spawn(process.execPath, [path.join(ROOT, 'scripts/install-test.mjs'), '--from', dir, '--npm-cache', path.join(top, 'npm')], {
+  if (how.globalTools) { fs.symlinkSync(path.join(ROOT, 'node_modules/.bin'), tools); fs.accessSync(path.join(tools, 'concurrently'), fs.constants.X_OK); }
+  const state = () => git(dir, 'for-each-ref') + git(dir, 'status', '--porcelain', '--branch'), before = state();
+
+  const child = spawn(process.execPath, [script, ...(how.own || ['--from', dir]), '--npm-cache', path.join(top, 'npm')], {
     env: { ...env, TMPDIR: tmp, ...(how.globalTools && { PATH: `${tools}${path.delimiter}${env.PATH}` }), ...(how.gitDir && { GIT_DIR: path.join(dir, '.git'), GIT_WORK_TREE: dir }) }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   running.add(child);
-  const before = git(dir, 'for-each-ref') + git(dir, 'status', '--porcelain', '--branch');
   let text = '', sent = false;
-  for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { text += d; if (how.stopAt?.test(text) && !sent) { sent = true; setTimeout(() => { child.kill('SIGINT'); child.kill('SIGINT'); }, 500); } });   // twice, as npm passes it on
-  const code = await new Promise((ok) => child.on('close', (c, signal) => ok(c ?? signal)));
+  const interrupt = () => { child.kill('SIGINT'); setTimeout(() => child.kill('SIGINT'), 50); };   // twice, as npm passes it on
+  for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { text += d; if (how.stopAt?.test(text) && !sent) { sent = true; setTimeout(interrupt, 500); } if (how.cutAt?.test(text)) s.destroy(); });
+  const code = await new Promise((ok) => child.on('exit', (c, signal) => ok(c ?? signal)));
   running.delete(child);
   if (stopping) return null;
-  const wrong = [], want = how.stopAt ? 2 : /PASS/.test(expected.source) ? 0 : 1;
+  const wrong = [], want = how.stopAt ? 2 : !expected || /PASS/.test(expected.source) ? 0 : 1;
   if (code !== want) wrong.push(`exit code ${code}, not ${want}`);
-  if (!expected.test(text)) wrong.push(`it did not say ${expected}`);
+  if (expected && !expected.test(text)) wrong.push(`it did not say ${expected}`);
   if (how.stopAt && /INSTALL (PASS|FAIL)/.test(text)) wrong.push('it gave a verdict after it was stopped');
-  if (git(dir, 'for-each-ref') + git(dir, 'status', '--porcelain', '--branch') !== before) wrong.push('it changed the repository it was pointed at');
-  const left = fs.readdirSync(tmp).filter((f) => f.startsWith('glossy-install-'));
+  if (state() !== before) wrong.push('it changed the repository it was pointed at');
+  const left = fs.readdirSync(tmp).filter((f) => f.startsWith('glossy-install-')), still = alive(tmp);
   if (left.length) wrong.push(`it left ${left.join(', ')} behind`);
-  const alive = execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8', maxBuffer: 1 << 26 }).split('\n').filter((l) => l.includes(`${tmp}/`));
-  if (alive.length) wrong.push(`it left programs running: ${alive.join(' | ')}`);
-  const verdict = /INSTALL (?:PASS|FAIL).*/.exec(text)?.[0] || 'stopped';
+  if (still.length) wrong.push(`it left programs running: ${still.join(' | ')}`);
+  const verdict = /INSTALL (?:PASS|FAIL).*/.exec(text)?.[0] || (how.cutAt ? 'nobody read the rest' : 'stopped');
   console.log(`  ${wrong.length ? 'WRONG' : 'ok   '}  ${name.padEnd(28)} ${verdict.slice(0, 150)}`);
   if (wrong.length) console.log(`         ${wrong.join('; ')}\n${text.trim().split('\n').slice(-15).map((l) => `         | ${l}`).join('\n')}`);
   return wrong.length ? name : null;
 }
+/** A case that cannot be set up (the README no longer has the words it changes) is wrong too, and the others go on. */
+const tryRun = (c) => run(c).catch((e) => { if (stopping) return null; console.log(`  WRONG  ${c[0].padEnd(28)} the case could not be set up: ${e.message.split('\n')[0]}`); return c[0]; });
 
 const began = Date.now(), queue = CASES.filter(([n]) => !words.length || words.some((w) => n.includes(w))), wrong = [], total = queue.length;
 if (!total) { console.error('No case has such a name.'); process.exit(2); }
 try {
-  await Promise.all(Array.from({ length: jobs }, async () => { while (queue.length && !stopping) { const w = await run(queue.shift()); if (w) wrong.push(w); } }));
+  await Promise.all(Array.from({ length: jobs }, async () => { while (queue.length && !stopping) { const w = await tryRun(queue.shift()); if (w) wrong.push(w); } }));
 } finally { if (!stopping) fs.rmSync(top, { recursive: true, force: true, maxRetries: 5 }); }
 if (stopping) await new Promise(() => {});
 console.log(`CASES ${wrong.length ? 'FAIL' : 'PASS'}  ${total - wrong.length} of ${total} as expected  ${Math.round((Date.now() - began) / 1000)} s`);
