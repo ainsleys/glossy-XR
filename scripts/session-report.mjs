@@ -8,8 +8,9 @@
 //
 // --events prints every event of the chosen sessions after the summary, one per line.
 //
-// The frame rate line passes when at least FPS_SHARE of the seconds in VR ran at FPS_BAR frames or more. A second whose
-// stats event carries no frame rate is left out of the share and counted on the line. The exit code does not change with it.
+// The frame rate line passes when at least FPS_SHARE of the seconds in VR ran at FPS_BAR frames or more. A freeze counts
+// for as long as it lasted. Seconds without a reading (the headset was off, or the page sent no rate) are left out of
+// the share and counted on the line. The exit code does not change with it.
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, all) => (a.startsWith('--') ? [a.slice(2), all[i + 1] && !all[i + 1].startsWith('--') ? all[i + 1] : true] : [])).filter((x) => x.length));
 const API = args.api || process.env.GLOSSY_API || 'http://localhost:3000';
@@ -19,6 +20,23 @@ const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
 const median = (xs) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
 const count = (xs, f) => xs.reduce((m, x) => { const k = f(x); m[k] = (m[k] || 0) + 1; return m; }, {});
 const FPS_BAR = 72, FPS_SHARE = 0.95;                       // 72 frames a second is the bar for a session in a headset
+const OFF_S = 20;                                            // longer than this with no reading, and the headset is taken to have been off
+/** Seconds in the headset at FPS_BAR or more, under it, and without a reading. The page logs its rate about once a second, but only when it draws: a freeze of 10 s gives one reading, the average over all of it, and counts as 10 s under. */
+function frameSeconds(events) {
+  const n = { over: 0, under: 0, none: 0 };
+  let last = null;                                           // when the reading before this one was logged, in the same headset session
+  for (const e of events) {
+    if (e.kind === 'xr:start' || e.kind === 'xr:end') last = null;
+    if (e.kind !== 'stats' || !e.data?.presenting) continue;
+    const secs = last === null ? 1 : Math.max(1, Math.round((e.t - last) / 1000)), fps = e.data.fps;
+    last = e.t;
+    if (!Number.isFinite(fps)) n.none += secs;
+    else if (fps >= FPS_BAR) { n.over++; n.none += secs - 1; }  // a good rate right after a gap is that of its last second
+    else if (secs > OFF_S) { n.under++; n.none += secs - 1; }
+    else n.under += secs;
+  }
+  return n;
+}
 const fmtCount = (m) => Object.entries(m).map(([k, v]) => `${k} ${v}`).join(', ') || 'none';
 
 if (args.list || !args.project) {
@@ -80,10 +98,9 @@ for (const s of sessions) {
     console.log(`   in VR (${st.length} s): fps median ${median(fps)}, min ${Math.min(...fps)}; hands tracked: left ${pct(L.seen, L.of)} of ${Math.round(L.of / Math.max(1, median(fps) || 1))} s present, right ${pct(R.seen, R.of)}; longest full loss: left ${lossRuns('l')} s, right ${lossRuns('r')} s; mic level max ${Math.max(...lv, 0)}, median ${median(lv)}`);
   }
   if (st.length) {
-    const fps = st.map((e) => e.data.fps).filter(Number.isFinite), under = fps.filter((f) => f < FPS_BAR).length, missing = st.length - fps.length;
-    const share = fps.length ? (fps.length - under) / fps.length : 0;
+    const f = frameSeconds(ev), of72 = f.over + f.under, share = of72 ? f.over / of72 : 0;
     // the share is cut, not rounded, so a line that fails never reads 95.0%
-    console.log(`   frame rate: ${fps.length ? `${(Math.floor(1000 * share) / 10).toFixed(1)}% of ${fps.length} s at ${FPS_BAR} frames or more, ${under} s under: ${share >= FPS_SHARE ? 'PASS' : 'FAIL'}` : 'no second with a reading: FAIL'} (bar ${100 * FPS_SHARE}%)${missing ? `; ${missing} s without a reading` : ''}`);
+    console.log(`   frame rate: ${of72 ? `${(Math.floor(1000 * share) / 10).toFixed(1)}% of ${of72} s at ${FPS_BAR} frames or more, ${f.under} s under: ${share >= FPS_SHARE ? 'PASS' : 'FAIL'}` : 'no second with a reading: FAIL'} (bar ${100 * FPS_SHARE}%)${f.none ? `; ${f.none} s without a reading` : ''}`);
   }
   const plays = of('play:start'), asks = of('question:ask'), errors = of('error');
   if (plays.length || asks.length) console.log(`   played ${plays.length} clip${plays.length === 1 ? '' : 's'}${plays.filter((e) => e.data?.hands).length ? ` (${plays.filter((e) => e.data?.hands).length} with ghost hands)` : ''}; asked ${asks.length} question${asks.length === 1 ? '' : 's'}`);
