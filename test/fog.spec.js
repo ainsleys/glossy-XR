@@ -161,6 +161,28 @@ test('the whole-room fog turns the scene and the background grey, builds no prog
   expect(await look()).toEqual(clear);
 });
 
+test('in the full whole-room fog the floor at the feet still shows, and a wall 4 m away does not', async ({ page, request }) => {
+  const project = await openProject(page, request, 'fog-depth');   // the default room: a dark floor and dark walls, 3 m from the middle
+  await watchFrames(page);
+  /** How far the colour in the middle of the picture is from the fog's grey, on the channel where it is furthest. */
+  const fromGrey = async (from, to) => {
+    await aimCamera(page, from, to);
+    return page.evaluate((src) => {
+      const b = eval(src)(), gl = window.__glossy.renderer.getContext(), i = 4 * ((gl.drawingBufferHeight >> 1) * gl.drawingBufferWidth + (gl.drawingBufferWidth >> 1));
+      return Math.max(...[0, 1, 2].map((c) => Math.abs(b[i + c] - 0x80)));
+    }, PIXELS);
+  };
+  const floor = () => fromGrey([0.25, 1.6, 0.75], [0.25, 0, 0.75]);   // straight down, between the lines of the grid
+  const wall = () => fromGrey([0.25, 1.6, 1], [0.25, 1.6, -3]);
+  expect(await floor()).toBeGreaterThan(60);
+  expect(await wall()).toBeGreaterThan(60);
+  await send(request, project, { id: 'room', whole: true });
+  await page.waitForFunction(() => window.__glossy.fog.state[0]?.strength === 1);
+  await moreFrames(page, 2);
+  expect(await floor()).toBeGreaterThan(25);                // of 255: plainly another tone than the grey around it
+  expect(await wall()).toBeLessThan(6);
+});
+
 test('the first region builds no program: the shell\'s was built when the page opened', async ({ page, request }) => {
   const { project } = await scene(page, request, 'fog-program');
   const programs = () => page.evaluate(() => window.__glossy.renderer.info.programs.length);

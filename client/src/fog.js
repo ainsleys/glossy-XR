@@ -15,7 +15,7 @@ const ID_MAX = 40;
 const AT_MAX = 200;                // metres from the origin, per axis
 const SIZE_MIN = 0.1, SIZE_MAX = 40;   // metres, per side of the box
 const GREY = 0x808080;             // mid grey: a white fog is a glare in a headset
-const DENSITY = 1.5;               // at full strength about 40% of a surface half a metre away is fog, 90% at 1 m, 99% at 1.5 m
+const DENSITY = 0.55;              // at full strength 54% of a surface 1.6 m away is fog (the floor at the feet of somebody standing stays visible), 93% at 3 m, 99% at 4 m
 const FAR_M = 8;                   // the background takes the fog's colour as a surface this far away would
 const ROUND = 6;                   // the shell is |x|^6 + |y|^6 + |z|^6 = 1: a box with round edges
 const MARGIN = 1.28;               // the shell's half side over the box's; the box's corners touch the shell at 3^(1/6) = 1.2
