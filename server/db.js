@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { audioOf, partOf } from './proposals.js';
 
 export function openDb(dataDir) {
   const db = new DatabaseSync(path.join(dataDir, 'glossy.db'));
@@ -72,6 +73,31 @@ export function openDb(dataDir) {
       created     TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS chat_project ON chat(project_id, id);
+    CREATE TABLE IF NOT EXISTS proposals (
+      project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      id          TEXT NOT NULL,           -- the remark's id in the proposals file
+      session     TEXT NOT NULL,
+      t0          REAL NOT NULL,           -- page clock, ms
+      t1          REAL NOT NULL,
+      remark      TEXT NOT NULL,           -- the remark as loaded, with its proposal: JSON; a review never writes it
+      audio       TEXT NOT NULL,           -- the one recording the remark is in: JSON {file, t0} (a row stored earlier may hold the session's whole list)
+      made_by     TEXT,                    -- the file's made_by block as given: JSON
+      loaded_at   TEXT NOT NULL,
+      state       TEXT NOT NULL,           -- proposed | accepted | edited | rejected
+      review      TEXT,                    -- what the person did: JSON; NULL while proposed
+      PRIMARY KEY (project_id, id)
+    );
+    CREATE TABLE IF NOT EXISTS proposal_files (   -- what a proposals file says once for its session, from its latest load
+      project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      session     TEXT NOT NULL,
+      created     TEXT,
+      audio       TEXT NOT NULL,
+      made_by     TEXT,
+      left_out    TEXT,
+      objects     TEXT,
+      loaded_at   TEXT NOT NULL,
+      PRIMARY KEY (project_id, session)
+    );
   `);
   // columns added after the first release
   const addCols = (table, defs) => {
@@ -103,6 +129,13 @@ export function openDb(dataDir) {
     ['cloud_fallback', 'INTEGER NOT NULL DEFAULT 0'],  // unclear local transcripts may go to the cloud backend, for clips that consented
     ['ui_language', 'TEXT'],        // language of the contributor strings in the page and headset panel: en | tr; NULL = en
   ]);
+  addCols('proposals', [
+    ['rev', 'INTEGER NOT NULL DEFAULT 1'],       // goes up by one when a load replaces the remark and when a review is stored or reopened
+    ['revealed', 'INTEGER NOT NULL DEFAULT 0'],  // 1 once a review was stored: the page then shows the proposal, so a blind remark is no longer blind
+    ['blind_review', 'TEXT'],                    // the first review that was stored as blind: JSON; written once, never changed or cleared
+    ['in_file', 'INTEGER NOT NULL DEFAULT 1'],   // 0 for a reviewed remark that the session's latest file no longer holds
+  ]);
+  db.exec(`UPDATE proposals SET blind_review = review WHERE blind_review IS NULL AND json_extract(review, '$.shownFirst') = 'blind'`);   // reviews from before the column
   db.exec(`CREATE INDEX IF NOT EXISTS annotations_parent ON annotations(project_id, parent_id)`);
 
   // every annotation read carries its reply count in one query
@@ -158,6 +191,18 @@ export function openDb(dataDir) {
       SELECT session, MIN(at) AS started, MAX(at) AS ended, COUNT(*) AS n,
              (SELECT data FROM events s WHERE s.project_id = e.project_id AND s.session = e.session AND s.kind = 'session:start' ORDER BY id LIMIT 1) AS start_data
       FROM events e WHERE project_id = ? GROUP BY session ORDER BY started DESC`),
+    sessionStart: db.prepare(`SELECT at FROM events WHERE project_id = ? AND session = ? ORDER BY id LIMIT 1`),
+    listProposals: db.prepare(`SELECT * FROM proposals WHERE project_id = ? ORDER BY session, t0, t1, id`),
+    getProposal: db.prepare(`SELECT * FROM proposals WHERE project_id = ? AND id = ?`),
+    // the counter of a new remark starts at the time of day, so a remark removed and loaded again never repeats one a page still holds
+    insertProposal: db.prepare(`INSERT INTO proposals (project_id, id, session, t0, t1, remark, audio, made_by, loaded_at, state, rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?)`),
+    setInFile: db.prepare(`UPDATE proposals SET in_file = ? WHERE project_id = ? AND id = ?`),
+    removeProposal: db.prepare(`DELETE FROM proposals WHERE project_id = ? AND id = ?`),
+    replaceProposal: db.prepare(`UPDATE proposals SET rev = rev + 1, t0 = ?, t1 = ?, remark = ?, audio = ?, made_by = ?, loaded_at = ? WHERE project_id = ? AND id = ?`),
+    setReview: db.prepare(`UPDATE proposals SET rev = rev + 1, state = ?, review = ?, revealed = MAX(revealed, ?), blind_review = COALESCE(blind_review, ?) WHERE project_id = ? AND id = ?`),
+    listProposalFiles: db.prepare(`SELECT * FROM proposal_files WHERE project_id = ? ORDER BY session`),
+    getProposalFile: db.prepare(`SELECT * FROM proposal_files WHERE project_id = ? AND session = ?`),
+    putProposalFile: db.prepare(`INSERT OR REPLACE INTO proposal_files (project_id, session, created, audio, made_by, left_out, objects, loaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`),
   };
 
   const now = () => new Date().toISOString();
@@ -187,6 +232,11 @@ export function openDb(dataDir) {
     pose: safeJson(r.pose, []), poseSource: r.pose_source || null, hands: safeJson(r.hands, null), levels: safeJson(r.levels, null), links: safeJson(r.links, []),
     layer: r.layer, audioUrl: r.audio_url, durationMs: r.duration_ms, transcript: r.transcript, consent: !!r.consent, cloudConsent: !!r.cloud_consent,
     transcription: { status: r.transcript_status || (r.transcript ? 'done' : 'none'), ...safeJson(r.transcript_meta) },
+  });
+  const proposalRow = (r) => r && ({
+    ...JSON.parse(r.remark), id: r.id,
+    project: r.project_id, session: r.session, audio: JSON.parse(r.audio), madeBy: safeJson(r.made_by, null), loadedAt: r.loaded_at,
+    rev: r.rev, inFile: !!r.in_file, revealed: !!r.revealed, state: r.state, review: safeJson(r.review, null), blindReview: safeJson(r.blind_review, null),
   });
   function safeJson(t, empty = {}) { try { return t ? JSON.parse(t) : empty; } catch { return empty; } }
 
@@ -313,6 +363,59 @@ export function openDb(dataDir) {
       },
       list: (projectId, { session = null, after = 0, limit = 20000 } = {}) => q.listEvents.all(projectId, session, session, after, limit).map((r) => ({ id: r.id, session: r.session, t: r.t, at: r.at, received: r.received, kind: r.kind, data: safeJson(r.data, null) })),
       sessions: (projectId) => q.listSessions.all(projectId).map((r) => ({ session: r.session, started: r.started, ended: r.ended, events: Number(r.n), ...(safeJson(r.start_data, {}) || {}) })),
+    },
+    // Proposals from the offline pipeline, each beside its review (server/proposals.js checks the file and makes the reviews).
+    proposals: {
+      /** Every proposal of the project in time order: sessions by when they began in the session log, remarks by the page clock. */
+      list: (projectId, { session = null, state = null } = {}) => {
+        const began = new Map();
+        const start = (s) => { if (!began.has(s)) began.set(s, q.sessionStart.get(projectId, s)?.at || ''); return began.get(s); };
+        return q.listProposals.all(projectId).filter((r) => (!session || r.session === session) && (!state || r.state === state)).map(proposalRow)
+          .sort((a, b) => (start(a.session) < start(b.session) ? -1 : start(a.session) > start(b.session) ? 1 : 0));   // the sort is stable, so the query's order holds within a session
+      },
+      get: (projectId, id) => proposalRow(q.getProposal.get(projectId, id)),
+      /** The objects of a session's latest file. */
+      objects: (projectId, session) => safeJson(q.getProposalFile.get(projectId, session)?.objects, []),
+      files: (projectId) => q.listProposalFiles.all(projectId).map((r) => ({ session: r.session, created: r.created, audio: JSON.parse(r.audio), madeBy: safeJson(r.made_by, null), leftOut: safeJson(r.left_out, []), objects: safeJson(r.objects, []), loadedAt: r.loaded_at })),
+      /**
+       * Stores a checked proposals file as its session's set of remarks. A remark already here is replaced while it is
+       * still `proposed` and left alone once it is reviewed. One that the file does not hold is removed while it is
+       * `proposed`; a reviewed one stays, marked as no longer in the file. One with a kept blind answer counts as reviewed,
+       * also after it was reopened. An id that another session of the project
+       * uses stops the load, and nothing is stored.
+       * Returns { added, replaced, kept, removed, strays }, each a list of ids, or { taken: { id, session } }.
+       */
+      load: (projectId, file) => {
+        const t = now(), out = { added: [], replaced: [], kept: [], removed: [], strays: [] }, held = new Set(file.remarks.map((r) => r.id));
+        const json = (v) => (v === undefined || v === null ? null : JSON.stringify(v));
+        const audio = audioOf(file.audio), madeBy = json(file.made_by);
+        db.exec('BEGIN');
+        try {
+          for (const r of file.remarks) {
+            const cur = q.getProposal.get(projectId, r.id), part = JSON.stringify(partOf(audio, r.t0));   // a session's whole list of recordings is stored once, below
+            if (cur && cur.session !== file.session) { db.exec('ROLLBACK'); return { taken: { id: r.id, session: cur.session } }; }
+            if (!cur) { q.insertProposal.run(projectId, r.id, file.session, r.t0, r.t1, JSON.stringify(r), part, madeBy, t, Date.now()); out.added.push(r.id); }
+            else if (cur.state === 'proposed' && !cur.blind_review) { q.replaceProposal.run(r.t0, r.t1, JSON.stringify(r), part, madeBy, t, projectId, r.id); out.replaced.push(r.id); }
+            else out.kept.push(r.id);
+            if (cur) q.setInFile.run(1, projectId, r.id);
+          }
+          for (const r of q.listProposals.all(projectId)) {
+            if (r.session !== file.session || held.has(r.id)) continue;
+            if (r.state === 'proposed' && !r.blind_review) { q.removeProposal.run(projectId, r.id); out.removed.push(r.id); }
+            else { q.setInFile.run(0, projectId, r.id); out.strays.push(r.id); }
+          }
+          q.putProposalFile.run(projectId, file.session, typeof file.created === 'string' ? file.created.slice(0, 40) : null, JSON.stringify(audio), madeBy, json(file.left_out), json(file.objects), t);
+          q.touchProject.run(t, projectId);
+          db.exec('COMMIT');
+        } catch (err) { db.exec('ROLLBACK'); throw err; }
+        return out;
+      },
+      /** Stores what a person did: `review` is null when the proposal goes back to `proposed`. */
+      setReview: (projectId, id, { state, review }) => {
+        q.setReview.run(state, review ? JSON.stringify(review) : null, review ? 1 : 0, review?.shownFirst === 'blind' ? JSON.stringify(review) : null, projectId, id);
+        q.touchProject.run(now(), projectId);
+        return api.proposals.get(projectId, id);
+      },
     },
     /** One-time import of the pre-SQLite JSON store into a project. */
     importLegacyJson(file, projectName = 'default') {

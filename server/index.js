@@ -30,6 +30,7 @@ import { parseNearObjects } from '../shared/name-words.js';
 import { applyWords } from './words.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
+import { checkProposals, reviewOf, statsOf, labelOf, createCutter } from './proposals.js';
 import { fillGaps } from '../shared/hands-fill.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -244,6 +245,7 @@ app.use('/models', express.static(MODEL_DIR, { maxAge: 0, setHeaders: (res, p) =
   if (p.endsWith('.gltf')) res.setHeader('Content-Type', 'model/gltf+json');
   if (p.endsWith('.glb')) res.setHeader('Content-Type', 'model/gltf-binary');
 } }));
+app.post('/api/projects/:id/proposals', express.json({ limit: '8mb' }));   // a proposals file holds a time for every word of a session
 app.use(express.json({ limit: '1mb' }));   // event batches from the session log can pass the 100 kB default
 
 const audioUpload = multer({
@@ -337,6 +339,7 @@ app.delete('/api/projects/:id', projectOr404, async (req, res) => {
   for (const a of db.annotations.list(req.params.id)) await fsp.unlink(path.join(AUDIO_DIR, path.basename(a.audioUrl))).catch(() => {});
   await fsp.rm(path.join(MODEL_DIR, req.params.id), { recursive: true, force: true });
   await fsp.rm(path.join(DATA_DIR, 'session-audio', req.params.id), { recursive: true, force: true });   // the session recordings are the visitor's voice, like the clips
+  await cutter.remove(req.params.id);
   db.projects.remove(req.params.id);
   io.emit('project:deleted', { id: req.params.id });
   res.status(204).end();
@@ -552,6 +555,47 @@ app.get('/api/projects/:id/session-audio/:file', projectOr404, (req, res) => {
   res.sendFile(path.resolve(file), { dotfiles: 'allow' });   // the data directory may sit under a dot directory
 });
 
+// Proposals: an offline pipeline reads a stored session and writes one file of remarks, each with a proposal (what kind
+// of speech it was, which object it is about). The server keeps each as it was loaded, beside what a person at the
+// review page did with it (server/proposals.js). `clip` on a record says where its sound is, cut from the session
+// recording; it is null when the recording is not here.
+const cutter = createCutter({ sessionDir: SESSION_DIR, cutDir: path.join(DATA_DIR, 'proposal-audio') });
+const withClip = async (p) => ({ ...p, clip: await cutter.clip(p) });
+const listProposals = (projectId, query) => Promise.all(db.proposals.list(projectId, query).map(withClip));
+app.post('/api/projects/:id/proposals', projectOr404, (req, res) => {
+  const errors = checkProposals(req.body, req.params.id);
+  if (errors.length) return res.status(400).json({ error: errors.join('; ') });
+  const { taken, ...ids } = db.proposals.load(req.params.id, req.body);
+  if (taken) return res.status(409).json({ error: `remark ${taken.id}: id is already used by session ${taken.session} of this project` });
+  io.to(req.params.id).emit('proposals:loaded', { project: req.params.id, session: req.body.session });   // one message for the file; a page reads the list again
+  res.status(201).json(Object.fromEntries(Object.entries(ids).map(([k, v]) => [k, v.length])));   // added, replaced, kept, removed, strays
+});
+app.get('/api/projects/:id/proposals', projectOr404, async (req, res) => res.json(await listProposals(req.params.id, { session: req.query.session, state: req.query.state })));
+app.get('/api/projects/:id/proposals/stats', projectOr404, (req, res) => res.json(statsOf(db.proposals.list(req.params.id))));
+app.get('/api/projects/:id/proposals/files', projectOr404, (req, res) => res.json(db.proposals.files(req.params.id)));   // what each file says once: its objects, the stretches left out, what made it
+app.get('/api/projects/:id/proposals/labels', projectOr404, (req, res) => {
+  res.type('application/x-ndjson').send(db.proposals.list(req.params.id).filter((p) => p.review || p.blindReview).map((p) => JSON.stringify(labelOf(p)) + '\n').join(''));
+});
+app.get('/api/projects/:id/proposals/:pid/audio', projectOr404, async (req, res) => {
+  const p = db.proposals.get(req.params.id, req.params.pid);
+  const file = p && await cutter.cut(p);
+  if (!file) return res.status(404).json({ error: p ? 'the session recording of this proposal is not here' : 'proposal not found' });
+  res.type('audio/mp4').sendFile(path.resolve(file), { dotfiles: 'allow' });
+});
+// `rev` in the body is the counter of the record the sender was looking at, and every action needs it. When the record has moved on, by a load or
+// by another review, nothing is stored and the answer holds the record as it is now.
+app.patch('/api/projects/:id/proposals/:pid', projectOr404, async (req, res) => {
+  const cur = db.proposals.get(req.params.id, req.params.pid);
+  if (!cur) return res.status(404).json({ error: 'proposal not found' });
+  if (typeof req.body?.rev !== 'number') return res.status(400).json({ error: 'rev is missing: send the rev of the proposal as you read it' });
+  if (req.body.rev !== cur.rev) return res.status(409).json({ error: 'the proposal changed or was reviewed elsewhere', current: await withClip(cur) });
+  const { error, ...next } = reviewOf(cur, req.body, db.proposals.objects(req.params.id, cur.session));
+  if (error) return res.status(400).json({ error });
+  const p = await withClip(db.proposals.setReview(req.params.id, cur.id, next));
+  io.to(req.params.id).emit('proposal:updated', p);
+  res.json(p);
+});
+
 // Operator chat: a conversation between the person in a headset and someone at
 // a laptop (or a script). Operator messages are text; the visitor's are spoken
 // in the headset, stored as audio and transcribed like clips. `session`
@@ -623,7 +667,7 @@ app.get('/api/projects/:id/events', projectOr404, (req, res) => {
 // pose or desktop camera), the loudness of its voiced part (levels), parent
 // (for replies), prompt, mode and links (photos or documents a reviewer
 // attached to the clip).
-function exportProject(p) {
+async function exportProject(p) {
   const annotations = db.annotations.list(p.id);
   return {
     project: p,
@@ -633,9 +677,10 @@ function exportProject(p) {
       audio: a.audioUrl, durationMs: a.durationMs, language: a.transcription?.language || a.language || null,
       transcript: a.transcript, words: a.transcription?.words || [], pose: a.pose, poseSource: a.poseSource, hands: a.hands || null, levels: a.levels, links: a.links || [],
     })),
+    proposals: await listProposals(p.id),
   };
 }
-app.get('/api/projects/:id/export', projectOr404, (req, res) => {
+app.get('/api/projects/:id/export', projectOr404, async (req, res) => {
   if (req.query.format === 'edm') {                            // the same contributions as EDM records in JSON-LD (server/edm.js)
     const base = process.env.GLOSSY_BASE_URL || `${req.protocol}://${req.get('host')}`;
     const doc = toEdm(req.project, db.annotations.list(req.params.id), { base, provider: process.env.GLOSSY_PROVIDER || 'Glossy XR', rights: process.env.GLOSSY_RIGHTS || 'http://creativecommons.org/licenses/by/4.0/' });
@@ -643,11 +688,11 @@ app.get('/api/projects/:id/export', projectOr404, (req, res) => {
     return res.type('application/ld+json').send(JSON.stringify(doc, null, 2));
   }
   res.setHeader('Content-Disposition', `attachment; filename="glossy-${req.params.id}.json"`);
-  res.json({ exportedAt: new Date().toISOString(), schema: 'glossy-xr/project/0.4', ...exportProject(req.project) });
+  res.json({ exportedAt: new Date().toISOString(), schema: 'glossy-xr/project/0.4', ...await exportProject(req.project) });
 });
-app.get('/api/export', (_req, res) => {
+app.get('/api/export', async (_req, res) => {
   res.setHeader('Content-Disposition', 'attachment; filename="glossy-all.json"');
-  res.json({ exportedAt: new Date().toISOString(), schema: 'glossy-xr/all/0.4', projects: db.projects.list().map(exportProject) });
+  res.json({ exportedAt: new Date().toISOString(), schema: 'glossy-xr/all/0.4', projects: await Promise.all(db.projects.list().map(exportProject)) });
 });
 
 // Optional extensions: any server/ext-*.js beside this file (none in this repository) may add routes. A measurement
@@ -664,7 +709,7 @@ if (process.env.NODE_ENV === 'production') {
 
 // multer and other errors as JSON
 app.use((err, _req, res, _next) => {
-  const code = err.code === 'LIMIT_FILE_SIZE' ? 413 : 500;
+  const code = err.code === 'LIMIT_FILE_SIZE' || err.type === 'entity.too.large' ? 413 : 500;
   res.status(code).json({ error: err.message || 'server error' });
 });
 

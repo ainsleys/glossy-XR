@@ -199,8 +199,9 @@ An asset is one file in the scene (`GET /api/projects/:id/assets`, or embedded i
 | `schema` | `glossy-xr/project/0.4`. |
 | `project` | The project record as `GET /api/projects/:id` returns it, assets included. |
 | `contributions` | One entry per annotation, oldest first, as below. |
+| `proposals` | The project's proposals with their reviews, as `GET /api/projects/:id/proposals` returns them ("Proposals", below). Empty for a project that has none. |
 
-`GET /api/export` returns every project in one document: `{exportedAt, schema: "glossy-xr/all/0.4", projects: [{project, contributions}]}`, where each `project` is in its list form and so carries `annotationCount`. The EDM serialisation exists only per project.
+`GET /api/export` returns every project in one document: `{exportedAt, schema: "glossy-xr/all/0.4", projects: [{project, contributions, proposals}]}`, where each `project` is in its list form and so carries `annotationCount`. The EDM serialisation exists only per project.
 
 A contribution is the annotation record with some fields renamed and the job details left out. Renamed: `author` is `attribution`, `createdAt` is `timestamp`, `audioUrl` is `audio`, and `transcription.words` is `words`. Left out: `project` (the document says which), `replies` (count the `parent` references), `nearObjects` (the measurement the server matches the transcript against; the result is in `anchor`), and the whole `transcription` object, so `status`, `detected`, `heard`, `backend`, `model`, `ms`, `cloud`, `unclear`, `raw` and `error` are not exported; the EDM serialisation's provenance sentence says which backend transcribed a clip and whether the cloud fallback ran. `language` is the language the clip was transcribed in when there is one, otherwise the requested language.
 
@@ -342,6 +343,71 @@ While a headset presents, the page posts a trace of the body at 20 Hz (`POST /ap
 | `lray` | number[6] | null when the left hand is not tracked; absent in traces written before 15 Dec 2026 | The left hand's target ray `[ox, oy, oz, dx, dy, dz]` in scene space: origin in metres and unit direction. It is the ray the page aims with (the input source's target-ray pose). |
 | `rray` | number[6] | as `lray`, for the right hand | The right hand's target ray, as `lray`. |
 | `push` | number | never | The scooter's speed, metres per second. |
+
+## Proposals
+
+An offline pipeline can read a recorded session and propose, for each remark, what kind of speech it was and which object it is about. It writes one JSON file for each session, and `POST /api/projects/:id/proposals` loads it. A person at the review page then accepts, edits or deletes each proposal. The server keeps the remark as loaded and stores the review beside it.
+
+### Proposals file
+
+Times are milliseconds on the page clock, the clock of the session trace's `t`. Positions are scene metres.
+
+```jsonc
+{
+  "schema": "glossy-xr/proposals/0", "created": "2030-01-01T08:00:00Z", "project": "<project id>", "session": "<session id>",
+  "audio": { "file": "<session>-0.webm", "t0": 1000 },
+  "made_by": { "pipeline": "<version>" },
+  "left_out": [ { "from": 60000, "to": null, "reason": "silence" } ],
+  "objects": [ { "id": "table", "centre": [3, 1, -2], "size": [2, 1, 1] } ],
+  "remarks": [ {
+    "id": "<session>-1", "t0": 5000, "t1": 8000, "text": "the lamp is broken", "words": [ { "w": "the", "t": 5000, "t1": 5200 } ],
+    "proposal": { "kind": "note", "keep": true, "object": "lamp", "ranked": ["lamp", "table"], "confidence": 0.6 }
+  } ]
+}
+```
+
+The server refuses a file (400, with the remark and the field named, and nothing stored) when the `schema` or the `project` is another, when `session` is missing, when a recording in `audio` lacks `file` or `t0`, or when a remark lacks `id`, `t0`, `t1`, `text`, `proposal.kind` or `proposal.keep`. `kind` is `note`, `placement`, `aside`, `to_other` or `fragment`. Everything else may be left out. `audio` is one recording or, for a session in several parts, a list of them; a remark's sound is cut from the part with the latest `t0` that is not after the remark's start. An entry of `words` must have a text `w` and a number `t`; `t1`, when it ends, may be left out. The limits are 8 MB for the file, 8 KB for `made_by` as JSON, 5,000 remarks, 2,000 words and 20,000 characters of text for a remark, 100 recordings, and 200 characters for a session, an id or a recording's file name. `t0` and `t1` are from 0 to 10,000,000,000, and a remark is at most 600,000 ms long. Keys not named here are not checked; those of a remark are stored with it. A remark's `id` must be unique in the project: a file that uses the id of another session's remark is refused (409).
+
+A remark with `blind: true` is judged before its proposal is shown: its card has the words, the sound and an empty form until then.
+
+Blind remarks are judged first. While any remark of the project with `blind: true` has no review yet, the review page draws only the blind ones, with no proposal, no notes and no plan of the scene. Each has above its own words the `text` of up to four remarks of its session with the latest start before it. A blind remark judged meanwhile shows its answer alone. When the last one is judged, everything is drawn, each blind answer beside its proposal. A load that brings another blind remark starts this again. A review the page sends meanwhile carries `order: "blind-first"`, and the server stores it only with a review that it stores as blind.
+
+A file is the whole set of remarks of its session. Loading one again replaces the remarks that are still `proposed` and leaves the reviewed ones as they are. A stored remark of the session that the new file does not hold is removed while it is `proposed`. A reviewed one stays with its review, has `inFile: false`, and keeps its labels line. The answer to a load counts them: `{added, replaced, kept, removed, strays}`, where `kept` are the reviewed remarks the file holds and `strays` the reviewed ones it does not.
+
+Two known limits. When a remark is removed and a later file holds its id again, it is a new remark: `revealed` is false again, although its proposal may have been seen. And when a load moves a remark's times or removes it, the sound that was cut for it stays on disk until the project is deleted.
+
+### Stored proposal
+
+`GET /api/projects/:id/proposals` (optionally `?session=` and `?state=`) returns the remarks in time order: sessions by when they began in the session log, remarks by `t0`. The same object is pushed over the socket as `proposal:updated` when it is reviewed or reopened. A load sends one `proposals:loaded`, `{project, session}`, and a page then reads the list again. The object is the remark as loaded, with these keys added:
+
+| Key | Meaning |
+|---|---|
+| `project`, `session`, `madeBy` | From the file the remark was loaded with. |
+| `audio` | `{file, t0}`: the one recording of the session that the remark is in. |
+| `loadedAt` | When it was loaded, ISO 8601. |
+| `rev` | A counter that goes up when a load replaces the remark and when a review is stored or reopened. Every `PATCH …/proposals/:pid` must carry it: without it the answer is 400, and when it is not the present one, the server stores nothing and answers 409 with the record in `current`. |
+| `revealed` | True once a review was stored. A blind remark is blind only before that. |
+| `blindReview` | The first review that was stored as blind, in the shape of `review`; null when there was none. It is never changed or removed: a reopen leaves it, and a load neither replaces nor removes its remark. |
+| `inFile` | False for a reviewed remark that the session's latest file no longer holds. |
+| `state` | `proposed`, `accepted`, `edited` or `rejected`. |
+| `clip` | `{url, t0}`: where its sound is, and the page time at which that sound begins. Null when the session recording is not on the server, cannot be read, or does not reach the remark: the stretch would end before the recording began, or begin at or after its end. |
+| `review` | Null while `proposed`. Otherwise `target`, `object`, `text`, `kind`, `keep`, and for a placement `asset` (the item) and `relation` (the "where") after the review, `at` (when), `openedAt` (when the card became the selected one), `shownFirst` (`blind` or `proposal`), `order` (`blind-first` or null), `by` (a name, when one was sent) and `seconds` (time spent on the card). A rejected one has no `text` or `keep`; its `kind` and `target` are null when no reason was given. |
+
+`target` says what the remark is about: `object` (named in `object`), `none`, `region`, `absent` (something that is not there) or `tool-talk`. A name sent in `object` is compared with the `objects` of the session's file, outer spaces and letter case aside: on a match the file's spelling is stored, otherwise the name as typed, trimmed. `GET …/proposals/files` returns what each file says once for its session: `{session, created, audio, madeBy, leftOut, objects, loadedAt}`.
+
+### Labels
+
+`GET /api/projects/:id/proposals/labels` returns the reviews as JSON lines, one for each remark that has a review or a kept blind answer: `remark` (its id), `session`, `action` (`accepted`, `edited` or `deleted`), `target`, `object`, `kind`, `keep`, `text` (the corrected words, null when they were not changed), `text_changed` (line breaks and the spaces around the words do not count), `asset` and `relation` as reviewed and `asset_changed` and `relation_changed` (for a kept placement; null and false for anything else), `shown_first` (`blind` when a blind remark was judged before its proposal was shown, otherwise `proposal`), `order` (`blind-first` for a blind review made while the page drew only blind remarks, otherwise null), `opened_at`, `decided_at`, `seconds`, `reviewer` and `cut` (`made_by.cut` of the file the remark was loaded from, null when it gave none). An accepted remark whose proposal had no object has `target: "none"` and `object: null`. A deleted remark has `keep: false`, and `kind` and `target` only when a reason was given.
+
+The line of a remark with a `blindReview` is always that answer, also after a reopen. When the present review says something else, the line has it under `later`: `{action, target, object, kind, keep, text, asset, relation, decided_at, reviewer}`. Otherwise `later` is null.
+
+A review of a blind remark carries `shown_first: "blind"` in the `PATCH`, with `target`, `kind` and `keep`, and the server works out the state: `accepted` when target, object, kind and keep all match the proposal, otherwise `rejected` when `keep` is false (its labels line then has the answered target, object and kind), otherwise `edited`. A blind delete (`reject`) stores only the `kind`, `target` and `object` that were sent; on any other remark a delete whose target is `object` may leave the object out, and the proposed one is stored. The server stores `proposal` instead for a remark that is not blind, for one that was reviewed before, and for `accept`.
+
+```jsonc
+{ "remark": "<session>-1", "session": "<session id>", "action": "accepted", "target": "object", "object": "lamp", "kind": "note", "keep": true, "text": null, "text_changed": false,
+  "asset": null, "relation": null, "asset_changed": false, "relation_changed": false,
+  "shown_first": "proposal", "order": null, "opened_at": "2030-01-02T08:00:00.000Z", "decided_at": "2030-01-02T08:00:20.000Z", "seconds": 20, "reviewer": "<name as typed>", "cut": "<name of the cut>", "later": null }
+```
 
 ## Versioning
 
