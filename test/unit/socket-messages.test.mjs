@@ -121,3 +121,28 @@ test('an exception inside a socket handler is logged with the event name, and th
   await stillServes();
   await join(await connect());
 });
+
+test('presence that is not a plain object is not relayed, and a well-formed one after it is', async () => {
+  const sender = await connect(), other = await connect();
+  await join(sender);
+  await join(other);
+  const ignored = [['no message', []], ['null', [null]], ['text', ['abc']], ['empty text', ['']], ['number', [5]], ['true', [true]], ['list', [['a', 'b']]], ['bytes', [Buffer.from('abc')]]];
+  for (const [what, args] of ignored) {
+    // messages on one connection keep their order, so a relay of the first one would arrive before the second
+    const first = next(other, 'presence', `presence after ${what}`);
+    sender.emit('presence', ...args);
+    sender.emit('presence', { after: what });
+    assert.deepEqual(await first, { id: sender.id, after: what }, `presence with ${what}`);
+  }
+  assert.deepEqual(socketLines(), [], 'the handler ignored each one itself, without an exception');
+  await stillServes();
+});
+
+test('a relayed presence carries the id of the socket that sent it, also when the message names another', async () => {
+  const sender = await connect(), other = await connect();
+  await join(sender);
+  await join(other);
+  const relayed = next(other, 'presence');
+  sender.emit('presence', { id: other.id, x: 1 });
+  assert.deepEqual(await relayed, { id: sender.id, x: 1 });
+});

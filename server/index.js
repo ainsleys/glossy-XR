@@ -683,7 +683,10 @@ io.on('connection', (socket) => {
     socket.join(project);
     socket.emit('annotation:all', db.annotations.list(project));
   });
-  on('presence', (p) => { for (const r of socket.rooms) if (r !== socket.id) socket.to(r).emit('presence', { id: socket.id, ...p }); });
+  on('presence', (p) => {
+    if (!p || Object.getPrototypeOf(p) !== Object.prototype) return;   // plain objects only: a text would be spread into one key per character
+    for (const r of socket.rooms) if (r !== socket.id) socket.to(r).emit('presence', { ...p, id: socket.id });   // the id comes last, so a client cannot send another one
+  });
   on('disconnect', () => io.emit('presence:left', { id: socket.id }));
 });
 
