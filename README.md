@@ -121,6 +121,19 @@ Every page keeps a log of what happened to it and posts it to the server in smal
 
 `GET /api/projects/:id/sessions` lists sessions (start, end, event count, client); `GET /api/projects/:id/events?session=…` returns the events, `&format=ndjson` one per line; `POST /api/projects/:id/events` is what the client calls. `node scripts/session-report.mjs --project <id>` prints a summary per session (recordings by source and outcome, clip lengths, placement times, false voice starts, hand loss per hand, frame rate, microphone level), `--events` the full trail. The vocabulary is listed at the top of `client/src/session-log.js`.
 
+For each model that the page loads the log has one `model:load` line, written a second after the first frame that drew the model. It says how long each stage took, in milliseconds on the page's clock. A load runs on the thread that draws, so a long stage is a picture that stands still.
+
+| Key | From | To |
+|---|---|---|
+| `fetch` | the page asks for the file | the last byte is there, of every file the loader waits for |
+| `parse` | the last byte is there | the loader hands over the objects |
+| `index` | the objects are there | the search structure for aiming is built for every mesh; absent when none is built |
+| `draw` | the start of the first frame that draws the model | the end of that frame |
+| `total` | the page asks for the file | the end of that frame |
+| `gap` | | the longest time between two frames, from the ask until one second after that frame |
+
+Beside them are `asset`, `type`, `bytes` (all files of the model), `vertices`, `triangles`, `meshes`, `textures` (how many) and `texture_max` (the longest side of the largest, in pixels). A video and a Gaussian splat have no `fetch` and `parse`: a video plays while it comes, and the splat loader fetches where the page may not see it. For a splat `draw` is the first frame that had it in the scene. A model that no frame draws within 30 s of its loading has a line without `draw`, `total` and `gap`; one that fails to load, or is removed while it loads, has none. A `gap` that is longer than every stage was spent where the page cannot measure: the page hands textures and geometry to the graphics driver in `draw` and is not told when they have arrived.
+
 The server writes one kind of event itself: `transcribe:fallback {id, from, to, reason}` each time a clip is sent to the cloud fallback (below), with `error` when the call failed. These go under the session `server`, which has no `session:start`, so the sessions list shows it without a client and the report prints it as a partial session.
 
 **Talking with the person in the headset.** A second panel in VR, above the status panel, carries a conversation with the laptop. `POST /api/projects/:id/chat {text, session?}` puts a line on it. A pinch on the panel starts a spoken message, with either hand; with the right hand, if its ray is on a note at that moment, the note plays instead. A pinch on the unread-message sign opens the panel again. A left pinch anywhere else does nothing. A pause of 1.5 s, or another pinch on the panel, sends the message. A note being recorded when a message starts is ended, and the message starts recording as soon as the note's recorder has stopped, while the note is uploaded. The server stores the audio apart from the clips and transcribes it with the same engine. The text appears on the panel and at `GET /api/projects/:id/chat?after=<id>` for whoever is at the laptop. While a message records, voice start and pinch-to-record stand down, and no note plays.

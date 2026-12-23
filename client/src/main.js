@@ -28,6 +28,7 @@ import { connect, projects as projectsApi, assets as assetsApi, annotations as a
 import { loadModel, SUPPORTED_EXTENSIONS } from './loaders.js';
 import { createFog, clearOfFog } from './fog.js';
 import { createDrawn } from './drawn.js';
+import { createLoadTiming } from './load-timing.js';
 import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
 import { t, num, plural, LANGS, STRINGS } from '../../shared/strings.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
@@ -371,6 +372,8 @@ function stepToDraw({ n, item }, p) {
   return { n, item, what: 'change', key: stateKeyOf(a.transform, a.visible), own };
 }
 
+const loadTiming = createLoadTiming({ log });
+
 // Fog over what is changing, raised and lifted from the laptop with the control action `fog` (client/src/fog.js).
 const fog = createFog({
   scene, log,
@@ -395,23 +398,29 @@ async function loadAsset(asset, index = loaded.size) {
   const gone = () => loaded.get(asset.id) !== entry;         // removed, or replaced, while it was loading
   group.visible = asset.visible !== false;
   restate(entry);
+  const timing = loadTiming.begin(asset);
   try {
     const model = await loadModel({
       url: asset.url, type: asset.type, options: asset.options || {}, renderer, scene, camera, pointSize: entry.transform.pointSize,
       onProgress: (e) => { if (e.lengthComputable) { entry.progress = e.loaded / e.total; renderAssets(); } },
     });
-    if (gone()) { model.dispose(); return; }
+    timing.loaded(model);
+    if (gone()) { timing.drop(); model.dispose(); return; }
     entry.model = model; noteDrawn(entry);
     group.add(entry.model.object);
     if (entry.model.kind === 'mesh' && entry.model.imageMode !== 'sphere') {
-      entry.model.object.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position && !o.geometry.boundsTree) o.geometry.computeBoundsTree(); });
+      let built = 0;
+      entry.model.object.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position && !o.geometry.boundsTree) { o.geometry.computeBoundsTree(); built++; } });
+      timing.indexed(built);
     }
+    timing.drawnBy(() => entry.drawnFrame === frames || (entry.model.kind === 'splat' && group.visible));   // splats have a renderer of their own, which tells nobody: the first frame that has them
     applyTransform(entry);
     if (!hasTransform(entry.asset)) {                       // entry.asset, not asset: a position may have arrived while the file loaded
       autoFit(entry, index);                                // first time this asset is shown
       await saveAsset(entry, 'transform', entry.transform, { ifUnplaced: true, step: { who: 'page' } });   // a place that somebody gave it meanwhile stays
     }
   } catch (e) {
+    if (!entry.model) timing.drop();                        // the file did not load; a first fit that was not saved is no reason to drop the times
     if (gone()) return;
     console.error(e);
     entry.error = e.message;
@@ -1067,6 +1076,7 @@ let frames = 0;                      // frames run, for tests that must see the 
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
   frames++;
+  loadTiming.frameStart();
 
   updateDesktopMove(dt);
 
@@ -1119,6 +1129,7 @@ renderer.setAnimationLoop(() => {
   fog.update(dt);
   const frameAt = Math.round(performance.now());                // page time, as the session log has it
   renderer.render(scene, camera);
+  loadTiming.frameEnd();
   drawnSteps.frame(frames, frameAt);
 });
 
