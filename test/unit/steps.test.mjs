@@ -341,3 +341,17 @@ test('a plain undo passes over what was deleted for good and takes back the chan
   assert.equal((await r.undo()).body.undoes, 1);
   assert.equal((await r.undo()).status, 409);
 });
+
+test('a note that arrives for a removed thing is kept with it, and comes back and moves with it', async () => {
+  const r = await room(), a = await r.add(1);
+  await r.remove(a.id);
+  const n = await r.note(a.id);
+  assert.deepEqual([n.anchor.assetId, n.anchor.itemGone], [a.id, true]);
+  await r.undo(); assert.equal((await r.notes())[0].anchor.itemGone, undefined);
+  await r.patch(a.id, { transform: { x: 5 } }); assert.equal((await r.notes())[0].anchor.x, 5);
+  // measured where the thing stood before it was moved and removed: carried to where it stood last
+  await r.remove(a.id);
+  const fd = new FormData(); fd.append('audio', new Blob([new Uint8Array(64)], { type: 'audio/webm' }), 'c.webm');
+  for (const [k, v] of Object.entries({ x: 1, y: 2, z: 0, author: 'A', consent: 'true', assetId: a.id, assetTransforms: JSON.stringify({ [a.id]: { x: 1 } }) })) fd.append(k, v);
+  assert.equal((await (await fetch(`${base}/api/projects/${r.id}/annotations`, { method: 'POST', body: fd })).json()).anchor.x, 5);
+});

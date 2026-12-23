@@ -198,7 +198,7 @@ function validateAnnotation(body, projectId) {
   if (!author) errors.push('author is required');
   const layer = String(body.layer || '').trim().slice(0, 120) || 'default';
   const objectId = body.objectId ? String(body.objectId).slice(0, 200) : undefined;
-  const onAsset = (id) => (typeof id === 'string' && id && db.assets.get(projectId, id) ? id : null);   // the asset a point lies on, when the project has it
+  const onAsset = (id) => (typeof id === 'string' && id && db.assets.getKept(projectId, id) ? id : null);   // the asset a point lies on, when the project has it; also a removed one, which may come back with its notes
   const assetId = onAsset(body.assetId);
   const consent = body.consent === 'true' || body.consent === true;
   if (!consent) errors.push('consent must be true');
@@ -229,7 +229,7 @@ function validateAnnotation(body, projectId) {
   let at = { x, y, z };
   try {
     const measured = body.assetTransforms ? JSON.parse(body.assetTransforms) : {};
-    const place = (id, p) => (id && Object.hasOwn(measured, id) ? { ...p, ...carry(p, sanitizeTransform(measured[id]), db.assets.get(projectId, id).transform) } : p);
+    const place = (id, p) => (id && Object.hasOwn(measured, id) ? { ...p, ...carry(p, sanitizeTransform(measured[id]), db.assets.getKept(projectId, id).transform) } : p);
     if (!errors.length) { at = place(assetId, at); nearObjects = nearObjects.map((o) => place(o.assetId, o)); }
   } catch (e) { console.warn(`annotation in project ${projectId}: assetTransforms ignored (${e.message})`); }   // the points then stay as sent
   const prompt = body.prompt ? String(body.prompt).trim().slice(0, 500) : null;
