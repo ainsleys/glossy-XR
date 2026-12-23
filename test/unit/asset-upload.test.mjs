@@ -64,3 +64,29 @@ test('a transform that is not a JSON object is refused with a plain error, and n
   }
   assert.equal((await list()).length, before);
 });
+
+// ---- where the assets were when a note's points were measured ------------------
+
+const T = (o) => ({ scale: 1, rotX: 0, rotY: 0, rotZ: 0, x: 0, y: 0, z: 0, pointSize: 0.01, ...o });
+const note = async (fields) => {
+  const fd = new FormData();
+  fd.append('audio', new Blob([new Uint8Array(64)], { type: 'audio/webm' }), 'clip.webm');
+  for (const [k, v] of Object.entries({ x: 1, y: 1, z: 0, author: 'A', layer: 'default', consent: 'true', ...fields })) fd.append(k, String(v));
+  const res = await fetch(assets.replace('/assets', '/annotations'), { method: 'POST', body: fd });
+  assert.equal(res.status, 201);
+  return res.json();
+};
+const close = (p, x, y, z) => { for (const [k, v] of Object.entries({ x, y, z })) assert.ok(Math.abs(p[k] - v) < 1e-9, `${k}: ${p[k]} is not ${v}`); };
+
+test('a note and its near objects are carried from where their assets were measured to where they are stored', async () => {
+  const a = (await upload(JSON.stringify(T({ x: 5, rotY: 90, scale: 2 })))).body, b = (await upload(JSON.stringify(T({ y: 3 })))).body;
+  const near = JSON.stringify([{ objectId: 'lamp', assetId: b.id, angle: 3, x: 1, y: 1, z: 1 }, { objectId: 'wall', angle: 5, x: 2, y: 2, z: 2 }]);
+  const n = await note({ assetId: a.id, nearObjects: near, assetTransforms: JSON.stringify({ [a.id]: T({}), [b.id]: T({ y: 1 }), nosuch: T({ x: 9 }) }) });
+  close(n.anchor, 5, 2, -2);
+  close(n.nearObjects[0], 1, 3, 1); close(n.nearObjects[1], 2, 2, 2);
+});
+
+test('without the field, or with one that cannot be read, the points are stored as sent', async () => {
+  const a = (await upload(JSON.stringify(T({ x: 5 })))).body;
+  for (const assetTransforms of [undefined, 'nonsense', 'null', '{}', JSON.stringify({ [a.id]: {} })]) close((await note({ assetId: a.id, ...(assetTransforms === undefined ? {} : { assetTransforms }) })).anchor, 1, 1, 0);
+});

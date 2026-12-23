@@ -43,14 +43,14 @@ import {
 import {
   micState, readyMic, reopenMic, level, levelNode, measureLevel, updateLevel, recorder,
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
-  beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
+  carryPoints, beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
   messaging, onChat, spoken, updateTalk, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
   wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
 } from './capture.js';
 import { LAYERS, MARKER_RADIUS, PLAY_DISTANCE, DEFAULT_TRANSFORM } from './config.js';
 import {
   markers, markerGroup, fullDistance, updateFullDistance, addMarker, removeMarker, clearMarkers, updateCount, recolour,
-  applyLayerFilter, shown, toDrawn, moveNotes, refreshNotes, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
+  applyLayerFilter, shown, toDrawn, placeAgain, moveNotes, refreshNotes, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
   armDelete, pickForPinch, hoverId, updateHover, forgetHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
   forgetBands, raycaster, aimRay, aimMarker, aimPoint, playsNotes, inView,
 } from './playback.js';
@@ -274,7 +274,7 @@ function updateAssets(p) {
   list.forEach((a, i) => {
     const e = loaded.get(a.id);
     if (!e || source(a) !== source(e.asset)) {
-      if (e) { moveNotes(a.id, e.drawnAt, e.stored); unloadAsset(e); }
+      if (e) { moveNotes(a.id, e.drawnAt, e.stored); if (e.shownAt) carryPoints(a.id, e.shownAt, e.stored); unloadAsset(e); }
       loads.push(loadAsset(a, i));
       return;
     }
@@ -349,7 +349,7 @@ async function loadAsset(asset, index = loaded.size) {
   group.name = asset.name;
   assetsRoot.add(group);
   const entry = { asset, group, model: null, drawn: false, transform: { ...DEFAULT_TRANSFORM, ...asset.transform }, error: null, progress: 0,
-    stored: asset.transform, drawnAt: hasTransform(asset) ? { ...DEFAULT_TRANSFORM, ...asset.transform } : null,   // see toDrawn in playback.js
+    stored: asset.transform, drawnAt: hasTransform(asset) ? { ...DEFAULT_TRANSFORM, ...asset.transform } : null, shownAt: null,   // see toDrawn in playback.js
     known: { transform: storedKey.transform(asset.transform), visible: storedKey.visible(asset.visible) }, sent: { transform: [], visible: [] } };
   loaded.set(asset.id, entry);
   const gone = () => loaded.get(asset.id) !== entry;         // removed, or replaced, while it was loading
@@ -384,7 +384,8 @@ function applyTransform(entry) {
   g.rotation.set(THREE.MathUtils.degToRad(t.rotX), THREE.MathUtils.degToRad(t.rotY), THREE.MathUtils.degToRad(t.rotZ));
   g.position.set(t.x, t.y, t.z);
   if (hasTransform({ transform: entry.stored })) moveNotes(entry.asset.id, entry.drawnAt, t);
-  entry.drawnAt = { ...t };
+  if (entry.shownAt) carryPoints(entry.asset.id, entry.shownAt, t);
+  entry.drawnAt = { ...t }; entry.shownAt = { ...t };
   if (entry.model?.kind === 'points') entry.model.object.material.size = t.pointSize;
 }
 
@@ -871,7 +872,7 @@ const net = connect({
     setStatus(markers.size ? '' : T(VISITOR ? 'status.emptyVisitor' : 'status.empty'), { hold: markers.size ? 0 : 6000 });
     if (focusId && markers.has(focusId)) { focusMarker(focusId); if (assetsReady) focusId = null; }   // opened from the review page: stand in front of that clip (again once the assets have framed the view)
   },
-  onNew: (a) => a.project === project?.id && addMarker(a),
+  onNew: (a) => { if (a.project === project?.id) (markers.has(a.id) ? placeAgain : addMarker)(a); },
   onChat,
   onControl: (c) => {                 // an operator at a laptop (POST /api/projects/:id/control) steering this page; see the README
     if (c.session && c.session !== log.session) return;

@@ -27,6 +27,7 @@ import { openDb } from './db.js';
 import { createTranscriber } from './transcribe.js';
 import { createSpeaker, SPEECH_MAX_CHARS } from './speech.js';
 import { parseNearObjects } from '../shared/name-words.js';
+import { carry, isPlaced } from '../shared/transform.js';
 import { applyWords } from './words.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
@@ -222,11 +223,19 @@ function validateAnnotation(body, projectId) {
   let nearObjects = [];
   // objects that came within 30 degrees of the head ray (headAim in client/src/playback.js), checked one by one
   try { nearObjects = parseNearObjects(body.nearObjects).map(({ assetId: a, ...o }) => (onAsset(a) ? { ...o, assetId: a } : o)); } catch (e) { console.warn(`annotation in project ${projectId}: nearObjects ignored (${e.message})`); }
+  // The transform each named asset had when the points were measured, as the client drew it. The asset may be stored
+  // elsewhere by now: it moved while the clip was made or uploaded. Each point is carried to where its asset is stored.
+  let at = { x, y, z };
+  try {
+    const measured = body.assetTransforms ? JSON.parse(body.assetTransforms) : {};
+    const place = (id, p) => (id && Object.hasOwn(measured, id) ? { ...p, ...carry(p, sanitizeTransform(measured[id]), db.assets.get(projectId, id).transform) } : p);
+    if (!errors.length) { at = place(assetId, at); nearObjects = nearObjects.map((o) => place(o.assetId, o)); }
+  } catch (e) { console.warn(`annotation in project ${projectId}: assetTransforms ignored (${e.message})`); }   // the points then stay as sent
   const prompt = body.prompt ? String(body.prompt).trim().slice(0, 500) : null;
   const mode = body.mode === 'interview' ? 'interview' : 'walk';
   const language = body.language && LANG_RE.test(String(body.language)) ? String(body.language) : null;
   const poseSource = body.poseSource === 'xr' ? 'xr' : 'desktop';
-  return { errors, x, y, z, author, layer, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, levels, nearObjects, anchorBy, objectSize, objectBackground, assetId, prompt, mode, language };
+  return { errors, ...at, author, layer, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, levels, nearObjects, anchorBy, objectSize, objectBackground, assetId, prompt, mode, language };
 }
 
 // ---- http ------------------------------------------------------------------

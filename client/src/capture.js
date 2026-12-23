@@ -14,7 +14,8 @@ import { annotations as annotationsApi, chat as chatApi } from './api.js';
 import { T, say, setStatus, fmtDur, statusLine, chatPanel, xrPanel, CHAT_SHOW_MS, CHAT_MS_PER_WORD, learned } from './panel.js';
 import { _from, _probe } from './travel.js';
 import { MARKER_RADIUS, QUIET_PEAK, SILENT_PEAK } from './config.js';
-import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus, headAim, nearObjects, stopAll, toStored } from './playback.js';
+import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus, headAim, nearObjects, stopAll, drawnTransforms } from './playback.js';
+import { carry, carryDirection } from '../../shared/transform.js';
 import {
   VISITOR, scene, camera, rig, renderer, listener, hud, log, ls, project, xrHands,
   handsPresent, handsSummary, recordMode, cloudOn, currentQuestion, qIndex, stepQuestion, crosshair, cursor, talkMode, speakVolume,
@@ -151,6 +152,19 @@ function seen(th, aim) {
 }
 /** A point the head rested on, with the asset it lies on: two assets may hold things of one name. */
 const spot = (aim) => Object.assign(aim.point.clone(), { assetId: aim.assetId });
+/**
+ * A model is drawn at another transform: what an open or unsaved recording holds about it goes along. That is the points
+ * the head rested on, the point the note began with, the near objects with the head ray they were seen from, and the
+ * provisional marks. Without this a note about a model that moves while the person speaks would stay at the old place.
+ */
+function carryPoints(assetId, from, to) {
+  const points = new Set();
+  for (const th of [...dwell.things.values(), dwell.cand]) for (const p of th?.points || []) if (p.assetId === assetId) points.add(p);
+  if (recOpts.anchor?.assetId === assetId) points.add(recOpts.anchor.point);
+  for (const m of pendingMarkers) if (m.userData.assetId === assetId) points.add(m.position);
+  for (const k of near.values()) if (k.assetId === assetId) { Object.assign(k.ray, carryDirection(k.ray, from, to)); points.add(k.origin); points.add(k.p); }
+  for (const p of points) Object.assign(p, carry(p, from, to));
+}
 function dwellStart(aim) {
   dwell.things.clear(); dwell.lead = aim?.objectId; dwell.lastDir = null; dwell.lastAt = 0; dwell.cand = null; near.clear();
   if (aim?.objectId) dwell.things.set(aim.objectId, seen({ score: DWELL_HEAD_START_S, points: [spot(aim)] }, aim));
@@ -256,9 +270,9 @@ function resetRecordingUi() {
 // A provisional marker goes into the scene at release, before the clip is
 // encoded or uploaded, so the mark lands where the user is still looking.
 const pendingMarkers = new Set();
-function placeProvisional(anchor) {
+function placeProvisional(anchor, assetId) {
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(MARKER_RADIUS, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, wireframe: true, fog: false }));
-  mesh.position.copy(anchor);
+  mesh.position.copy(anchor); mesh.userData.assetId = assetId;
   scene.add(mesh); pendingMarkers.add(mesh);
   lastPlacementMs = Math.round(performance.now() - releaseAt);
   return mesh;
@@ -283,8 +297,9 @@ async function endRecording(reason = 'release', { detach = false } = {}) {
     ? { point: new THREE.Vector3(parentRec.anchor.x, parentRec.anchor.y, parentRec.anchor.z), objectId: parentRec.anchor.objectId, assetId: parentRec.anchor.assetId }
     : (headNote(opts.via) && dwellAnchor()) || opts.anchor || aimPoint(anchorSource);   // the wrist microphone: the thing the head rested on while the person spoke
   const nearList = headNote(opts.via) && !parentRec ? nearObjects(near) : null;   // now: the next clip clears `near` when it starts
-  const provisional = placeProvisional(anchor);
-  const stored = toStored(assetId, anchor);                  // on a model this page has moved and not saved, the place on it as others see it
+  const provisional = placeProvisional(anchor, assetId);
+  const at = { x: anchor.x, y: anchor.y, z: anchor.z };      // measured now, as the models are drawn now: the server carries it to where they are stored when the note arrives
+  const assetTransforms = drawnTransforms([assetId, ...(nearList || []).map((o) => o.assetId)]);
   anchorSource = null; saving = true;                        // from here the clip is ending on purpose: the loop's "track ended" check and voice start both stand down until it is saved
   const samples = poseStop();
   const hands = handTrace.stop();
@@ -307,7 +322,7 @@ async function endRecording(reason = 'release', { detach = false } = {}) {
     const q = currentQuestion();
     try {
       const rec = await annotationsApi.create({
-        project: project.id, ...clip, anchor: stored, objectId, assetId, nearObjects: nearList, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
+        project: project.id, ...clip, anchor: at, objectId, assetId, assetTransforms, nearObjects: nearList, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
         about: headNote(opts.via) && !parentRec && objectId ? { by, size, background } : null,   // how the head note's object was chosen, and its size
         parent: parentRec?.id, pose: samples, poseSource: pose.source, hands,
         levels: levels && { mean: levels.mean, peak: levels.peak, floor: levels.floor },   // how loud the voiced part was, and the room under it
@@ -784,7 +799,7 @@ function setReleaseAt(t) { releaseAt = t; }
 export {
   micState, readyMic, reopenMic, level, levelNode, measureLevel, updateLevel, recorder, attachLevel,
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
-  beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
+  carryPoints, beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
   messaging, onChat, spoken, talkHeld, updateTalk, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
   wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
 };

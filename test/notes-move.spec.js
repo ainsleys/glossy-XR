@@ -4,7 +4,7 @@
 import { test, expect } from '@playwright/test';
 import * as THREE from 'three';
 import { io } from 'socket.io-client';
-import { API, openProject, aimCamera, prepareRecording, lockPointer, recordWithMouse, listAnnotations, exportProject } from './helpers.js';
+import { API, openProject, aimCamera, prepareRecording, lockPointer, recordWithMouse, listAnnotations, exportProject, markerCount, status } from './helpers.js';
 import { boxObj, add, watchFrames, drawnFrames, waitDrawn, moreFrames } from './fixtures/frames.js';
 
 const A0 = { scale: 1, rotX: 0, rotY: 0, rotZ: 0, x: -0.8, y: 0, z: -3, pointSize: 0.01 };
@@ -154,4 +154,88 @@ test('a hidden model hides its note, the note cannot be aimed at, and both come 
   expect(frames.some((f) => !f.drawn[a.id])).toBe(true);
   for (const f of frames) { expect(!!f.notes[onA.id]).toBe(!!f.drawn[a.id]); expect(!!f.notes[onB.id]).toBe(true); }
   expect((await stored(request, project, onA.id)).anchor.itemGone).toBeUndefined();   // hidden, not gone
+});
+
+// ---- a note made while its model moves ----------------------------------------
+
+const BOX = { ...A0, x: 0 }, FAR = { ...BOX, x: 5 };
+/** The page with a 2 m box in front, ready to record with the mouse; the upload of the note waits until `release()`. */
+async function uploading(page, request, name) {
+  const project = await openProject(page, request, name);
+  const a = await add(request, project.id, 'a.obj', boxObj(2), { transform: JSON.stringify(BOX) });
+  await page.waitForFunction((id) => window.__glossy.loaded.get(id)?.model, a.id);
+  await prepareRecording(page); await lockPointer(page); await aimCamera(page, [0, 1.6, 1], [0, 1, -3]);
+  let release; const held = new Promise((r) => { release = r; });
+  await page.route('**/annotations', async (r) => { if (r.request().method() === 'POST') await held; await r.continue(); });
+  await page.mouse.move(640, 400); await page.mouse.down();
+  await expect.poll(() => status(page)).toMatch(/recording/);
+  await page.waitForTimeout(700);
+  const posted = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/annotations'));
+  await page.mouse.up(); await posted;
+  return { project, a, release };
+}
+const mark = (page, id) => page.evaluate((id) => { const g = window.__glossy, m = g.markers.get(id); return { at: m.mesh.position.toArray(), model: g.loaded.get(m.record.anchor.assetId).group.position.x }; }, id);
+
+test('a model that moves while a note on it is being uploaded takes the note along: stored, drawn, and the mark that stands in for it', async ({ page, request }) => {
+  const { project, a, release } = await uploading(page, request, 'note-upload');
+  const waiting = () => page.evaluate(() => { let at; window.__glossy.scene.traverse((o) => { if (o.userData.assetId && o.material?.wireframe) at = o.position.toArray(); }); return at; });
+  expect((await waiting())[0]).toBeCloseTo(0, 1);
+  await change(request, project, a, { transform: FAR });
+  await expect.poll(async () => (await waiting())[0]).toBeCloseTo(5, 1);
+  release();
+  await expect.poll(() => markerCount(page)).toBe(1);
+  const [n] = await listAnnotations(request, project.id);
+  expect(n.anchor.assetId).toBe(a.id);
+  expect(n.anchor.x).toBeCloseTo(5, 1); expect(n.anchor.z).toBeCloseTo(-2, 2);   // on the front of the box, where it is now
+  await watchFrames(page); await aimCamera(page, [5, 1.6, 1], [5, 1, -3]); await moreFrames(page, 15);
+  const f = (await drawnFrames(page)).at(-1);
+  expect(off(f.notes[n.id], xyz(n))).toBeLessThan(0.001);
+});
+
+test('the answer to an upload may come before the message that the model moved: the mark ends on the model all the same', async ({ page, request }) => {
+  let hold = false; const kept = [];
+  await page.routeWebSocket(/socket\.io/, (ws) => { const s = ws.connectToServer(); s.onMessage((m) => (hold ? kept.push(() => ws.send(m)) : ws.send(m))); });
+  await page.addInitScript(() => { delete window.EventSource; });
+  const { project, a, release } = await uploading(page, request, 'note-overtake');
+  await page.waitForTimeout(500);                           // the page has moved from polling to its web socket by now, if it began with polling
+  hold = true;
+  await change(request, project, a, { transform: FAR });
+  release();
+  await expect.poll(() => markerCount(page)).toBe(1);
+  const [n] = await listAnnotations(request, project.id);
+  expect(n.anchor.x).toBeCloseTo(5, 1);
+  expect((await mark(page, n.id)).model).toBe(0);           // the page has not heard of the move
+  hold = false; for (const send of kept) send();
+  await expect.poll(async () => (await mark(page, n.id)).model).toBe(5);
+  await page.waitForTimeout(700);
+  expect(off((await mark(page, n.id)).at, xyz(n))).toBeLessThan(0.001);
+});
+
+test('in the headset, always recording: models that move while the person speaks keep the note, and an object near the gaze, on them', async ({ page, request }) => {
+  await page.addInitScript({ path: 'node_modules/iwer/build/iwer.js' });
+  await page.addInitScript(() => { const d = new IWER.XRDevice(IWER.metaQuest3); d.installRuntime({ forceInstall: true }); d.position.set(0, 1, 0.6); d.primaryInputMode = 'hand'; window.__xr = d; });
+  const project = await openProject(page, request, 'note-speaking');
+  const a = await add(request, project.id, 'stove.obj', boxObj(2), { transform: JSON.stringify(BOX) });
+  const vaseAt = { ...A0, x: 1.3, y: 0.8, z: -1.9 };
+  const v = await add(request, project.id, 'vase.obj', Buffer.from(boxObj(0.3).toString().replace('o box', 'o vase')), { transform: JSON.stringify(vaseAt) });
+  await page.waitForFunction((ids) => ids.every((id) => window.__glossy.loaded.get(id)?.model), [a.id, v.id]);
+  await prepareRecording(page);
+  await page.locator('#VRButton').click();
+  await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting && window.__glossy.handsPresent, null, { timeout: 15_000 });
+  await page.evaluate(() => { window.__xr.hands.left.position.set(-0.3, 0.8, 0.4); });
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking/);
+  await page.waitForTimeout(1500);
+  await change(request, project, a, { transform: FAR });
+  await change(request, project, v, { transform: { ...vaseAt, x: 7, rotY: 90 } });
+  await page.waitForTimeout(700);
+  await page.evaluate(() => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = false; });
+  await expect.poll(() => markerCount(page), { timeout: 15_000 }).toBe(1);
+  const [n] = await listAnnotations(request, project.id);
+  expect(n.anchor.assetId).toBe(a.id);
+  expect(n.anchor.x).toBeCloseTo(5, 1); expect(n.anchor.z).toBeCloseTo(-2, 2);
+  const near = n.nearObjects.find((o) => o.objectId === 'vase');
+  expect(near.assetId).toBe(v.id);
+  for (const [k, lo, hi] of [['x', 6.85, 7.15], ['y', 0.8, 1.1], ['z', -2.05, -1.75]]) { expect(near[k]).toBeGreaterThan(lo - 0.002); expect(near[k]).toBeLessThan(hi + 0.002); }
+  expect(near.angle).toBeLessThan(30);                      // as it was seen, not as it lies now
+  await expect.poll(async () => off((await mark(page, n.id)).at, xyz(n))).toBeLessThan(0.001);
 });

@@ -16,6 +16,13 @@ function rotation(t) {
   ];
 }
 
+/** A direction {x, y, z} after the same motion: turned, and not moved or scaled. */
+export function carryDirection(d, from, to) {
+  const o = carry({ x: 0, y: 0, z: 0 }, from, to), p = carry(d, from, to);
+  const [x, y, z] = [p.x - o.x, p.y - o.y, p.z - o.z], n = Math.hypot(x, y, z) || 1, was = Math.hypot(d.x, d.y, d.z);
+  return { x: (x / n) * was, y: (y / n) * was, z: (z / n) * was };
+}
+
 /**
  * The point {x, y, z} after the model it is on went from transform `from` to transform `to`. The same point when the
  * model does not move, or when either transform is empty: a model that was never placed has no place to carry a point from.

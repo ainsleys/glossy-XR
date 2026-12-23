@@ -58,16 +58,27 @@ function updateFullDistance() {
 // ---- notes on a model --------------------------------------------------------
 // A note keeps its place on the model it was left on (anchor.assetId). The server moves the stored anchor when the
 // model's stored transform changes. A model may be drawn elsewhere than it is stored, while the person at this page moves
-// it and has not saved. So each record's anchor is turned into the place on the model as drawn when the record arrives,
-// and turned back when a new note is sent. An entry has `stored`, the transform last heard, and `drawnAt`, the one drawn.
+// it and has not saved. So each record's anchor is turned into the place on the model as drawn when the record arrives. A
+// new note is sent with the transforms its points were measured against (drawnTransforms), and the server turns them into
+// the stored place. An entry has `stored`, the transform last heard; `drawnAt`, the one its notes are placed by; and
+// `shownAt`, the one drawn, which it has also while nothing is stored yet.
 function toDrawn(record) {
   const e = loaded.get(record.anchor.assetId);
   if (e?.drawnAt) Object.assign(record.anchor, carry(record.anchor, e.stored, e.drawnAt));
   return record;
 }
-function toStored(assetId, p) {
-  const e = loaded.get(assetId);
-  return e?.drawnAt ? carry(p, e.drawnAt, e.stored) : p;
+/** The transforms at which these assets are drawn now, by id. */
+const drawnTransforms = (ids) => Object.fromEntries(ids.filter((id) => loaded.get(id)?.shownAt).map((id) => [id, { ...loaded.get(id).shownAt }]));
+/**
+ * The server's message about a new note came, and the page has the note already from the answer to its own upload. That
+ * answer may have overtaken the message about a model's move, and then the note was carried once too often. The messages
+ * keep the server's order, so the place in this one is right.
+ */
+function placeAgain(record) {
+  const m = markers.get(record.id);
+  if (!m) return;
+  m.record.anchor = toDrawn(record).anchor;
+  if (!m.mesh.userData.bunch && !m.mesh.userData.reply) m.mesh.position.copy(record.anchor);
 }
 /** A model was given another transform: its notes go along in the same frame, not when the server's records come. */
 function moveNotes(assetId, from, to) {
@@ -874,7 +885,7 @@ function headAim(source, near) {
     if (!(ang <= NEAR_CONE)) continue;                         // written so that a NaN angle is left out too
     if (near) {
       const k = near.get(e.node);
-      if (!k || ang < k.angle) near.set(e.node, { name: e.name, node: e.node, angle: ang, origin: ray.origin.clone(), ray: ray.direction.clone(), p: _cp.clone() });
+      if (!k || ang < k.angle) near.set(e.node, { name: e.name, node: e.node, assetId: assetOf(e.node), angle: ang, origin: ray.origin.clone(), ray: ray.direction.clone(), p: _cp.clone() });
     }
     if (open && ang <= ABOUT_CONE && thinFrom(e, ray.origin)) _hits.push({ e, ang, p: _cp.clone() });
   }
@@ -904,6 +915,7 @@ function headAim(source, near) {
  * largest side of its box in metres. When no ray finds the object, the point and angle are its box's.
  */
 function nearObjects(near) {
+  objectIndex();                                               // a model may have moved since the last frame
   const out = [];
   for (const k of [...near.values()].sort((a, b) => a.angle - b.angle).slice(0, 20)) {
     const e = objects.byNode.get(k.node);
@@ -911,8 +923,7 @@ function nearObjects(near) {
     const p = on ? on.point : k.p, ray = new THREE.Ray(k.origin, k.ray);
     const deg = THREE.MathUtils.radToDeg(on ? angleOf(ray, p) : k.angle);
     if (!Number.isFinite(deg) || ![p.x, p.y, p.z].every(Number.isFinite)) continue;
-    const assetId = assetOf(k.node), at = toStored(assetId, p);
-    out.push({ objectId: k.name, assetId, angle: +deg.toFixed(1), x: at.x, y: at.y, z: at.z, size: e ? +largest(e.box).toFixed(3) : undefined });
+    out.push({ objectId: k.name, assetId: k.assetId, angle: +deg.toFixed(1), x: p.x, y: p.y, z: p.z, size: e ? +largest(e.box).toFixed(3) : undefined });
   }
   return out;
 }
@@ -926,7 +937,7 @@ function forgetBands() { shownBands = null; }
 
 export {
   markers, markerGroup, fullDistance, updateFullDistance, addMarker, removeMarker, clearMarkers, updateCount, recolour,
-  applyLayerFilter, shown, toDrawn, toStored, moveNotes, refreshNotes, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
+  applyLayerFilter, shown, toDrawn, drawnTransforms, placeAgain, moveNotes, refreshNotes, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
   armDelete, pickForPinch, hoverId, updateHover, forgetHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
   forgetBands, raycaster, aimRay, aimMarker, aimPoint, headAim, nearObjects, playsNotes, inView,
 };
