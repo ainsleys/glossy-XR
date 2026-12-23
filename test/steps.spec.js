@@ -124,7 +124,7 @@ test('the page says which changes are its own: its first fit, and what the perso
   await isFirst(page, (f) => !f.drawn[first.id], await reported(request, project, 5), shownUntil);
   await page.evaluate(() => document.querySelector('#assetList .selected .del').click());
   await reported(request, project, 6);
-  expect((await steps(request, project)).slice(3).map((s) => [s.kind, s.who])).toEqual([['move', 'her'], ['hide', 'her'], ['remove', 'her']]);
+  expect((await steps(request, project)).slice(3).map((s) => [s.kind, s.who])).toEqual([['move', 'person'], ['hide', 'person'], ['remove', 'person']]);
 });
 
 test('a removal that is taken back brings the model and its note back into the picture', async ({ page, request }) => {
@@ -172,7 +172,7 @@ test('what the person removes at the page is deleted for good with its file; wha
   await waitDrawn(page, first.id, null);
   await expect.poll(async () => (await request.get(`${API}${first.url}`)).status()).toBe(404);
   const mine = (await steps(request, project)).at(-1);
-  expect([mine.kind, mine.who, mine.item]).toEqual(['remove', 'her', first.id]);
+  expect([mine.kind, mine.who, mine.item]).toEqual(['remove', 'person', first.id]);
   expect((await request.post(url(project, '/steps/undo'), { data: { undoes: mine.n } })).status()).toBe(409);
   await request.delete(url(project, `/assets/${second.id}`)); await waitDrawn(page, second.id, null);
   expect((await request.post(url(project, '/steps/undo'), { data: {} })).status()).toBe(201);

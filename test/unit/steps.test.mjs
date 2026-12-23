@@ -68,7 +68,7 @@ test('each change of the room is one numbered step with the state before and aft
   const at = (o) => state({ name: 'lamp', on: 'table', relation: 'on', ...o });
   assert.equal((await r.patch(a.id, { transform: { x: 2, y: 0.5, z: -3, rotY: 90, scale: 2 }, visible: false, step: { request: 'r2', closes: 1 } })).body.step.n, 2);
   assert.equal((await r.patch(a.id, { visible: true })).body.step.n, 3);
-  assert.equal((await r.patch(a.id, { visible: false, step: { who: 'her' } })).body.step.n, 4);
+  assert.equal((await r.patch(a.id, { visible: false, step: { who: 'person' } })).body.step.n, 4);
   const gone = await r.remove(a.id, { step: { request: 'r3' } });
   assert.equal(gone.status, 200); assert.equal(gone.body.step.n, 5);
   const steps = await r.steps(), moved = { pos: [2, 0.5, -3], rot: [0, 90, 0], scale: 2 };
@@ -76,7 +76,7 @@ test('each change of the room is one numbered step with the state before and aft
     { n: 1, t: null, kind: 'add', who: 'agent', request: 'r1', item: a.id, before: null, after: at(), knew: { heard_name: 'table' } },
     { n: 2, t: null, kind: 'move', who: 'agent', request: 'r2', item: a.id, before: at(), after: at({ ...moved, visible: false }), closes: 1, knew: {} },
     { n: 3, t: null, kind: 'show', who: 'agent', request: null, item: a.id, before: at({ ...moved, visible: false }), after: at(moved), knew: {} },
-    { n: 4, t: null, kind: 'hide', who: 'her', request: null, item: a.id, before: at(moved), after: at({ ...moved, visible: false }), knew: {} },
+    { n: 4, t: null, kind: 'hide', who: 'person', request: null, item: a.id, before: at(moved), after: at({ ...moved, visible: false }), knew: {} },
     { n: 5, t: null, kind: 'remove', who: 'agent', request: 'r3', item: a.id, before: at({ ...moved, visible: false }), after: null, knew: {} },
   ]);
   assert.deepEqual(await r.assets(), []);
@@ -105,7 +105,7 @@ test('numbers have no gap and no repeat when several programs and a page change 
   const r = await room(), things = await Promise.all([1, 2, 3].map((x) => r.add(x)));
   await Promise.all(Array.from({ length: 60 }, (_, i) => {
     const a = things[i % 3];
-    return i % 4 === 0 ? r.patch(a.id, { transform: { x: i + 10 } }) : i % 4 === 1 ? r.on('POST', '/steps', { kind: 'say', words: `${i}` }) : i % 4 === 2 ? r.patch(a.id, { transform: { x: i + 10, y: 1 }, step: { who: 'her' } }) : r.on('POST', '/steps', { kind: 'nonsense '.repeat(20) });
+    return i % 4 === 0 ? r.patch(a.id, { transform: { x: i + 10 } }) : i % 4 === 1 ? r.on('POST', '/steps', { kind: 'say', words: `${i}` }) : i % 4 === 2 ? r.patch(a.id, { transform: { x: i + 10, y: 1 }, step: { who: 'person' } }) : r.on('POST', '/steps', { kind: 'nonsense '.repeat(20) });
   }));
   const steps = await r.steps();
   assert.deepEqual(numbers(steps), upTo(48));
@@ -117,7 +117,7 @@ test('numbers have no gap and no repeat when several programs and a page change 
 
 test('a program\'s own steps are kept as sent, and take a number, a time and the empty keys from the server', async () => {
   const r = await room();
-  const heard = { kind: 'heard', who: 'her', request: 'r7', t: 61200.5, words: 'Put a lamp on the table.', t0: 58000, t1: 60900, knew: { resolved: 'table', ms_model: 1900 }, odd: [1, { two: null }] };
+  const heard = { kind: 'heard', who: 'person', request: 'r7', t: 61200.5, words: 'Put a lamp on the table.', t0: 58000, t1: 60900, knew: { resolved: 'table', ms_model: 1900 }, odd: [1, { two: null }] };
   assert.equal((await r.on('POST', '/steps', heard)).status, 201);
   const { body } = await r.on('POST', '/steps', { kind: 'confirm', item: 'x', stays: true, n: 99, at: 'never' });
   assert.equal(body.n, 2); assert.deepEqual(Object.keys(body).sort(), ['at', 'n']);
@@ -229,7 +229,7 @@ test('the log of a session, line for line: its header, its steps, later headers 
   const h1 = { schema: 'x/0', session: 's1', z: 1, a: [{ b: null }] }, h2 = { ...h1, instruction: 'second' }, h3 = { session: 's2' };
   await r.on('POST', '/steps/header', h1);
   const a = await r.add(1, { name: 'lamp' });
-  await r.patch(a.id, { transform: { x: 2 }, step: { who: 'her' } });
+  await r.patch(a.id, { transform: { x: 2 }, step: { who: 'person' } });
   await r.on('POST', '/steps/header', h2);
   await r.on('POST', '/steps', { kind: 'end', who: 'page' });
   await r.patch(a.id, { transform: { x: 7 } });                       // after the end
@@ -365,4 +365,10 @@ test('a step or a header that is nested too deep is refused with a reason, and o
   assert.deepEqual((await r.steps())[0].x, deep(63));
   for (const q of ['after=1&after=2', 'after=', 'after=1.5', 'after=1e3', 'after=-1']) assert.equal((await r.on('GET', `/steps?${q}`)).status, 400, q);
   assert.equal((await r.on('GET', '/steps?after[x]=1')).body.steps?.length ?? 1, 1);   // refused, or read as no `after` at all
+});
+
+test('who made a step is any short lowercase word, and a program when nothing was sent', async () => {
+  const r = await room();
+  for (const [who, want] of [[undefined, 'agent'], [null, 'agent'], ['person', 'person'], ['page', 'page'], ['second_agent-2', 'second_agent-2']]) { await r.on('POST', '/steps', { kind: 'say', who }); assert.equal((await r.steps()).at(-1).who, want); }
+  for (const who of ['', 'Person', 'two words', 'x'.repeat(21), '2nd', 5, {}]) assert.equal((await r.on('POST', '/steps', { kind: 'say', who })).status, 400, JSON.stringify(who));
 });

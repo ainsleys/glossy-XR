@@ -3,6 +3,7 @@
 // a session can be read afterwards. A program that changes the room on somebody's words adds steps of its own (what was
 // heard, said, asked) and a header; they are numbered with the rest. docs/SCHEMA.md describes the records.
 import { isPlaced } from '../shared/transform.js';
+import { WHO } from '../shared/who.js';
 
 const SERVER_KINDS = ['add', 'move', 'hide', 'show', 'remove', 'undo'];   // written by the server only
 const TEXT_MAX = 40, NAME_MAX = 200, STEP_MAX = 16 * 1024, KNEW_MAX = 8 * 1024, DEPTH_MAX = 64;
@@ -18,6 +19,12 @@ function text(v, name, max = TEXT_MAX) {
   if (typeof v !== 'string' || v.length > max) throw new StepError(`${name} must be a text of at most ${max} characters`);
   return v;
 }
+/** `who`: a short lowercase word. */
+function word(v) {
+  if (v === undefined || v === null) return WHO.program;
+  if (typeof v !== 'string' || !/^[a-z][a-z0-9_-]{0,19}$/.test(v)) throw new StepError('who must be a lowercase word of at most 20 characters');
+  return v;
+}
 /** Refuses a value that is nested so deep that writing it as JSON would fail. */
 function shallow(v, left = DEPTH_MAX) {
   if (!v || typeof v !== 'object') return;
@@ -31,7 +38,7 @@ function common(o) {
   const { request, who, knew, ...rest } = o;
   if (knew !== undefined && knew !== null && !isObject(knew)) throw new StepError('knew must be a JSON object');
   if (knew && bytes(knew) > KNEW_MAX) throw new StepError(`knew may hold at most ${KNEW_MAX / 1024} KB`);
-  return { request: text(request, 'request'), who: text(who, 'who') || 'agent', knew: knew || {}, rest };
+  return { request: text(request, 'request'), who: word(who), knew: knew || {}, rest };
 }
 /** The `step` that comes with a change: an object, or its JSON text in a multipart field. */
 export function parseMeta(v = {}) {

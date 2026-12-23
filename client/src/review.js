@@ -6,6 +6,7 @@
 // transcript and viewpoint stay linked: the word under the playhead lights,
 // and the plan shows where the speaker was looking at that moment.
 import { connect, projects as projectsApi, assets as assetsApi, annotations as annotationsApi } from './api.js';
+import { WHO } from '../../shared/who.js';
 import { createProposals } from './review-proposals.js';
 import { unclearReason, UNCLEAR_TEXT, langName, cloudBadge } from '../../shared/text.js';
 
@@ -293,7 +294,7 @@ async function attachPhoto(r, file) {
     const dx = -a.x / len, dz = -a.z / len;                              // towards the scene's centre
     const rotY = (Math.atan2(dx, dz) * 180) / Math.PI;                   // plane normal +Z turned to face the centre
     const transform = { scale: 0.5, rotX: 0, rotY: Math.round(rotY), rotZ: 0, x: +(a.x + dx * 0.1).toFixed(3), y: +(a.y + 0.3).toFixed(3), z: +(a.z + dz * 0.1).toFixed(3) };
-    const asset = await assetsApi.upload(project.id, file, [], null, { mode: 'plane', transform: JSON.stringify(transform), step: JSON.stringify({ who: 'her' }) });   // placed from the start: no page fits it first
+    const asset = await assetsApi.upload(project.id, file, [], null, { mode: 'plane', transform: JSON.stringify(transform), step: JSON.stringify({ who: WHO.person }) });   // placed from the start: no page fits it first
     await assetsApi.update(project.id, asset.id, { name: `${file.name} (${r.author})` });
     await patch(r.id, { links: [...(r.links || []), { kind: 'image', asset: asset.id, url: asset.url, title: file.name }] }, 'photo linked; it now hangs at the clip in the scene');
   } catch (e) { toast('could not attach: ' + e.message); }

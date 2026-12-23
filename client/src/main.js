@@ -29,6 +29,7 @@ import { loadModel, SUPPORTED_EXTENSIONS } from './loaders.js';
 import { createFog, clearOfFog } from './fog.js';
 import { createDrawn } from './drawn.js';
 import { createLoadTiming } from './load-timing.js';
+import { WHO } from '../../shared/who.js';
 import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
 import { t, num, plural, LANGS, STRINGS } from '../../shared/strings.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
@@ -325,7 +326,7 @@ const SAVE_LIMIT_MS = 10_000;        // a save is a few hundred bytes and takes 
  */
 function forgetSent() { for (const e of loaded.values()) { e.sent.transform.length = 0; e.sent.visible.length = 0; } }
 /** Store one field of an asset, noting it as this page's own change. */
-async function saveAsset(e, field, value, only = { step: { who: 'her' } }) {
+async function saveAsset(e, field, value, only = { step: { who: WHO.person } }) {
   const key = storedKey[field](value), sent = e.sent[field];
   const forget = () => { const i = sent.indexOf(key); if (i >= 0) sent.splice(i, 1); };
   sent.push(key);
@@ -418,7 +419,7 @@ async function loadAsset(asset, index = loaded.size) {
     applyTransform(entry);
     if (!hasTransform(entry.asset)) {                       // entry.asset, not asset: a position may have arrived while the file loaded
       autoFit(entry, index);                                // first time this asset is shown
-      await saveAsset(entry, 'transform', entry.transform, { ifUnplaced: true, step: { who: 'page' } });   // a place that somebody gave it meanwhile stays
+      await saveAsset(entry, 'transform', entry.transform, { ifUnplaced: true, step: { who: WHO.page } });   // a place that somebody gave it meanwhile stays
     }
   } catch (e) {
     if (!entry.model) timing.drop();                        // the file did not load; a first fit that was not saved is no reason to drop the times
@@ -555,7 +556,7 @@ function renderAssets() {
       renderAssets();
     });
     li.querySelector('.del').addEventListener('click', async () => {
-      await assetsApi.remove(project.id, a.id, { who: 'her' });            // the server sends project:updated and the page takes it out
+      await assetsApi.remove(project.id, a.id, { who: WHO.person });            // the server sends project:updated and the page takes it out
       setStatus('removed ' + a.name);
     });
     ul.appendChild(li);
@@ -576,7 +577,7 @@ hud.assetFile.addEventListener('change', async () => {
   if (!main) return setStatus('pick a ' + SUPPORTED_EXTENSIONS.join(' ') + ' file');
   hud.uploadProgress.hidden = false; hud.uploadProgress.value = 0;
   try {
-    const extra = { step: JSON.stringify({ who: 'her' }) };
+    const extra = { step: JSON.stringify({ who: WHO.person }) };
     if (/\.(png|jpe?g|webp|avif|mp4|webm|mov)$/i.test(main.name) && $('as360').checked) extra.mode = 'sphere';
     const asset = await assetsApi.upload(project.id, main, files.filter((f) => f !== main), (p) => { hud.uploadProgress.value = p; }, extra);
     setStatus('uploaded ' + main.name);

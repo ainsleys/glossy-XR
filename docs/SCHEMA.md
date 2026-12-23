@@ -209,7 +209,7 @@ What happened to a project's room, in order (`GET /api/projects/:id/steps`, `GET
 | `t` | number | null until a page reports it, and when no page drew it | client, program | Page time in milliseconds, the clock of the session log. Of a change: the first frame in which the page drew it. While a header is the newest one, only the page whose session id is its `session` is heard, because each page has a clock of its own. A change that was replaced before a frame showed it stays null, and so does a change of an asset that is hidden; the step that hides an asset has the first frame without it. A Gaussian splat counts as drawn once it is loaded, also when it is out of view. On a program's own step: as sent. |
 | `at` | string | never | server | The server's clock, ISO 8601, UTC. |
 | `kind` | string | never | server, program | `add`, `move` (also a turn, a size, or another `on` or `relation`), `hide`, `show`, `remove` and `undo` are the server's. Any other, up to 40 characters, is a program's: `heard`, `say`, `end`. |
-| `who` | string | never | program, client | `agent` when nothing was said, `page` for a page's first fit of an asset, `her` for what the person did or said. |
+| `who` | string | never | program, client | `agent` when nothing was said, `page` for a page's first fit of an asset, `person` for what the person did or said. Any lowercase word of up to 20 characters is kept as sent. |
 | `request` | string | null when none | program | The program's id of the request the step belongs to, up to 40 characters. |
 | `item` | string | null when none | server, program | The asset's id. |
 | `before` | object | null on an `add`, and when the asset was not in the room | server, program | The asset's state before, as below. |
