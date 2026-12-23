@@ -15,9 +15,9 @@ import { createModelFiles } from '../../server/models.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const meta = { who: 'agent', request: null, knew: {} };
-let dir, db, p;
+let dir, db, p, children = [];
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-files-')); db = openDb(dir); p = db.projects.create({ name: 'files' }).id; });
-afterEach(() => { db?.close(); db = null; fs.rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { for (const c of children.splice(0)) c.kill('SIGKILL'); db?.close(); db = null; fs.rmSync(dir, { recursive: true, force: true }); });
 
 const at = (...rest) => path.join(dir, 'models', p, ...rest);
 /** An asset with a file in an upload's folder of its own, or, without `upload`, beside the others as before. */
@@ -94,6 +94,7 @@ test('a row whose address is none of an uploaded file deletes nothing and stops 
 async function serve() {
   const port = await new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'server/index.js')], { env: { ...process.env, PORT: String(port), GLOSSY_DATA: dir, GLOSSY_TRANSCRIBE: 'none', NODE_ENV: 'test' }, stdio: 'ignore' }), base = `http://127.0.0.1:${port}`;
+  children.push(child);                                     // a test that fails must not leave it running
   for (let i = 0; i < 100 && !(await fetch(`${base}/api/health`).then((r) => r.ok, () => false)); i++) { assert.equal(child.exitCode, null, 'the server ended'); await new Promise((r) => setTimeout(r, 50)); }
   return { base, child, stop: () => new Promise((done) => { child.on('exit', done); child.kill('SIGKILL'); }), get: async (url) => (await fetch(base + url)).status };
 }
