@@ -467,8 +467,8 @@ app.get('/api/projects/:id/steps', projectOr404, (req, res) => {
 });
 app.post('/api/projects/:id/steps', projectOr404, async (req, res) => {
   const { step, cleared } = db.steps.post(req.params.id, req.body);
+  io.to(req.params.id).emit('step', step);                         // before the files are deleted: the messages keep the order of the numbers
   await modelFiles.finish(cleared);
-  io.to(req.params.id).emit('step', step);
   res.status(201).json(brief(step));
 });
 app.post('/api/projects/:id/steps/header', projectOr404, (req, res) => res.status(201).json(db.steps.header(req.params.id, req.body)));

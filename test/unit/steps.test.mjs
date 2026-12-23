@@ -462,3 +462,15 @@ test('a server that starts deletes the files of what was removed more than a day
     assert.deepEqual([fs.existsSync(file('aaaaaaaa')), fs.existsSync(file('bbbbbbbb'))], [false, true]);
   } finally { child.kill(); fs.rmSync(at, { recursive: true, force: true }); }
 });
+
+test('the message about an end comes before those of steps written while its files are deleted', async () => {
+  const r = await room(), socket = io(base, { transports: ['websocket'] }), got = [];
+  try {
+    await new Promise((done) => { socket.on('annotation:all', done); socket.on('connect', () => socket.emit('join', { project: r.id })); });
+    for (let i = 0; i < 12; i++) await r.remove((await r.add(i)).id);
+    socket.on('step', (s) => got.push(s.n));
+    await Promise.all([r.on('POST', '/steps', { kind: 'end' }), ...Array.from({ length: 6 }, () => r.on('POST', '/steps', { kind: 'say' }))]);
+    for (let i = 0; i < 50 && got.length < 7; i++) await new Promise((d) => setTimeout(d, 20));
+    assert.deepEqual(got, [25, 26, 27, 28, 29, 30, 31]);
+  } finally { socket.close(); }
+});
