@@ -51,7 +51,7 @@ export function shellBlock(text) {
   const m = /^```(?:sh|bash|shell)\n([\s\S]*?)^```/m.exec(text || '');
   if (!m) return null;
   const commands = m[1].split('\n').map((l) => l.replace(/(^|\s)#.*$/, '')).flatMap((l) => l.split('&&')).map((c) => c.trim()).filter(Boolean);
-  return { commands, url: /https?:\/\/localhost:\d+[^\s,)]*/.exec(m[1])?.[0] || null };
+  return { commands, url: /(?<!\bAPI (?:on|at) )https?:\/\/localhost:\d+[^\s,)]*/.exec(m[1])?.[0] || null };
 }
 
 /** The address and the folder of a `git clone` command. */
@@ -64,7 +64,7 @@ export function cloneOf(command) {
 /** Every local address and port that a text names, and whose it must be: the page's, the server's, or one of the two when the words do not say. */
 function portsIn(text, whose = null) {
   const found = [], take = (of) => (m, port = '') => { found.push({ text: m.replace(/[.:;`]+$/, ''), port, of: whose || of(m) }); return ' '; };
-  text.replace(/\b(?:API|server) (?:on|at) `?https?:\/\/[^\s:/]+:(\d+)[^\s`'",)]*/gi, take(() => 'server'))
+  text.replace(/\bAPI (?:on|at) `?https?:\/\/[^\s:/]+:(\d+)[^\s`'",)]*/gi, take(() => 'server'))
     .replace(/https?:\/\/(?:localhost|127\.0\.0\.1|<[^>\s]+>)(?::(\d+))?[^\s`'",)]*/g, take((m) => (/\/\/[^/]+\/api\b/.test(m) ? 'server' : 'page')))
     .replace(/\b(?:API|server) (?:on|at) (?:port )?`?:?(\d{2,5})\b/gi, take(() => 'server'))
     .replace(/(?:(?<!\d):|\bport )(\d{4,5})\b/gi, take(() => null));
