@@ -403,3 +403,14 @@ test('a saved note goes along when its model changes its options and its place a
   expect(off(last.notes[onB.id], xyz(onB))).toBeLessThan(0.001);
   expect(off(xyz(await stored(request, project, onA.id)), want)).toBeLessThan(0.001);
 });
+
+test('a fetch that hangs after a reconnect is given up after three seconds and tried again', async ({ page, request }) => {
+  const c = await cuttable(page), s = await scene(page, request, 'note-fetch-hangs');
+  await c.cut();
+  await change(request, s.project, s.a, { transform: { ...A0, x: 0.5 } });
+  const asked = []; await page.route(projectUrl(s.project), (r) => { asked.push(Date.now()); return asked.length === 1 ? undefined : r.continue(); });
+  c.block = false;
+  await expect.poll(() => asked.length, { timeout: 25_000 }).toBe(2);
+  expect(asked[1] - asked[0]).toBeGreaterThan(3000); expect(asked[1] - asked[0]).toBeLessThan(5500);
+  await bothAt(page, request, s, 0.5);
+});

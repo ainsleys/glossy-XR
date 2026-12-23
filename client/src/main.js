@@ -597,14 +597,17 @@ function takeProject(p) {
  * agree. After the last it asks for the notes all the same, so that new ones arrive, and goes on trying every RETRY_LATER_MS;
  * when the project comes, the notes are asked for once more.
  */
-const RETRY_MS = [500, 1000, 2000, 4000], RETRY_LATER_MS = 10_000, FETCH_LIMIT_MS = 10_000;
+const RETRY_MS = [500, 1000, 2000, 4000], RETRY_LATER_MS = 10_000;
+// Until the page has asked for the notes it is not in the project's room, and no message for it arrives, so a fetch that
+// hangs is given up soon. After that there is no hurry, and a slow connection gets the time it needs.
+const FETCH_LIMIT_MS = 3000, FETCH_LIMIT_LATER_MS = 10_000;
 let connection = 0;                  // goes up with every connect and disconnect
 async function catchUp(id) {
   const mine = connection, current = () => mine === connection && project?.id === id;
   for (let tries = 0; current(); tries++) {
     let done = true;
     try {
-      const p = await fetchProject(id, { signal: AbortSignal.timeout(FETCH_LIMIT_MS) });
+      const p = await fetchProject(id, { signal: AbortSignal.timeout(tries <= RETRY_MS.length ? FETCH_LIMIT_MS : FETCH_LIMIT_LATER_MS) });
       if (!current() || !p) return;                         // p is null when the project is being opened anew, which joins by itself
       takeProject(p);
     } catch (e) {
