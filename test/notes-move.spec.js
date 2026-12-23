@@ -2,9 +2,11 @@
 // test's `request` plays a program at the laptop. What is drawn is read from
 // the renderer (test/fixtures/frames.js), what is stored from the API.
 import { test, expect } from '@playwright/test';
+import fs from 'node:fs';
 import * as THREE from 'three';
 import { io } from 'socket.io-client';
 import { API, openProject, aimCamera, prepareRecording, lockPointer, recordWithMouse, listAnnotations, exportProject, markerCount, status } from './helpers.js';
+import { writeToneWav } from './fixtures/tone.js';
 import { boxObj, add, watchFrames, drawnFrames, waitDrawn, moreFrames } from './fixtures/frames.js';
 
 const A0 = { scale: 1, rotX: 0, rotY: 0, rotZ: 0, x: -0.8, y: 0, z: -3, pointSize: 0.01 };
@@ -18,9 +20,10 @@ const xyz = (n) => [n.anchor.x, n.anchor.y, n.anchor.z];
 const TOP = [-0.8, 0.6, -2.7];                              // the front edge of the first box's top
 const middle = (t) => new THREE.Vector3(0, 0.3, 0).applyMatrix4(matrix(t)).toArray();
 
-async function leave(request, project, at, fields = {}) {
+async function leave(request, project, at, fields = {}, audio = null) {
   const fd = new FormData();
-  fd.append('audio', new Blob([new Uint8Array(64)], { type: 'audio/webm' }), 'clip.webm');
+  if (audio) fd.append('audio', new Blob([audio], { type: 'audio/wav' }), 'clip.wav');
+  else fd.append('audio', new Blob([new Uint8Array(64)], { type: 'audio/webm' }), 'clip.webm');
   for (const [k, v] of Object.entries({ x: at[0], y: at[1], z: at[2], author: 'Tester', layer: 'default', consent: 'true', durationMs: 500, ...fields })) fd.append(k, String(v));
   const res = await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: fd });
   expect(res.status(), await res.text()).toBe(201);
@@ -270,4 +273,20 @@ test('after a lost connection the page takes over what moved meanwhile, so model
   await agree(0.5);
   await cut(async () => { await change(request, project, a, { transform: at(0) }); stale = async () => { await change(request, project, a, { transform: at(1) }); await page.waitForTimeout(500); }; });
   await agree(1);
+});
+
+for (const how of ['removed', 'hidden']) test(`a note that plays when its model is ${how} stops, and nothing stays marked as playing`, async ({ page, request }) => {
+  const project = await openProject(page, request, 'note-playing');
+  const a = await add(request, project.id, 'a.obj', boxObj(), { transform: JSON.stringify(A0) });
+  await page.waitForFunction((id) => window.__glossy.loaded.get(id)?.model, a.id);
+  const n = await leave(request, project, TOP, { assetId: a.id }, fs.readFileSync(writeToneWav(test.info().outputPath('tone.wav'))));
+  await page.waitForFunction((id) => window.__glossy.markers.get(id)?.sound.buffer, n.id);
+  await page.evaluate((id) => window.__glossy.markers.get(id).sound.setLoop(true), n.id);   // it would not end by itself
+  await request.post(`${API}/api/projects/${project.id}/control`, { data: { action: 'play', args: { id: n.id } } });
+  const playing = () => page.evaluate((id) => [window.__glossy.markers.get(id).sound.isPlaying, window.__glossy.playingId], n.id);
+  await expect.poll(playing).toEqual([true, n.id]);
+  if (how === 'removed') await request.delete(`${API}/api/projects/${project.id}/assets/${a.id}`); else await change(request, project, a, { visible: false });
+  await page.waitForFunction((id) => !window.__glossy.markers.get(id).mesh.visible, n.id);
+  await page.waitForTimeout(300);
+  expect(await playing()).toEqual([false, null]);
 });
