@@ -16,7 +16,8 @@ export const projects = {
 export const assets = {
   list: (project) => fetch(`/api/projects/${project}/assets`).then(json),
   update: (project, id, patch, { signal } = {}) => fetch(`/api/projects/${project}/assets/${id}`, { signal, method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).then(json),
-  remove: (project, id) => fetch(`/api/projects/${project}/assets/${id}`, { method: 'DELETE' }).then(json),
+  /** step: who made the change ({ who: 'her' }); the server writes it into the step's record */
+  remove: (project, id, step) => fetch(`/api/projects/${project}/assets/${id}`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ step }) }).then(json),
   /** @param {File} model main file; @param {File[]} files sidecars (.bin, textures, .mtl); extra: { mode } for images */
   upload: (project, model, files = [], onProgress, extra = {}) => new Promise((resolve, reject) => {
     const fd = new FormData();
@@ -30,6 +31,11 @@ export const assets = {
     xhr.onerror = () => reject(new Error('upload failed'));
     xhr.send(fd);
   }),
+};
+
+export const steps = {
+  /** This page first drew the change numbered n at page time t (client/src/drawn.js). */
+  drawn: (project, n, body) => fetch(`/api/projects/${project}/steps/${n}/drawn`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(json),
 };
 
 export const annotations = {

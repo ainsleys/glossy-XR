@@ -24,9 +24,10 @@ import { createSessionLog, createStatsSampler } from './session-log.js';
 import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { VoiceRecorder, SessionAudio } from './recorder.js';
-import { connect, projects as projectsApi, assets as assetsApi, annotations as annotationsApi, chat as chatApi } from './api.js';
+import { connect, projects as projectsApi, assets as assetsApi, annotations as annotationsApi, chat as chatApi, steps as stepsApi } from './api.js';
 import { loadModel, SUPPORTED_EXTENSIONS } from './loaders.js';
 import { createFog, clearOfFog } from './fog.js';
+import { createDrawn } from './drawn.js';
 import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
 import { t, num, plural, LANGS, STRINGS } from '../../shared/strings.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
@@ -284,7 +285,7 @@ function updateAssets(p) {
     }
     if (!hasTransform(e.asset)) e.drawnAt = null;           // it had no stored place, so the server carries no note from there and neither does the page
     e.asset = a; e.stored = a.transform;
-    if (changedElsewhere(e, 'visible', a.visible)) { e.group.visible = a.visible !== false; e.drawn = false; }
+    if (changedElsewhere(e, 'visible', a.visible)) { e.group.visible = a.visible !== false; e.drawn = false; restate(e); }
     if (changedElsewhere(e, 'transform', a.transform) && hasTransform(a)) { e.transform = { ...DEFAULT_TRANSFORM, ...a.transform }; applyTransform(e); }
     if (hasTransform(a)) e.drawnAt ??= { ...e.transform };   // this page placed it, and the server has the place now
   });
@@ -323,7 +324,7 @@ const SAVE_LIMIT_MS = 10_000;        // a save is a few hundred bytes and takes 
  */
 function forgetSent() { for (const e of loaded.values()) { e.sent.transform.length = 0; e.sent.visible.length = 0; } }
 /** Store one field of an asset, noting it as this page's own change. */
-async function saveAsset(e, field, value, only = {}) {
+async function saveAsset(e, field, value, only = { step: { who: 'her' } }) {
   const key = storedKey[field](value), sent = e.sent[field];
   const forget = () => { const i = sent.indexOf(key); if (i >= 0) sent.splice(i, 1); };
   sent.push(key);
@@ -349,8 +350,25 @@ function noteDrawn(entry) {
   entry.model.object.traverse((o) => {
     if (!o.isMesh && !o.isPoints && !o.isLine) return;
     const before = o.onBeforeRender;
-    o.onBeforeRender = function (...a) { before.apply(this, a); entry.drawn = true; };
+    o.onBeforeRender = function (...a) { before.apply(this, a); entry.drawn = true; entry.drawnFrame = frames; };
   });
+}
+
+// The page tells the server when it first drew each change of the room (client/src/drawn.js).
+const drawnSteps = createDrawn({
+  loaded,
+  report: (n, t) => { if (project) stepsApi.drawn(project.id, n, { session: log.session, t }).catch(() => {}); },   // a report that is lost leaves the step's time empty
+});
+const stateKeyOf = (transform, visible) => `${storedKey.transform(transform)}|${storedKey.visible(visible)}`;
+/** Call after an entry's transform or visibility changed: from here on another state is to be drawn. */
+const restate = (e) => drawnSteps.restate(e, stateKeyOf(e.transform, e.group.visible));
+/** What to wait for before step { n, item } counts as drawn. Called before the changed project is taken over. */
+function stepToDraw({ n, item }, p) {
+  const a = (p.assets || []).find((x) => x.id === item), e = loaded.get(item);
+  if (!a) return { n, item, what: 'gone' };
+  if (!e) return { n, item, what: 'appear' };
+  const own = ['transform', 'visible'].some((f) => { const key = storedKey[f](a[f]); return key !== e.known[f] && e.sent[f].includes(key); });   // this page made the change, and drew it before the server heard of it
+  return { n, item, what: 'change', key: stateKeyOf(a.transform, a.visible), own };
 }
 
 // Fog over what is changing, raised and lifted from the laptop with the control action `fog` (client/src/fog.js).
@@ -369,13 +387,14 @@ async function loadAsset(asset, index = loaded.size) {
   const group = new THREE.Group();
   group.name = asset.name;
   assetsRoot.add(group);
-  const entry = { asset, group, model: null, drawn: false, transform: { ...DEFAULT_TRANSFORM, ...asset.transform }, error: null, progress: 0,
+  const entry = { asset, group, model: null, drawn: false, drawnFrame: -1, stateKey: null, fresh: false, seen: new Map(), transform: { ...DEFAULT_TRANSFORM, ...asset.transform }, error: null, progress: 0,
     stored: asset.transform, drawnAt: null, shownAt: null,   // see toDrawn in playback.js
     known: { transform: storedKey.transform(asset.transform), visible: storedKey.visible(asset.visible) }, sent: { transform: [], visible: [] } };
   if (hasTransform(asset)) entry.drawnAt = entry.shownAt = { ...entry.transform };   // while the file loads as well: a model loaded again may have notes, and be spoken about
   loaded.set(asset.id, entry);
   const gone = () => loaded.get(asset.id) !== entry;         // removed, or replaced, while it was loading
   group.visible = asset.visible !== false;
+  restate(entry);
   try {
     const model = await loadModel({
       url: asset.url, type: asset.type, options: asset.options || {}, renderer, scene, camera, pointSize: entry.transform.pointSize,
@@ -390,7 +409,7 @@ async function loadAsset(asset, index = loaded.size) {
     applyTransform(entry);
     if (!hasTransform(entry.asset)) {                       // entry.asset, not asset: a position may have arrived while the file loaded
       autoFit(entry, index);                                // first time this asset is shown
-      await saveAsset(entry, 'transform', entry.transform, { ifUnplaced: true });   // a place that somebody gave it meanwhile stays
+      await saveAsset(entry, 'transform', entry.transform, { ifUnplaced: true, step: { who: 'page' } });   // a place that somebody gave it meanwhile stays
     }
   } catch (e) {
     if (gone()) return;
@@ -408,6 +427,7 @@ function applyTransform(entry) {
   if (hasTransform({ transform: entry.stored })) moveNotes(entry.asset.id, entry.drawnAt, t);
   if (entry.shownAt) carryPoints(entry.asset.id, entry.shownAt, t);
   entry.drawnAt = { ...t }; entry.shownAt = { ...t };
+  restate(entry);
   if (entry.model?.kind === 'points') entry.model.object.material.size = t.pointSize;
 }
 
@@ -520,12 +540,12 @@ function renderAssets() {
     li.innerHTML = `<input type="checkbox" class="vis" ${e.group?.visible === false ? '' : 'checked'} title="visible" /><span class="name" title="${esc(a.name)}">${esc(a.name)}</span><span class="meta">${esc(a.type)}${e.model?.imageMode ? ' · ' + e.model.imageMode : ''} · ${info}</span><button class="del" title="remove asset">✕</button>`;
     li.querySelector('.name').addEventListener('click', () => { selectedId = a.id; renderAssets(); });
     li.querySelector('.vis').addEventListener('change', async (ev) => {
-      if (e.group) { e.group.visible = ev.target.checked; refreshNotes(); }
+      if (e.group) { e.group.visible = ev.target.checked; restate(e); refreshNotes(); }
       await saveAsset(e, 'visible', ev.target.checked);
       renderAssets();
     });
     li.querySelector('.del').addEventListener('click', async () => {
-      await assetsApi.remove(project.id, a.id);            // the server sends project:updated and the page takes it out
+      await assetsApi.remove(project.id, a.id, { who: 'her' });            // the server sends project:updated and the page takes it out
       setStatus('removed ' + a.name);
     });
     ul.appendChild(li);
@@ -546,7 +566,7 @@ hud.assetFile.addEventListener('change', async () => {
   if (!main) return setStatus('pick a ' + SUPPORTED_EXTENSIONS.join(' ') + ' file');
   hud.uploadProgress.hidden = false; hud.uploadProgress.value = 0;
   try {
-    const extra = {};
+    const extra = { step: JSON.stringify({ who: 'her' }) };
     if (/\.(png|jpe?g|webp|avif|mp4|webm|mov)$/i.test(main.name) && $('as360').checked) extra.mode = 'sphere';
     const asset = await assetsApi.upload(project.id, main, files.filter((f) => f !== main), (p) => { hud.uploadProgress.value = p; }, extra);
     setStatus('uploaded ' + main.name);
@@ -643,6 +663,7 @@ async function openProject(id) {
   selectedId = null;
   clearMarkers();
   fog.clear();
+  drawnSteps.clear();
   net.join(id);
   projectToHud({ fresh: true });
   await showAssets(project);
@@ -990,10 +1011,13 @@ const net = connect({
     renderList();
     if (hoverId === a.id) { forgetHover(); updateHover(); }
   },
-  onProjectUpdated: (p) => {
+  onProjectUpdated: (p, step) => {      // step: { n, item }, when a change of the room is why the project is sent
     heard.set(p.id, p);
     refreshProjectList();
-    if (p.id === project?.id) takeProject(p);
+    if (p.id !== project?.id) return;
+    const wait = step && stepToDraw(step, p);
+    takeProject(p);
+    if (wait) drawnSteps.wait(wait);
   },
   onProjectsChanged: refreshProjectList,
   onStatus: (s) => { connection++; forgetSent(); say('status.' + s); if (s === 'connected' && project) catchUp(project.id); },
@@ -1093,7 +1117,9 @@ renderer.setAnimationLoop(() => {
   if (stats.due) { const line = stats.take(); if (renderer.xr.isPresenting || noteRunning()) log('stats', { presenting: renderer.xr.isPresenting, recording: recorder.isRecording, ...line, thumb: thumbTrail.left.length ? thumbTrail.left.filter((s, i, a) => i === a.length - 1 || i % Math.max(1, Math.round(a.length / 15)) === 0).map((s) => [Math.round(s[1] * 1000), Math.round(s[2] * 1000)]) : undefined }); }   // thumb: the left thumb tip along / off the index finger, mm, ~15 Hz over the last second, while a hand is seen
 
   fog.update(dt);
+  const frameAt = Math.round(performance.now());                // page time, as the session log has it
   renderer.render(scene, camera);
+  drawnSteps.frame(frames, frameAt);
 });
 
 window.addEventListener('resize', () => {
