@@ -102,3 +102,11 @@ test('a transform sent with ifUnplaced is stored for an asset without a place an
   assert.equal((await list()).find((a) => a.id === fresh.id).transform.x, 1);
   assert.equal((await patch('nosuch', { transform: { x: 2 }, ifUnplaced: true })).status, 404);
 });
+
+test('a placed asset cannot be made unplaced, which would leave its notes behind', async () => {
+  const placed = (await upload('{"x":2}')).body, fresh = (await upload()).body;
+  const { status, body } = await patch(placed.id, { transform: {} });
+  assert.equal(status, 400); assert.match(body.error, /^transform must have at least one of its keys/);
+  assert.equal((await list()).find((a) => a.id === placed.id).transform.x, 2);
+  assert.equal((await patch(fresh.id, { transform: {} })).status, 200);
+});

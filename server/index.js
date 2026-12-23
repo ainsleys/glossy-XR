@@ -390,6 +390,7 @@ app.patch('/api/projects/:id/assets/:aid', projectOr404, (req, res) => {
   if (req.body?.transform !== undefined) {
     const placed = isPlaced(db.assets.get(req.params.id, req.params.aid)?.transform);
     if (!placed || req.body.ifUnplaced !== true) patch.transform = sanitizeTransform(req.body.transform);   // ifUnplaced: a page's first fit, which must not undo a place given meanwhile
+    if (placed && patch.transform && !isPlaced(patch.transform)) return res.status(400).json({ error: 'transform must have at least one of its keys: this asset is placed, and its notes are placed by it' });
   }
   if (req.body?.options !== undefined && typeof req.body.options === 'object') patch.options = req.body.options;
   if (req.body?.visible !== undefined) patch.visible = !!req.body.visible;
