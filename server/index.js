@@ -671,14 +671,19 @@ app.use((err, _req, res, _next) => {
 // ---- sockets ---------------------------------------------------------------
 
 io.on('connection', (socket) => {
-  socket.on('join', ({ project }) => {
+  // Express answers a throwing route with a 500; an exception in a socket handler would end the process, so it is logged here instead
+  const on = (event, handler) => socket.on(event, (...args) => {
+    try { handler(...args); } catch (e) { console.error(`socket ${event}: message ignored (${e?.message})`); }
+  });
+  on('join', (msg) => {
+    const project = typeof msg?.project === 'string' ? msg.project : null;   // SQLite throws on a value it cannot bind
     for (const r of socket.rooms) if (r !== socket.id) socket.leave(r);
     if (!db.projects.get(project)) return socket.emit('error:project', { project });
     socket.join(project);
     socket.emit('annotation:all', db.annotations.list(project));
   });
-  socket.on('presence', (p) => { for (const r of socket.rooms) if (r !== socket.id) socket.to(r).emit('presence', { id: socket.id, ...p }); });
-  socket.on('disconnect', () => io.emit('presence:left', { id: socket.id }));
+  on('presence', (p) => { for (const r of socket.rooms) if (r !== socket.id) socket.to(r).emit('presence', { id: socket.id, ...p }); });
+  on('disconnect', () => io.emit('presence:left', { id: socket.id }));
 });
 
 for (const a of db.annotations.listByTranscriptStatus('pending')) queueTranscription(a);
