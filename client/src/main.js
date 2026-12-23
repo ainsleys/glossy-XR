@@ -622,17 +622,18 @@ function takeProject(p) {
 /**
  * The page has a connection, for the first time or again. What changed without it was not heard, so the project is
  * fetched first and the notes are asked for after it: a note's place only fits the model's transform of the same moment.
- * A failed fetch is tried again after each of RETRY_MS. Until then the page keeps its old models with its old notes, which
- * agree. After the last it asks for the notes all the same, so that new ones arrive, and goes on trying every RETRY_LATER_MS;
- * when the project comes, the notes are asked for once more.
+ * The page enters the project's room at once, so control and chat messages reach it. Until the project has come it keeps its
+ * old models with its old notes, which agree, and leaves aside what it hears about notes (notesDue): the whole list comes
+ * after the project. A failed fetch is tried again after each of RETRY_MS, and then every RETRY_LATER_MS.
  */
 const RETRY_MS = [500, 1000, 2000, 4000], RETRY_LATER_MS = 10_000;
-// Until the page has asked for the notes it is not in the project's room, and no message for it arrives, so a fetch that
-// hangs is given up soon. After that there is no hurry, and a slow connection gets the time it needs.
+// A fetch that hangs is given up soon the first times, and later gets the time that a slow connection needs.
 const FETCH_LIMIT_MS = 3000, FETCH_LIMIT_LATER_MS = 10_000;
+let notesDue = false;                // the page is in the room, and has not asked for the notes yet
 let connection = 0;                  // goes up with every connect and disconnect
 async function catchUp(id) {
   const mine = connection, current = () => mine === connection && project?.id === id;
+  notesDue = true; net.join(id, { notes: false });
   for (let tries = 0; current(); tries++) {
     let done = true;
     try {
@@ -644,8 +645,7 @@ async function catchUp(id) {
       done = heard.has(id) || (e.status >= 400 && e.status < 500);   // a message brought the project instead, or the server has no such project
     }
     if (!current()) return;
-    if (done || tries === RETRY_MS.length) net.join(id);
-    if (done) return;
+    if (done) return net.join(id);
     await new Promise((r) => setTimeout(r, RETRY_MS[tries] ?? RETRY_LATER_MS));
   }
 }
@@ -673,6 +673,7 @@ async function openProject(id) {
   clearMarkers();
   fog.clear();
   drawnSteps.clear();
+  notesDue = false;                                         // the project is the newest there is, and so are the notes that this asks for
   net.join(id);
   projectToHud({ fresh: true });
   await showAssets(project);
@@ -978,11 +979,12 @@ window.addEventListener('keyup', (e) => { keys.delete(e.code); if (e.code === 'K
 
 const net = connect({
   onAll: (all) => {
+    notesDue = false;
     clearMarkers(); all.forEach(addMarker);
     setStatus(markers.size ? '' : T(VISITOR ? 'status.emptyVisitor' : 'status.empty'), { hold: markers.size ? 0 : 6000 });
     if (focusId && markers.has(focusId)) { focusMarker(focusId); if (assetsReady) focusId = null; }   // opened from the review page: stand in front of that clip (again once the assets have framed the view)
   },
-  onNew: (a) => { if (a.project === project?.id) (markers.has(a.id) ? placeAgain : addMarker)(a); },
+  onNew: (a) => { if (!notesDue && a.project === project?.id) (markers.has(a.id) ? placeAgain : addMarker)(a); },
   onChat,
   onControl: (c) => {                 // an operator at a laptop (POST /api/projects/:id/control) steering this page; see the README
     if (c.session && c.session !== log.session) return;
@@ -1007,10 +1009,10 @@ const net = connect({
       case 'trace': tracer.on = a.on !== false; setStatus(tracer.on ? 'tracing hands and head' : 'tracing off', { hold: 1500 }); break;
     }
   },
-  onDeleted: (d) => { removeMarker(d); renderList(); },
+  onDeleted: (d) => { if (notesDue) return; removeMarker(d); renderList(); },
   onUpdated: (a) => {                 // transcript, period, reply count or parent changed for an existing marker
     const m = markers.get(a.id);
-    if (!m || a.project !== project?.id) return;
+    if (!m || notesDue || a.project !== project?.id) return;
     toDrawn(a);
     if (m.record.parent && !a.parent) { m.mesh.position.set(a.anchor.x, a.anchor.y, a.anchor.z); m.mesh.userData.reply = false; }   // parent erased: now a root
     m.record = a;

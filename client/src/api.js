@@ -101,5 +101,7 @@ export function connect(handlers) {
   socket.on('project:deleted', handlers.onProjectsChanged);
   socket.on('control', (c) => handlers.onControl?.(c));
   socket.on('chat', (m) => handlers.onChat?.(m));
-  return { socket, join: (project) => socket.emit('join', { project }) };
+  /** notes: false puts the page into the project's room, where control and chat messages reach it, without asking for the notes */
+  const join = (project, { notes = true } = {}) => socket.emit('join', { project, ...(notes ? {} : { notes: false }) });
+  return { socket, join };
 }

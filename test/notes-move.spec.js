@@ -339,19 +339,45 @@ test('after a reconnect a fetch that fails is tried again, and model and note ag
   expect(asked).toBe(3);
 });
 
-test('while the fetch keeps failing the page still gets new notes, and puts all right when it succeeds', async ({ page, request }) => {
+test('while the fetch keeps failing after a reconnect, what is said and written to the page reaches it', async ({ page, request }) => {
+  const c = await cuttable(page), s = await scene(page, request, 'note-fetch-down-say');
+  await c.cut();
+  let asked = 0; await page.route(projectUrl(s.project), (r) => { asked++; return r.abort(); });
+  c.block = false;
+  await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(0);
+  const post = (at, data) => request.post(`${API}/api/projects/${s.project.id}${at}`, { data });
+  await post('/control', { action: 'say', args: { text: 'one moment', holdMs: 3000 } });
+  await expect.poll(() => status(page), { timeout: 1000 }).toBe('one moment');
+  await post('/chat', { text: 'hello there' });
+  await expect.poll(() => page.evaluate(() => window.__glossy.chat.messages.some((m) => m.text === 'hello there')), { timeout: 1000 }).toBe(true);
+  expect(await page.evaluate((id) => window.__glossy.loaded.get(id).group.position.x, s.a.id)).toBe(-0.8);
+});
+
+test('while the fetch keeps failing no note is placed, moved or taken away, and all is right when it succeeds', async ({ page, request }) => {
   test.setTimeout(90_000);
   const c = await cuttable(page), s = await scene(page, request, 'note-fetch-down');
   await c.cut();
   await change(request, s.project, s.a, { transform: { ...A0, x: 0.5 } });
-  let down = true; await page.route(projectUrl(s.project), (r) => (down ? r.abort() : r.continue()));
+  let down = true, asked = 0; await page.route(projectUrl(s.project), (r) => { asked++; return down ? r.abort() : r.continue(); });
   c.block = false;
-  await expect.poll(() => page.evaluate((id) => window.__glossy.markers.get(id).record.anchor.x, s.onA.id), { timeout: 25_000 }).toBeCloseTo(-0.8 + 1.3, 3);   // it has asked for the notes without the project
-  const fresh = await leave(request, s.project, [1.2, 1.2, -3]);
-  await page.waitForFunction((id) => window.__glossy.markers.has(id), fresh.id);
+  await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(0);
+  await page.evaluate(() => { window.__drawn.length = 0; });
+  // one note more on the moved model, one changed, one erased
+  const fresh = await leave(request, s.project, [0.5, 0.6, -2.7], { assetId: s.a.id });
+  await request.patch(`${API}/api/projects/${s.project.id}/annotations/${s.onA.id}`, { data: { period: { from: '1950' } } });
+  await request.delete(`${API}/api/projects/${s.project.id}/annotations/${s.loose.id}`);
+  await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(5);   // past the quick tries
+  await moreFrames(page, 10);
+  for (const f of await drawnFrames(page)) {                // model and notes as they were before the connection was lost
+    expect(off(f.drawn[s.a.id].at, middle(A0))).toBeLessThan(0.002);
+    expect(off(f.notes[s.onA.id], TOP)).toBeLessThan(0.001);
+    expect([!!f.notes[s.loose.id], !!f.notes[fresh.id]]).toEqual([true, false]);
+  }
   down = false;
-  await page.waitForFunction((id) => window.__glossy.loaded.get(id).group.position.x === 0.5, s.a.id, { timeout: 20_000 });
+  await page.waitForFunction((id) => window.__glossy.markers.has(id), fresh.id, { timeout: 20_000 });
   await bothAt(page, request, s, 0.5);
+  const last = (await drawnFrames(page)).at(-1);
+  expect([!!last.notes[s.loose.id], !!last.notes[fresh.id]]).toEqual([false, true]);
 });
 
 test('the answer to an earlier connection\'s fetch, when it comes last, changes nothing', async ({ page, request }) => {

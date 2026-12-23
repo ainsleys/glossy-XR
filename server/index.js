@@ -810,7 +810,7 @@ io.on('connection', (socket) => {
     for (const r of socket.rooms) if (r !== socket.id) socket.leave(r);
     if (!db.projects.get(project)) return socket.emit('error:project', { project });
     socket.join(project);
-    socket.emit('annotation:all', db.annotations.list(project));
+    if (msg.notes !== false) socket.emit('annotation:all', db.annotations.list(project));   // a page whose models may be out of date asks for the notes when they are not
   });
   on('presence', (p) => {
     if (!p || Object.getPrototypeOf(p) !== Object.prototype) return;   // plain objects only: a text would be spread into one key per character
