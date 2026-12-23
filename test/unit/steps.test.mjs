@@ -316,3 +316,20 @@ test('a spoken chat message carries where the voice began and ended; times that 
   assert.deepEqual((await r.on('GET', '/chat')).body.map((m) => [m.t0, m.t1]), [[58000, 60900]]);
   for (const f of [{}, { t0: '5' }, { t0: 'x', t1: '9' }, { t0: '9', t1: '5' }, { t0: '-1', t1: '5' }, { t0: '', t1: '5' }]) { const m = await say(f); assert.deepEqual([m.t0, m.t1], [null, null], JSON.stringify(f)); }
 });
+
+test('taking back a change from before a thing had its place leaves it the place, and its notes with it', async () => {
+  const r = await room(), a = (await r.upload()).body, x = async () => (await r.assets())[0].transform.x;
+  await r.patch(a.id, { visible: false });                            // step 2, before the page has fitted it
+  await r.patch(a.id, { step: { on: 'table' } });                     // step 3
+  await r.undo();                                                     // step 4 takes back 3, still without a place
+  await r.patch(a.id, { transform: { x: 4 }, ifUnplaced: true, step: { who: 'page' } });   // step 5, the fit
+  await r.note(a.id);                                                 // at x 1
+  assert.equal((await r.undo({ undoes: 4 })).status, 201);            // the undo from that time: on the table again
+  assert.deepEqual([await x(), (await r.assets())[0].on], [4, 'table']);
+  assert.equal((await r.undo()).body.undoes, 3); assert.deepEqual([await x(), (await r.assets())[0].on], [4, null]);
+  const { body } = await r.undo();                                    // the hiding
+  assert.deepEqual([body.undoes, body.after.pos, body.after.visible], [2, [4, 0, 0], true]);
+  assert.equal(await x(), 4);
+  await r.patch(a.id, { transform: { x: 9 } });
+  assert.equal((await r.notes())[0].anchor.x, 6);                     // the note went along, by 5
+});

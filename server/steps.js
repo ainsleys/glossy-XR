@@ -80,7 +80,7 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
   function take(projectId, s, by) { q.taken.run(by, projectId, s.n); if (s.undoes !== null) stand(projectId, q.get.get(projectId, s.undoes)); }
   function stand(projectId, s) { q.taken.run(null, projectId, s.n); if (s.undoes !== null) take(projectId, q.get.get(projectId, s.undoes), s.n); }
   /** The first placing of an asset that came without a place belongs to its adding, and is not taken back by itself. */
-  const firstPlacing = (s) => s.kind === 'move' && JSON.parse(s.before).pos === null;
+  const firstPlacing = (s) => s.kind === 'move' && JSON.parse(s.before).pos === null && JSON.parse(s.after).pos !== null;
 
   /** The step that an undo takes back: the one named, or the newest change that stands. */
   function toTakeBack(projectId, undoes) {
@@ -166,7 +166,7 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
         else {
           if (!was) assets.bringBack(projectId, s.item);
           const [x, y, z] = target.pos || [], [rotX, rotY, rotZ] = target.rot || [];
-          const transform = target.pos ? { scale: target.scale, rotX, rotY, rotZ, x, y, z, pointSize: kept.transform.pointSize ?? 0.01 } : {};
+          const transform = target.pos ? { scale: target.scale, rotX, rotY, rotZ, x, y, z, pointSize: kept.transform.pointSize ?? 0.01 } : kept.transform;   // a state from before the asset had a place: it keeps the one it has, and its notes with it
           assets.update(projectId, s.item, { transform, visible: target.visible }, notes);
           assets.relate(projectId, s.item, { on: target.on, relation: target.relation });
         }
