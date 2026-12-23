@@ -86,7 +86,7 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
   function toTakeBack(projectId, undoes) {
     const changes = q.changes.all(projectId);
     if (!undoes) {
-      const s = changes.findLast((c) => c.kind !== 'undo' && c.taken === null && !firstPlacing(c));
+      const s = changes.findLast((c) => c.kind !== 'undo' && c.taken === null && !firstPlacing(c) && assets.getKept(projectId, c.item));   // what was deleted for good is passed over
       if (!s) throw new StepError('nothing is left to take back', 409);
       return s;
     }

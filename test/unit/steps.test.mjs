@@ -214,7 +214,7 @@ test('a removed thing keeps its file and its notes, and comes back with them; on
   await r.undo(); assert.equal((await r.notes())[0].anchor.x, 1);      // an undone move takes the note back too
   const gone = await r.remove(a.id, undefined, '?purge=1');
   assert.equal(gone.status, 200); assert.equal(await file(), 404);
-  const no = await r.undo(); assert.equal(no.status, 409); assert.match(no.body.error, /deleted for good/);
+  const no = await r.undo({ undoes: (await r.steps()).at(-1).n }); assert.equal(no.status, 409); assert.match(no.body.error, /deleted for good/);
   assert.equal((await r.notes()).length, 1); assert.equal((await r.notes())[0].id, n.id);
   // one that is removed and kept can still be deleted for good; the room does not change, so no step is written
   const b = await r.add(2); await r.remove(b.id); const count = (await r.steps()).length;
@@ -332,4 +332,12 @@ test('taking back a change from before a thing had its place leaves it the place
   assert.equal(await x(), 4);
   await r.patch(a.id, { transform: { x: 9 } });
   assert.equal((await r.notes())[0].anchor.x, 6);                     // the note went along, by 5
+});
+
+test('a plain undo passes over what was deleted for good and takes back the change before it', async () => {
+  const r = await room(), a = await r.add(1), b = await r.add(5);
+  await r.patch(a.id, { transform: { x: 2 } }); await r.patch(b.id, { transform: { x: 6 } }); await r.remove(b.id, undefined, '?purge=1');
+  assert.equal((await r.undo()).body.undoes, 3);
+  assert.equal((await r.undo()).body.undoes, 1);
+  assert.equal((await r.undo()).status, 409);
 });
