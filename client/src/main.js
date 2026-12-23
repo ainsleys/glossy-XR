@@ -316,8 +316,13 @@ async function saveAsset(e, field, value, only = {}) {
   const key = storedKey[field](value), sent = e.sent[field];
   const forget = () => { const i = sent.indexOf(key); if (i >= 0) sent.splice(i, 1); };
   sent.push(key);
-  try { await assetsApi.update(project.id, e.asset.id, { [field]: value, ...only }).then((a) => { if (storedKey[field](a[field]) !== key) forget(); }); }   // the server kept what it had, and that value comes, or came, by itself
-  catch (err) { forget(); throw err; }
+  // One at a time for each asset: two requests at once may reach the server in either order, and the older value would stay.
+  const body = { [field]: field === 'transform' ? { ...value } : value, ...only }, projectId = project.id;
+  e.saving = (e.saving || Promise.resolve()).catch(() => {}).then(() => assetsApi.update(projectId, e.asset.id, body));
+  try {
+    const a = await e.saving;
+    if (storedKey[field](a[field]) !== key) forget();       // the server kept what it had, and that value comes, or came, by itself
+  } catch (err) { forget(); throw err; }
 }
 
 /**
