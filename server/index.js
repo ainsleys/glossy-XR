@@ -196,6 +196,8 @@ function validateAnnotation(body, projectId) {
   if (!author) errors.push('author is required');
   const layer = String(body.layer || '').trim().slice(0, 120) || 'default';
   const objectId = body.objectId ? String(body.objectId).slice(0, 200) : undefined;
+  const onAsset = (id) => (typeof id === 'string' && id && db.assets.get(projectId, id) ? id : null);   // the asset a point lies on, when the project has it
+  const assetId = onAsset(body.assetId);
   const consent = body.consent === 'true' || body.consent === true;
   if (!consent) errors.push('consent must be true');
   const cloudConsent = body.cloudConsent === 'true' || body.cloudConsent === true;
@@ -219,12 +221,12 @@ function validateAnnotation(body, projectId) {
   const objectBackground = !!objectId && (body.objectBackground === 'true' || body.objectBackground === true);
   let nearObjects = [];
   // objects that came within 30 degrees of the head ray (headAim in client/src/playback.js), checked one by one
-  try { nearObjects = parseNearObjects(body.nearObjects); } catch (e) { console.warn(`annotation in project ${projectId}: nearObjects ignored (${e.message})`); }
+  try { nearObjects = parseNearObjects(body.nearObjects).map(({ assetId: a, ...o }) => (onAsset(a) ? { ...o, assetId: a } : o)); } catch (e) { console.warn(`annotation in project ${projectId}: nearObjects ignored (${e.message})`); }
   const prompt = body.prompt ? String(body.prompt).trim().slice(0, 500) : null;
   const mode = body.mode === 'interview' ? 'interview' : 'walk';
   const language = body.language && LANG_RE.test(String(body.language)) ? String(body.language) : null;
   const poseSource = body.poseSource === 'xr' ? 'xr' : 'desktop';
-  return { errors, x, y, z, author, layer, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, levels, nearObjects, anchorBy, objectSize, objectBackground, prompt, mode, language };
+  return { errors, x, y, z, author, layer, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, levels, nearObjects, anchorBy, objectSize, objectBackground, assetId, prompt, mode, language };
 }
 
 // ---- http ------------------------------------------------------------------
@@ -380,9 +382,11 @@ app.patch('/api/projects/:id/assets/:aid', projectOr404, (req, res) => {
   if (req.body?.options !== undefined && typeof req.body.options === 'object') patch.options = req.body.options;
   if (req.body?.visible !== undefined) patch.visible = !!req.body.visible;
   if (req.body?.sort !== undefined) patch.sort = Number(req.body.sort) || 0;
-  const a = db.assets.update(req.params.id, req.params.aid, patch);
+  const moved = [];
+  const a = db.assets.update(req.params.id, req.params.aid, patch, moved);
   if (!a) return res.status(404).json({ error: 'asset not found' });
   io.emit('project:updated', db.projects.get(req.params.id));
+  sendNotes(req.params.id, moved);                                 // after the asset's own change: a page reads a note's place against the transform it last heard
   res.json(a);
 });
 app.delete('/api/projects/:id/assets/:aid', projectOr404, async (req, res) => {
@@ -391,8 +395,10 @@ app.delete('/api/projects/:id/assets/:aid', projectOr404, async (req, res) => {
   const others = db.assets.list(req.params.id).some((a) => a.url === gone.url);
   if (!others) await fsp.unlink(path.join(MODEL_DIR, req.params.id, path.basename(gone.url))).catch(() => {});
   io.emit('project:updated', db.projects.get(req.params.id));
+  sendNotes(req.params.id, db.annotations.onAsset(req.params.id, req.params.aid));   // they stay, now marked with anchor.itemGone
   res.status(204).end();
 });
+const sendNotes = (projectId, ids) => { for (const id of ids) io.to(projectId).emit('annotation:updated', db.annotations.get(projectId, id)); };
 
 function sanitizeTransform(t) {
   if (!t || typeof t !== 'object' || Object.keys(t).length === 0) return {};   // {} means "not set yet": client auto-fits on first load
@@ -421,7 +427,7 @@ app.post('/api/projects/:id/annotations', projectOr404, audioUpload.single('audi
     audioUrl: `/audio/${req.file.filename}`, durationMs: Number(req.body.durationMs) || null, consent: true,
     cloudConsent: v.cloudConsent && req.project.cloudFallback === true,   // a project switched on later never applies to this clip
     transcriptStatus: transcriber.enabled ? 'pending' : 'skipped',
-    parent: v.parent, period: v.period, pose: v.pose, poseSource: v.poseSource, hands: v.hands, levels: v.levels, nearObjects: v.nearObjects, anchorBy: v.anchorBy, objectSize: v.objectSize, objectBackground: v.objectBackground, prompt: v.prompt, mode: v.mode, language: v.language,
+    parent: v.parent, period: v.period, pose: v.pose, poseSource: v.poseSource, hands: v.hands, levels: v.levels, nearObjects: v.nearObjects, anchorBy: v.anchorBy, objectSize: v.objectSize, objectBackground: v.objectBackground, assetId: v.assetId, prompt: v.prompt, mode: v.mode, language: v.language,
   });
   io.to(req.params.id).emit('annotation:new', record);     // the record we just saved, to everyone in the project
   if (record.parent) io.to(req.params.id).emit('annotation:updated', db.annotations.get(req.params.id, record.parent));   // its reply count moved

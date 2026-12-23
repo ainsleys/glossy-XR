@@ -14,7 +14,7 @@ import { annotations as annotationsApi, chat as chatApi } from './api.js';
 import { T, say, setStatus, fmtDur, statusLine, chatPanel, xrPanel, CHAT_SHOW_MS, CHAT_MS_PER_WORD, learned } from './panel.js';
 import { _from, _probe } from './travel.js';
 import { MARKER_RADIUS, QUIET_PEAK, SILENT_PEAK } from './config.js';
-import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus, headAim, nearObjects, stopAll } from './playback.js';
+import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus, headAim, nearObjects, stopAll, toStored } from './playback.js';
 import {
   VISITOR, scene, camera, rig, renderer, listener, hud, log, ls, project, xrHands,
   handsPresent, handsSummary, recordMode, cloudOn, currentQuestion, qIndex, stepQuestion, crosshair, cursor, talkMode, speakVolume,
@@ -149,9 +149,11 @@ function seen(th, aim) {
   th.background = !!aim.background;
   return th;
 }
+/** A point the head rested on, with the asset it lies on: two assets may hold things of one name. */
+const spot = (aim) => Object.assign(aim.point.clone(), { assetId: aim.assetId });
 function dwellStart(aim) {
   dwell.things.clear(); dwell.lead = aim?.objectId; dwell.lastDir = null; dwell.lastAt = 0; dwell.cand = null; near.clear();
-  if (aim?.objectId) dwell.things.set(aim.objectId, seen({ score: DWELL_HEAD_START_S, points: [aim.point.clone()] }, aim));
+  if (aim?.objectId) dwell.things.set(aim.objectId, seen({ score: DWELL_HEAD_START_S, points: [spot(aim)] }, aim));
 }
 function dwellSample(aim, lvl, now) {
   const dt = dwell.lastAt ? Math.min(0.1, (now - dwell.lastAt) / 1000) : 0; dwell.lastAt = now;
@@ -162,9 +164,9 @@ function dwellSample(aim, lvl, now) {
   if (recOpts.via === 'session' ? !sess.spokeAt : (levelNode && recPeak < QUIET_PEAK)) {
     // Before the first word nothing has been said about anything: the note is about whatever the head rests on now.
     // Resting on a thing for DWELL_SETTLE_S makes it the subject and gives it the head start.
-    if (aim.objectId === dwell.lead) { dwell.cand = null; const th = dwell.things.get(dwell.lead); if (th && th.points.length < 600) seen(th, aim).points.push(aim.point.clone()); return false; }
+    if (aim.objectId === dwell.lead) { dwell.cand = null; const th = dwell.things.get(dwell.lead); if (th && th.points.length < 600) seen(th, aim).points.push(spot(aim)); return false; }
     if (dwell.cand?.id !== aim.objectId) dwell.cand = { id: aim.objectId, since: now, points: [] };
-    seen(dwell.cand, aim).points.push(aim.point.clone());
+    seen(dwell.cand, aim).points.push(spot(aim));
     if (now - dwell.cand.since < DWELL_SETTLE_S * 1000) return false;
     dwell.things.clear(); dwell.things.set(aim.objectId, { ...dwell.cand, score: DWELL_HEAD_START_S }); dwell.lead = aim.objectId; dwell.cand = null;
     return true;
@@ -172,7 +174,7 @@ function dwellSample(aim, lvl, now) {
   let th = dwell.things.get(aim.objectId); if (!th) dwell.things.set(aim.objectId, th = { score: 0, points: [] });
   seen(th, aim);
   th.score += dt * (lvl >= (recOpts.via === 'session' ? sess.vStop : VOICE_STOP) ? 1 : DWELL_SILENT_WEIGHT);
-  if (th.points.length < 600) th.points.push(aim.point.clone()); else th.points[Math.floor(Math.random() * 600)].copy(aim.point);   // a long clip: keep a sample of the whole of it
+  if (th.points.length < 600) th.points.push(spot(aim)); else th.points[Math.floor(Math.random() * 600)] = spot(aim);   // a long clip: keep a sample of the whole of it
   const lead = dwell.things.get(dwell.lead);
   if (aim.objectId !== dwell.lead && (!lead || th.score > lead.score + DWELL_LEAD_S)) { dwell.lead = aim.objectId; return true; }
   return false;
@@ -184,7 +186,7 @@ function dwellAnchor() {
   const m = new THREE.Vector3(mid('x'), mid('y'), mid('z'));
   let best = th.points[0]; for (const p of th.points) if (p.distanceToSquared(m) < best.distanceToSquared(m)) best = p;   // a point that was looked at, not an average inside the thing
   // by: 'cone' when most of the samples on the thing came from the cone, not from the centre ray hitting it
-  return { point: best.clone(), objectId: dwell.lead, by: th.cone > th.n / 2 ? 'cone' : undefined, size: th.size, background: th.background, scores: Object.fromEntries([...dwell.things].map(([k, v]) => [k, +v.score.toFixed(1)])) };
+  return { point: best.clone(), objectId: dwell.lead, assetId: best.assetId, by: th.cone > th.n / 2 ? 'cone' : undefined, size: th.size, background: th.background, scores: Object.fromEntries([...dwell.things].map(([k, v]) => [k, +v.score.toFixed(1)])) };
 }
 
 const POSE_HZ = 10;
@@ -277,11 +279,12 @@ async function endRecording(reason = 'release', { detach = false } = {}) {
     return say('status.projectChanged');
   }
   const parentRec = opts.parent ? markers.get(opts.parent)?.record : null;
-  const { point: anchor, objectId, by, size, background } = parentRec
-    ? { point: new THREE.Vector3(parentRec.anchor.x, parentRec.anchor.y, parentRec.anchor.z), objectId: parentRec.anchor.objectId }
+  const { point: anchor, objectId, assetId, by, size, background } = parentRec
+    ? { point: new THREE.Vector3(parentRec.anchor.x, parentRec.anchor.y, parentRec.anchor.z), objectId: parentRec.anchor.objectId, assetId: parentRec.anchor.assetId }
     : (headNote(opts.via) && dwellAnchor()) || opts.anchor || aimPoint(anchorSource);   // the wrist microphone: the thing the head rested on while the person spoke
   const nearList = headNote(opts.via) && !parentRec ? nearObjects(near) : null;   // now: the next clip clears `near` when it starts
   const provisional = placeProvisional(anchor);
+  const stored = toStored(assetId, anchor);                  // on a model this page has moved and not saved, the place on it as others see it
   anchorSource = null; saving = true;                        // from here the clip is ending on purpose: the loop's "track ended" check and voice start both stand down until it is saved
   const samples = poseStop();
   const hands = handTrace.stop();
@@ -304,7 +307,7 @@ async function endRecording(reason = 'release', { detach = false } = {}) {
     const q = currentQuestion();
     try {
       const rec = await annotationsApi.create({
-        project: project.id, ...clip, anchor, objectId, nearObjects: nearList, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
+        project: project.id, ...clip, anchor: stored, objectId, assetId, nearObjects: nearList, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
         about: headNote(opts.via) && !parentRec && objectId ? { by, size, background } : null,   // how the head note's object was chosen, and its size
         parent: parentRec?.id, pose: samples, poseSource: pose.source, hands,
         levels: levels && { mean: levels.mean, peak: levels.peak, floor: levels.floor },   // how loud the voiced part was, and the room under it

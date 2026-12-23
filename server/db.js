@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { audioOf, partOf } from './proposals.js';
+import { carry } from '../shared/transform.js';
 
 export function openDb(dataDir) {
   const db = new DatabaseSync(path.join(dataDir, 'glossy.db'));
@@ -122,6 +123,7 @@ export function openDb(dataDir) {
     ['anchor_by', 'TEXT'],          // how the anchor's object was chosen when not by the centre ray: cone (client) | words (server)
     ['object_size', 'REAL'],        // largest side of the anchor object's box, metres, as the client measured it
     ['object_background', 'INTEGER NOT NULL DEFAULT 0'],   // the anchor object spans more than half of the scene on two axes
+    ['asset_id', 'TEXT'],           // the asset the anchor lies on: the note moves with it; NULL = on no asset, or saved before the column. Kept when the asset is removed
   ]);
   addCols('projects', [
     ['language', 'TEXT'],           // default transcription language for the project; NULL = detect
@@ -139,7 +141,8 @@ export function openDb(dataDir) {
   db.exec(`CREATE INDEX IF NOT EXISTS annotations_parent ON annotations(project_id, parent_id)`);
 
   // every annotation read carries its reply count in one query
-  const ANN = `SELECT a.*, (SELECT COUNT(*) FROM annotations r WHERE r.project_id = a.project_id AND r.parent_id = a.id) AS reply_count FROM annotations a`;
+  const ANN = `SELECT a.*, (SELECT COUNT(*) FROM annotations r WHERE r.project_id = a.project_id AND r.parent_id = a.id) AS reply_count,
+    (a.asset_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM assets s WHERE s.id = a.asset_id AND s.project_id = a.project_id)) AS item_gone FROM annotations a`;
   // migrate single-model projects into the assets table
   for (const r of db.prepare(`SELECT id, model_url, model_type, model_name, transform, created_at FROM projects WHERE model_url IS NOT NULL`).all()) {
     db.prepare(`INSERT INTO assets (id, project_id, url, type, name, transform, options, visible, sort, created_at) VALUES (?, ?, ?, ?, ?, ?, '{}', 1, 0, ?)`)
@@ -164,12 +167,15 @@ export function openDb(dataDir) {
     insertAnnotation: db.prepare(`
       INSERT INTO annotations (id, project_id, author, created_at, x, y, z, object_id, layer, audio_url, duration_ms, transcript, transcript_status, consent,
                                parent_id, period, pose, pose_source, prompt, mode, language, hands, cloud_consent, levels, near_objects,
-                               anchor_by, object_size, object_background)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+                               anchor_by, object_size, object_background, asset_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     updateAnnotation: db.prepare(`UPDATE annotations SET layer = ?, period = ?, consent = ?, links = ?, language = ? WHERE id = ? AND project_id = ?`),
     setTranscript: db.prepare(`UPDATE annotations SET transcript = ?, transcript_status = ?, transcript_meta = ? WHERE id = ? AND project_id = ?`),
-    moveAnchor: db.prepare(`UPDATE annotations SET x = ?, y = ?, z = ?, object_id = ?, anchor_by = 'words', object_size = ?, object_background = 0, anchor_original = ? WHERE id = ? AND project_id = ?`),
-    restoreAnchor: db.prepare(`UPDATE annotations SET x = ?, y = ?, z = ?, object_id = ?, anchor_by = ?, object_size = ?, object_background = ?, anchor_original = NULL WHERE id = ? AND project_id = ?`),
+    moveAnchor: db.prepare(`UPDATE annotations SET x = ?, y = ?, z = ?, object_id = ?, anchor_by = 'words', object_size = ?, object_background = 0, asset_id = ?, anchor_original = ? WHERE id = ? AND project_id = ?`),
+    restoreAnchor: db.prepare(`UPDATE annotations SET x = ?, y = ?, z = ?, object_id = ?, anchor_by = ?, object_size = ?, object_background = ?, asset_id = ?, anchor_original = NULL WHERE id = ? AND project_id = ?`),
+    listOnAsset: db.prepare(`SELECT id FROM annotations WHERE project_id = ? AND asset_id = ?`),
+    listNaming: db.prepare(`SELECT id, x, y, z, asset_id, anchor_original, near_objects FROM annotations WHERE project_id = ?1 AND (asset_id = ?2 OR instr(anchor_original, ?2) OR instr(near_objects, ?2))`),
+    setPlaces: db.prepare(`UPDATE annotations SET x = ?, y = ?, z = ?, anchor_original = ?, near_objects = ? WHERE id = ? AND project_id = ?`),
     listByTranscriptStatus: db.prepare(`${ANN} WHERE a.transcript_status = ? ORDER BY a.created_at`),
     deleteAnnotation: db.prepare(`DELETE FROM annotations WHERE id = ? AND project_id = ?`),
     countAnnotations: db.prepare(`SELECT COUNT(*) AS n FROM annotations`),
@@ -222,7 +228,7 @@ export function openDb(dataDir) {
     id: r.id, project: r.project_id, author: r.author, createdAt: r.created_at,
     anchor: {
       x: r.x, y: r.y, z: r.z, ...(r.object_id ? { objectId: r.object_id } : {}), ...(r.anchor_by ? { by: r.anchor_by } : {}),
-      ...(r.object_size ? { size: r.object_size } : {}), ...(r.object_background ? { background: true } : {}), ...(r.anchor_original ? { original: safeJson(r.anchor_original) } : {}),
+      ...(r.object_size ? { size: r.object_size } : {}), ...(r.object_background ? { background: true } : {}), ...(r.asset_id ? { assetId: r.asset_id } : {}), ...(r.item_gone ? { itemGone: true } : {}), ...(r.anchor_original ? { original: safeJson(r.anchor_original) } : {}),
     },
     nearObjects: safeJson(r.near_objects, []),
     period: safeJson(r.period, null),
@@ -239,6 +245,25 @@ export function openDb(dataDir) {
     rev: r.rev, inFile: !!r.in_file, revealed: !!r.revealed, state: r.state, review: safeJson(r.review, null), blindReview: safeJson(r.blind_review, null),
   });
   function safeJson(t, empty = {}) { try { return t ? JSON.parse(t) : empty; } catch { return empty; } }
+
+  /**
+   * An asset goes from one transform to another: every stored point that lies on it goes along (shared/transform.js). That
+   * is the note's anchor, the anchor it was saved with before the words moved it, and the near objects the words may still
+   * move it to, each by the asset it lies on itself. Returns the ids of the notes that changed.
+   */
+  function carryNotes(projectId, assetId, from, to) {
+    const ids = [];
+    for (const r of q.listNaming.all(projectId, assetId)) {
+      const on = (p) => (p?.assetId === assetId ? { ...p, ...carry(p, from, to) } : p);
+      const at = r.asset_id === assetId ? carry(r, from, to) : r;
+      const original = r.anchor_original && JSON.stringify(on(JSON.parse(r.anchor_original)));
+      const near = r.near_objects && JSON.stringify(JSON.parse(r.near_objects).map(on));
+      if (at.x === r.x && at.y === r.y && at.z === r.z && original === r.anchor_original && near === r.near_objects) continue;
+      q.setPlaces.run(at.x, at.y, at.z, original, near, r.id, projectId);
+      ids.push(r.id);
+    }
+    return ids;
+  }
 
   const api = {
     projects: {
@@ -271,12 +296,18 @@ export function openDb(dataDir) {
         q.touchProject.run(now(), projectId);
         return api.assets.get(projectId, id);
       },
-      update: (projectId, id, patch) => {
+      /** With a changed transform the notes on the asset move with it; the ids of the notes that changed are added to `moved`. */
+      update: (projectId, id, patch, moved = []) => {
         const cur = api.assets.get(projectId, id);
         if (!cur) return null;
-        q.updateAsset.run(patch.name ?? cur.name, JSON.stringify(patch.transform ?? cur.transform), JSON.stringify(patch.options ?? cur.options),
-          (patch.visible ?? cur.visible) ? 1 : 0, patch.sort ?? cur.sort, id, projectId);
-        q.touchProject.run(now(), projectId);
+        db.exec('BEGIN');
+        try {
+          if (patch.transform) moved.push(...carryNotes(projectId, id, cur.transform, patch.transform));
+          q.updateAsset.run(patch.name ?? cur.name, JSON.stringify(patch.transform ?? cur.transform), JSON.stringify(patch.options ?? cur.options),
+            (patch.visible ?? cur.visible) ? 1 : 0, patch.sort ?? cur.sort, id, projectId);
+          q.touchProject.run(now(), projectId);
+          db.exec('COMMIT');
+        } catch (err) { db.exec('ROLLBACK'); throw err; }
         return api.assets.get(projectId, id);
       },
       remove: (projectId, id) => { const row = api.assets.get(projectId, id); if (row) q.deleteAsset.run(id, projectId); return row; },
@@ -285,6 +316,8 @@ export function openDb(dataDir) {
       list: (projectId) => q.listAnnotations.all(projectId).map(annotationRow),
       listAll: () => q.listAllAnnotations.all().map(annotationRow),
       get: (projectId, id) => annotationRow(q.getAnnotation.get(id, projectId)),
+      /** The ids of the notes on an asset, also after it was removed. */
+      onAsset: (projectId, assetId) => q.listOnAsset.all(projectId, assetId).map((r) => r.id),
       create: (projectId, a) => {
         const id = a.id || randomUUID();
         const t = a.createdAt || now();
@@ -292,7 +325,7 @@ export function openDb(dataDir) {
           a.audioUrl, a.durationMs ?? null, a.transcript ?? null, a.transcriptStatus ?? (a.transcript ? 'done' : 'pending'), a.consent ? 1 : 0,
           a.parent ?? null, a.period ? JSON.stringify(a.period) : null, a.pose?.length ? JSON.stringify(a.pose) : null,
           a.pose?.length ? (a.poseSource || null) : null, a.prompt ?? null, a.mode ?? null, a.language ?? null, a.hands ? JSON.stringify(a.hands) : null, a.cloudConsent ? 1 : 0, a.levels ? JSON.stringify(a.levels) : null,
-          a.nearObjects?.length ? JSON.stringify(a.nearObjects) : null, a.anchorBy ?? null, a.objectSize ?? null, a.objectBackground ? 1 : 0);
+          a.nearObjects?.length ? JSON.stringify(a.nearObjects) : null, a.anchorBy ?? null, a.objectSize ?? null, a.objectBackground ? 1 : 0, a.assetId ?? null);
         q.touchProject.run(t, projectId);
         return api.annotations.get(projectId, id);
       },
@@ -312,12 +345,12 @@ export function openDb(dataDir) {
         q.setTranscript.run(transcript ?? null, status, JSON.stringify(meta), id, projectId);
         return api.annotations.get(projectId, id);
       },
-      /** Moves the note to `to` {x, y, z, objectId, size} and keeps the anchor it was saved with in `original`. Returns the record, or null when there is no such note. */
+      /** Moves the note to `to` {x, y, z, objectId, size, assetId} and keeps the anchor it was saved with in `original`. Returns the record, or null when there is no such note. */
       moveAnchor: (projectId, id, to) => {
         const cur = api.annotations.get(projectId, id);
         if (!cur) return null;
-        const { original, ...was } = cur.anchor;                 // a note moved before keeps the anchor it was saved with
-        const n = q.moveAnchor.run(to.x, to.y, to.z, to.objectId ?? null, to.size ?? null, JSON.stringify(original || was), id, projectId).changes;
+        const { original, itemGone, ...was } = cur.anchor;                 // a note moved before keeps the anchor it was saved with
+        const n = q.moveAnchor.run(to.x, to.y, to.z, to.objectId ?? null, to.size ?? null, to.assetId ?? null, JSON.stringify(original || was), id, projectId).changes;
         return n ? api.annotations.get(projectId, id) : null;
       },
       /** Puts back the anchor the note was saved with, before the words moved it. Returns the record, or null when it was not moved. */
@@ -325,7 +358,7 @@ export function openDb(dataDir) {
         const cur = api.annotations.get(projectId, id);
         const o = cur?.anchor.original;
         if (!o) return null;
-        q.restoreAnchor.run(o.x, o.y, o.z, o.objectId ?? null, o.by ?? null, o.size ?? null, o.background ? 1 : 0, id, projectId);
+        q.restoreAnchor.run(o.x, o.y, o.z, o.objectId ?? null, o.by ?? null, o.size ?? null, o.background ? 1 : 0, o.assetId ?? null, id, projectId);
         return api.annotations.get(projectId, id);
       },
       listByTranscriptStatus: (status) => q.listByTranscriptStatus.all(status).map(annotationRow),

@@ -25,14 +25,18 @@ export async function add(request, projectId, name, bytes, fields = {}) {
 /**
  * Start a list with one entry per rendered frame: the time, and for each asset the mesh drawn (its uuid) and the world
  * position of the middle of what was drawn. Meshes that appear later are followed from their first frame. `fog` holds each
- * fog shell drawn in the frame with a strength above 0.
+ * fog shell drawn in the frame with a strength above 0, and `notes` the place of each note's mark drawn.
  */
 export const watchFrames = (page) => page.evaluate(() => {
-  const { scene, loaded } = window.__glossy, hooked = new WeakSet();
+  const { scene, loaded, markers } = window.__glossy, hooked = new WeakSet();
   let now = null;
   window.__drawn = [];
   scene.onBeforeRender = () => {
-    now = { t: performance.now(), drawn: {}, fog: [] };
+    now = { t: performance.now(), drawn: {}, fog: [], notes: {} };
+    for (const [id, { mesh }] of markers) if (!hooked.has(mesh)) {
+      hooked.add(mesh);
+      mesh.onBeforeRender = () => { now.notes[id] = mesh.position.clone().setFromMatrixPosition(mesh.matrixWorld).toArray(); };
+    }
     for (const o of scene.children) if (o.name === 'fog-shell' && !hooked.has(o)) {
       hooked.add(o);
       o.onBeforeRender = (_r, _s, _c, geometry, material) => {

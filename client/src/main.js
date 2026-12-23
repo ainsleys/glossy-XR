@@ -50,7 +50,7 @@ import {
 import { LAYERS, MARKER_RADIUS, PLAY_DISTANCE, DEFAULT_TRANSFORM } from './config.js';
 import {
   markers, markerGroup, fullDistance, updateFullDistance, addMarker, removeMarker, clearMarkers, updateCount, recolour,
-  applyLayerFilter, inTime, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
+  applyLayerFilter, shown, toDrawn, moveNotes, refreshNotes, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
   armDelete, pickForPinch, hoverId, updateHover, forgetHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
   forgetBands, raycaster, aimRay, aimMarker, aimPoint, playsNotes, inView,
 } from './playback.js';
@@ -274,16 +274,19 @@ function updateAssets(p) {
   list.forEach((a, i) => {
     const e = loaded.get(a.id);
     if (!e || source(a) !== source(e.asset)) {
-      if (e) unloadAsset(e);
+      if (e) { moveNotes(a.id, e.drawnAt, e.stored); unloadAsset(e); }
       loads.push(loadAsset(a, i));
       return;
     }
-    e.asset = a;
+    if (!hasTransform(e.asset)) e.drawnAt = null;           // it had no stored place, so the server carries no note from there and neither does the page
+    e.asset = a; e.stored = a.transform;
     if (changedElsewhere(e, 'visible', a.visible)) { e.group.visible = a.visible !== false; e.drawn = false; }
     if (changedElsewhere(e, 'transform', a.transform) && hasTransform(a)) { e.transform = { ...DEFAULT_TRANSFORM, ...a.transform }; applyTransform(e); }
+    if (hasTransform(a)) e.drawnAt ??= { ...e.transform };   // this page placed it, and the server has the place now
   });
   const settle = () => { assetsRoot.updateMatrixWorld(true); updateFullDistance(); renderAssets(); };
   settle();
+  refreshNotes();
   if (loads.length) Promise.all(loads).then(() => {
     if (project?.id !== p.id) return;                       // another project was opened meanwhile
     if (!hadScene && list.some(isScene)) frameAll();
@@ -346,6 +349,7 @@ async function loadAsset(asset, index = loaded.size) {
   group.name = asset.name;
   assetsRoot.add(group);
   const entry = { asset, group, model: null, drawn: false, transform: { ...DEFAULT_TRANSFORM, ...asset.transform }, error: null, progress: 0,
+    stored: asset.transform, drawnAt: hasTransform(asset) ? { ...DEFAULT_TRANSFORM, ...asset.transform } : null,   // see toDrawn in playback.js
     known: { transform: storedKey.transform(asset.transform), visible: storedKey.visible(asset.visible) }, sent: { transform: [], visible: [] } };
   loaded.set(asset.id, entry);
   const gone = () => loaded.get(asset.id) !== entry;         // removed, or replaced, while it was loading
@@ -379,6 +383,8 @@ function applyTransform(entry) {
   g.scale.setScalar(t.scale);
   g.rotation.set(THREE.MathUtils.degToRad(t.rotX), THREE.MathUtils.degToRad(t.rotY), THREE.MathUtils.degToRad(t.rotZ));
   g.position.set(t.x, t.y, t.z);
+  if (hasTransform({ transform: entry.stored })) moveNotes(entry.asset.id, entry.drawnAt, t);
+  entry.drawnAt = { ...t };
   if (entry.model?.kind === 'points') entry.model.object.material.size = t.pointSize;
 }
 
@@ -491,7 +497,7 @@ function renderAssets() {
     li.innerHTML = `<input type="checkbox" class="vis" ${e.group?.visible === false ? '' : 'checked'} title="visible" /><span class="name" title="${esc(a.name)}">${esc(a.name)}</span><span class="meta">${esc(a.type)}${e.model?.imageMode ? ' · ' + e.model.imageMode : ''} · ${info}</span><button class="del" title="remove asset">✕</button>`;
     li.querySelector('.name').addEventListener('click', () => { selectedId = a.id; renderAssets(); });
     li.querySelector('.vis').addEventListener('change', async (ev) => {
-      if (e.group) e.group.visible = ev.target.checked;
+      if (e.group) { e.group.visible = ev.target.checked; refreshNotes(); }
       await saveAsset(e, 'visible', ev.target.checked);
       renderAssets();
     });
@@ -894,11 +900,12 @@ const net = connect({
   onUpdated: (a) => {                 // transcript, period, reply count or parent changed for an existing marker
     const m = markers.get(a.id);
     if (!m || a.project !== project?.id) return;
+    toDrawn(a);
     if (m.record.parent && !a.parent) { m.mesh.position.set(a.anchor.x, a.anchor.y, a.anchor.z); m.mesh.userData.reply = false; }   // parent erased: now a root
     m.record = a;
     recolour(m);                     // period or age may have changed
     applyLayerFilter();
-    m.mesh.visible = inTime(a);
+    m.mesh.visible = shown(a);
     renderList();
     if (hoverId === a.id) { forgetHover(); updateHover(); }
   },
