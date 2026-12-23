@@ -1790,16 +1790,24 @@ test('in the headset, always recording: a steady sign says the page is listening
   // up close to the note: its near label and the sign, both
   await page.evaluate(() => { const g = window.__glossy, [m] = g.markers.values(), at = m.mesh.getWorldPosition(m.mesh.position.clone()); window.__xr.position.set(at.x, at.y + 0.4, at.z + 0.55); });
   await expect.poll(async () => { const d = await drawn(page); return /^near: /.test(d.status) && d.sign === sign; }, { timeout: 10_000 }).toBe(true);
-  // the note plays: the page stops listening, and the sign goes in the same moment, not after the grace time
+  // the note plays: the page stops listening, and the sign goes with the next frame, not after the grace time (3 s).
+  // play() runs here between two frames, and each frame draws the panel once, after it is counted: the first panel drawn
+  // after play() is one frame on, and it has no sign. Read in
+  // the draw itself and counted in frames: the rest of that one frame can take half a second in software, and a poll sees the panel only after it.
   const gone = await page.evaluate(async () => {
     const g = window.__glossy, [m] = g.markers.values(), sleep = (n) => new Promise((r) => setTimeout(r, n));
     while (!m.sound.buffer) await sleep(20);
-    const t0 = performance.now(); g.play(m.record.id);
-    while (g.xrPanel.drawn.sign) { if (performance.now() - t0 > 3000) return null; await sleep(10); }
-    return performance.now() - t0;
+    const before = g.xrPanel.drawn.sign, draw = g.xrPanel.draw, f0 = g.frames, t0 = performance.now();
+    let at = null;                                             // the first panel drawn without the sign
+    g.xrPanel.draw = (...a) => { draw(...a); if (!at && !g.xrPanel.drawn.sign) at = { frames: g.frames - f0, ms: performance.now() - t0 }; };
+    g.play(m.record.id);
+    while (!at && performance.now() - t0 < 6000) await sleep(10);
+    g.xrPanel.draw = draw;
+    return { before, ...at };
   });
-  expect(gone).not.toBeNull();
-  expect(gone).toBeLessThan(500);
+  expect(gone.before).toBe(sign);                              // it was on when the note began
+  expect(gone.frames, JSON.stringify(gone)).toBe(1);
+  expect(gone.ms).toBeLessThan(1500);                          // half the grace time
   await page.evaluate(() => window.__glossy.play(window.__glossy.playingId));   // stop it
   await expect.poll(signShown, { timeout: 10_000 }).toBe(true);
   // the consent box unticked: no sign
