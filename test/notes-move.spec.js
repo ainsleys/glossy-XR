@@ -363,7 +363,7 @@ test('while the fetch keeps failing no note is placed, moved or taken away, and 
   await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(0);
   await page.evaluate(() => { window.__drawn.length = 0; });
   // one note more on the moved model, one changed, one erased
-  const fresh = await leave(request, s.project, [0.5, 0.6, -2.7], { assetId: s.a.id });
+  const fresh = await leave(request, s.project, [0.5, 0.1, -2.7], { assetId: s.a.id });   // lower down on it: two notes on one spot are drawn as a bunch, each a little off
   await request.patch(`${API}/api/projects/${s.project.id}/annotations/${s.onA.id}`, { data: { period: { from: '1950' } } });
   await request.delete(`${API}/api/projects/${s.project.id}/annotations/${s.loose.id}`);
   await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(5);   // past the quick tries
