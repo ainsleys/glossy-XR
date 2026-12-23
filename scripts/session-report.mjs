@@ -38,7 +38,7 @@ function frameTime(events) {
     if (e.kind === 'xr:start' || e.kind === 'xr:end' || e.kind === 'session:end' || (reading && !inVr)) close(e);
     if (e.kind === 'xr:start') last = e;
     if (e.kind === 'xr:end' && !open && !ended) n.noStart = true;   // the page may log this once more as it closes
-    if (e.kind !== 'xr:end') ended = e.kind === 'session:end';
+    if (e.kind === 'session:end') ended = true; else if (e.kind === 'xr:start' || inVr) ended = false;
     if (!inVr) continue;
     if (!last) n.noStart = true;
     const gap = last ? e.t - last.t : 1000, ms = gap > GAP_MS ? 1000 : gap;   // after a gap a reading is counted for one second, and the rest of the gap as not known
