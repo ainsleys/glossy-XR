@@ -26,6 +26,7 @@ import { PointerLockControls } from 'three/addons/controls/PointerLockControls.j
 import { VoiceRecorder, SessionAudio } from './recorder.js';
 import { connect, projects as projectsApi, assets as assetsApi, annotations as annotationsApi, chat as chatApi } from './api.js';
 import { loadModel, SUPPORTED_EXTENSIONS } from './loaders.js';
+import { createFog, clearOfFog } from './fog.js';
 import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
 import { t, num, plural, LANGS, STRINGS } from '../../shared/strings.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
@@ -165,7 +166,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
-renderer.xr.addEventListener('sessionstart', () => { log('xr:start'); forgetLearned(); sess.sampled = false; sess.askedAt = 0; });   // each headset session asks for one voice sample
+renderer.xr.addEventListener('sessionstart', () => { log('xr:start'); fog.warmUp(); forgetLearned(); sess.sampled = false; sess.askedAt = 0; });   // each headset session asks for one voice sample
 renderer.xr.addEventListener('sessionend', () => { log('xr:end'); resetPush(); forgetHeld(); });
 document.body.appendChild(renderer.domElement);
 const vrButton = VRButton.createButton(renderer, { optionalFeatures: ['hand-tracking'] });   // hands, when the headset tracks them, are part of a clip
@@ -278,7 +279,7 @@ function updateAssets(p) {
       return;
     }
     e.asset = a;
-    if (changedElsewhere(e, 'visible', a.visible)) e.group.visible = a.visible !== false;
+    if (changedElsewhere(e, 'visible', a.visible)) { e.group.visible = a.visible !== false; e.drawn = false; }
     if (changedElsewhere(e, 'transform', a.transform) && hasTransform(a)) { e.transform = { ...DEFAULT_TRANSFORM, ...a.transform }; applyTransform(e); }
   });
   const settle = () => { assetsRoot.updateMatrixWorld(true); updateFullDistance(); renderAssets(); };
@@ -315,11 +316,36 @@ async function saveAsset(e, field, value) {
   catch (err) { const i = sent.indexOf(key); if (i >= 0) sent.splice(i, 1); throw err; }
 }
 
+/**
+ * Note when a model is really drawn: three.js calls onBeforeRender only in a frame in which it draws that object. The splat
+ * renderer draws its splats itself and never calls it, so a splat counts as drawn once the scene holds it for a frame.
+ */
+function noteDrawn(entry) {
+  if (entry.model.kind === 'splat') { entry.drawn = true; return; }
+  entry.model.object.traverse((o) => {
+    if (!o.isMesh && !o.isPoints && !o.isLine) return;
+    const before = o.onBeforeRender;
+    o.onBeforeRender = function (...a) { before.apply(this, a); entry.drawn = true; };
+  });
+}
+
+// Fog over what is changing, raised and lifted from the laptop with the control action `fog` (client/src/fog.js).
+const fog = createFog({
+  scene, log,
+  asset(id) {
+    const e = loaded.get(id), here = !!e?.model && e.group.visible;
+    if (!here) return { here, drawn: false };
+    e.group.updateWorldMatrix(true, false);
+    return { here, drawn: e.drawn, box: e.model.box.clone().applyMatrix4(e.group.matrixWorld) };
+  },
+  hasSplats: () => [...loaded.values()].some((e) => e.model?.kind === 'splat' && e.group.visible),
+});
+
 async function loadAsset(asset, index = loaded.size) {
   const group = new THREE.Group();
   group.name = asset.name;
   assetsRoot.add(group);
-  const entry = { asset, group, model: null, transform: { ...DEFAULT_TRANSFORM, ...asset.transform }, error: null, progress: 0,
+  const entry = { asset, group, model: null, drawn: false, transform: { ...DEFAULT_TRANSFORM, ...asset.transform }, error: null, progress: 0,
     known: { transform: storedKey.transform(asset.transform), visible: storedKey.visible(asset.visible) }, sent: { transform: [], visible: [] } };
   loaded.set(asset.id, entry);
   const gone = () => loaded.get(asset.id) !== entry;         // removed, or replaced, while it was loading
@@ -330,7 +356,7 @@ async function loadAsset(asset, index = loaded.size) {
       onProgress: (e) => { if (e.lengthComputable) { entry.progress = e.loaded / e.total; renderAssets(); } },
     });
     if (gone()) { model.dispose(); return; }
-    entry.model = model;
+    entry.model = model; noteDrawn(entry);
     group.add(entry.model.object);
     if (entry.model.kind === 'mesh' && entry.model.imageMode !== 'sphere') {
       entry.model.object.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position && !o.geometry.boundsTree) o.geometry.computeBoundsTree(); });
@@ -529,6 +555,7 @@ async function openProject(id) {
   chatPanel.messages.length = 0; chatApi.list(id).then((rows) => { for (const m of rows.slice(-20)) onChat(m, { history: true }); }).catch(() => {});
   selectedId = null;
   clearMarkers();
+  fog.clear();
   net.join(id);
   projectToHud({ fresh: true });
   await showAssets(project);
@@ -679,22 +706,23 @@ let focusId = new URLSearchParams(location.search).get('focus'), assetsReady = f
 // and drawn over the surface it sits on.
 const cursor = new THREE.Mesh(new THREE.SphereGeometry(MARKER_RADIUS * 1.2, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff3333, wireframe: true }));
 cursor.userData.recordMaterial = cursor.material;
-cursor.userData.aimMaterial = new THREE.MeshBasicMaterial({ color: 0xb0b0b0, wireframe: true, transparent: true, opacity: 0.5, depthTest: false, depthWrite: false });
+cursor.userData.aimMaterial = new THREE.MeshBasicMaterial({ color: 0xb0b0b0, wireframe: true, transparent: true, opacity: 0.5, depthTest: false, depthWrite: false, fog: false });
 cursor.userData.kind = null;
 cursor.visible = false;
+clearOfFog(cursor, { over: true });
 scene.add(cursor);
 
 
 // ---- XR controllers --------------------------------------------------------
 
-const controllerModelFactory = new XRControllerModelFactory();
+const controllerModelFactory = new XRControllerModelFactory(null, (model) => clearOfFog(model, { over: true }));
 const xrControllers = [];
 for (let i = 0; i < 2; i++) {
   const ctrl = renderer.xr.getController(i);
   xrControllers.push(ctrl);
   ctrl.add(new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]),
-    new THREE.LineBasicMaterial({ color: 0x88ccff, transparent: true, opacity: 0.5 }),
+    new THREE.LineBasicMaterial({ color: 0x88ccff, transparent: true, opacity: 0.5, fog: false }),
   ));
   // Every select is logged with its hand and what the page set out to do with it (input:select), once the aim tests have
   // said what is under the ray and before the page acts. Until 18 Dec 2026 only the right hand's pick wrote a row
@@ -750,6 +778,7 @@ const xrHands = {};                  // handedness -> XRHandSpace while connecte
 for (let i = 0; i < 2; i++) {
   const hand = renderer.xr.getHand(i);
   hand.add(handModelFactory.createHandModel(hand, 'spheres'));
+  hand.addEventListener('connected', () => clearOfFog(hand, { over: true }));   // the hand's mesh is made by the factory's own listener, which runs first
   hand.addEventListener('connected', (e) => { if (e.data?.hand) xrHands[e.data.handedness] = hand; if (e.data?.hand && renderer.xr.isPresenting) readyMic(); });   // with hands there is no trigger: voice start needs the microphone open
   hand.addEventListener('disconnected', (e) => { for (const k of Object.keys(xrHands)) if (xrHands[k] === hand) delete xrHands[k]; });
   rig.add(hand);
@@ -757,6 +786,7 @@ for (let i = 0; i < 2; i++) {
 const handsPresent = () => Object.keys(xrHands).length > 0;
 
 // The wrist microphone is in client/src/capture.js; it joins the scene here.
+clearOfFog(wristMic.group, { over: true });
 scene.add(wristMic.group);
 
 
@@ -856,6 +886,7 @@ const net = connect({
       case 'project': if (a.id && a.id !== project?.id) openProject(a.id); break;
       case 'reload': log.flush().finally(() => location.reload()); break;
       case 'exitVR': renderer.xr.getSession()?.end(); break;
+      case 'fog': fog.command(a); break;
       case 'trace': tracer.on = a.on !== false; setStatus(tracer.on ? 'tracing hands and head' : 'tracing off', { hold: 1500 }); break;
     }
   },
@@ -905,7 +936,7 @@ if (import.meta.env.DEV) window.__glossy = {
   ghost, viewpoint: { get visible() { return viewpoint.visible; }, get headShown() { return viewpoint.headShown; }, get position() { return viewpoint.position; }, get forward() { return viewpoint.forward; } }, xrHands, get handsPresent() { return handsPresent(); }, log, microgesture: (hand, gesture) => queuedMicro.push([hand, gesture]),
   thumbHold: (side, sample) => holdDev.inject(side, sample), get hold() { return holdDev.state(); },
   chat: { get spoken() { return { count: spoken.count, lastId: spoken.lastId, playing: !!spoken.sound, volume: spoken.sound ? spoken.sound.getVolume() : null }; }, begin: beginMessage, end: endMessage, toggle: toggleMessage, get listening() { return !!messaging; }, get messages() { return chatPanel.messages; }, panel: chatPanel },
-  wristMic, tracer,
+  wristMic, tracer, fog,
   handRay: (side) => { const c = xrControllers.find((x) => x.userData.handedness === side && x.visible); if (!c) return null; aimRay(c); return [...raycaster.ray.origin.toArray(), ...raycaster.ray.direction.toArray()]; },   // the ray the page aims with, for comparing with the trace
   debugHead() { headWorld(); const xr = renderer.xr.getCamera(); const d1 = new THREE.Vector3(); xr.getWorldDirection(d1); const d2 = new THREE.Vector3(); camera.getWorldDirection(d2); const d3 = new THREE.Vector3(); camera.updateWorldMatrix(true, false); camera.getWorldDirection(d3); return { fwd: [+_fwd.x.toFixed(3), +_fwd.z.toFixed(3)], xrCam: [+d1.x.toFixed(3), +d1.z.toFixed(3)], userCam: [+d2.x.toFixed(3), +d2.z.toFixed(3)], userCamUpdated: [+d3.x.toFixed(3), +d3.z.toFixed(3)], rigYaw: +((rig.rotation.y * 180) / Math.PI).toFixed(1), xrParent: xr.parent?.type || null, camParent: camera.parent?.type || null }; },
 };
@@ -976,6 +1007,7 @@ renderer.setAnimationLoop(() => {
   traceTick(performance.now());
   if (stats.due) { const line = stats.take(); if (renderer.xr.isPresenting || noteRunning()) log('stats', { presenting: renderer.xr.isPresenting, recording: recorder.isRecording, ...line, thumb: thumbTrail.left.length ? thumbTrail.left.filter((s, i, a) => i === a.length - 1 || i % Math.max(1, Math.round(a.length / 15)) === 0).map((s) => [Math.round(s[1] * 1000), Math.round(s[2] * 1000)]) : undefined }); }   // thumb: the left thumb tip along / off the index finger, mm, ~15 Hz over the last second, while a hand is seen
 
+  fog.update(dt);
   renderer.render(scene, camera);
 });
 

@@ -647,7 +647,7 @@ app.post('/api/projects/:id/chat/audio', projectOr404, audioUpload.single('audio
 // session id): say something on the panel, play or stop a clip, switch the
 // ghost-hand drawing, the project, settings, or reload. For a headset that
 // nobody can type into, driven from a laptop, or by an exhibition operator.
-const CONTROL_ACTIONS = ['say', 'play', 'stop', 'ghost', 'voiceStart', 'interview', 'ask', 'step', 'project', 'reload', 'exitVR', 'trace'];
+const CONTROL_ACTIONS = ['say', 'play', 'stop', 'ghost', 'voiceStart', 'interview', 'ask', 'step', 'project', 'reload', 'exitVR', 'trace', 'fog'];
 app.post('/api/projects/:id/control', projectOr404, (req, res) => {
   const { session, action, args } = req.body || {};
   if (!CONTROL_ACTIONS.includes(action)) return res.status(400).json({ error: 'action must be one of ' + CONTROL_ACTIONS.join(' ') });

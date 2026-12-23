@@ -22,6 +22,9 @@
 //   record:start       { source: 'trigger' | 'pinch' | 'voice' | 'mic' | 'mouse' | 'key' | 'reply', question, layer }   mic = the wrist microphone
 //   record:blocked     { reason: 'no name' | 'no consent' | 'mic' | 'no project' }
 //   record:end         { reason: 'release' | 'voice-pause' | 'project-changed' | 'track-ended', durationMs, hands }
+//   fog:timeout        { id }                          a fog nobody lifted went by itself
+//   fog:refused        { id, why }                     a fog message with arguments the page cannot use
+//   fog:splats         { covered }                     fog raised over a scene with a Gaussian splat, which it does not cover (once)
 //   record:saved       { id, durationMs, placementMs, quiet, objectId, hands }
 //   record:discarded   { reason: 'too short' | 'silent' | 'save failed' | 'project changed' }
 //   session:voice-sample { t0, t1, mean, peak, floor }   the first voiced stretch of a headset session in the always-on recording (the panel asks for the wearer's name first, unless a question is waiting). t0 and t1 are page-clock ms (the clock of `t`, the trace and the session audio); mean, peak and floor are the client's level meter (0 to 1) over the voiced frames, and floor is the room's level when the voice began

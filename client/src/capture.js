@@ -255,7 +255,7 @@ function resetRecordingUi() {
 // encoded or uploaded, so the mark lands where the user is still looking.
 const pendingMarkers = new Set();
 function placeProvisional(anchor) {
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(MARKER_RADIUS, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, wireframe: true }));
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(MARKER_RADIUS, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, wireframe: true, fog: false }));
   mesh.position.copy(anchor);
   scene.add(mesh); pendingMarkers.add(mesh);
   lastPlacementMs = Math.round(performance.now() - releaseAt);

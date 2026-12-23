@@ -24,19 +24,29 @@ export async function add(request, projectId, name, bytes, fields = {}) {
 
 /**
  * Start a list with one entry per rendered frame: the time, and for each asset the mesh drawn (its uuid) and the world
- * position of the middle of what was drawn. Meshes that appear later are followed from their first frame.
+ * position of the middle of what was drawn. Meshes that appear later are followed from their first frame. `fog` holds each
+ * fog shell drawn in the frame with a strength above 0.
  */
 export const watchFrames = (page) => page.evaluate(() => {
   const { scene, loaded } = window.__glossy, hooked = new WeakSet();
   let now = null;
   window.__drawn = [];
   scene.onBeforeRender = () => {
-    now = { t: performance.now(), drawn: {} };
+    now = { t: performance.now(), drawn: {}, fog: [] };
+    for (const o of scene.children) if (o.name === 'fog-shell' && !hooked.has(o)) {
+      hooked.add(o);
+      o.onBeforeRender = (_r, _s, _c, geometry, material) => {
+        const strength = material.uniforms.uStrength.value;
+        if (strength > 0) now.fog.push({ strength, at: o.position.toArray(), size: o.scale.toArray().map((v) => 2 * v), triangles: geometry.attributes.position.count / 3 });
+      };
+    }
     for (const [id, e] of loaded) e.model?.object.traverse((o) => {
       if (!o.isMesh || hooked.has(o)) return;
       hooked.add(o);
       o.geometry.computeBoundingBox();
-      o.onBeforeRender = () => {
+      const before = o.onBeforeRender;                       // the page has a listener of its own here
+      o.onBeforeRender = (...a) => {
+        before.apply(o, a);
         const c = o.geometry.boundingBox.getCenter(o.position.clone()).applyMatrix4(o.matrixWorld);
         now.drawn[id] = { mesh: o.uuid, at: c.toArray().map((v) => Math.round(v * 1000) / 1000) };
       };

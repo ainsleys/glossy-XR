@@ -43,7 +43,7 @@ function markerColor(record) {
 }
 function recolour(m) { const c = markerColor(m.record); m.mesh.material.color.copy(c); m.mesh.material.emissive.copy(c); }
 const RING_GEO = new THREE.RingGeometry(MARKER_RADIUS * 1.5, MARKER_RADIUS * 1.8, 28);
-const RING_MAT = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false });
+const RING_MAT = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false, fog: false });
 let fullDistance = 4.5;                           // set from the scene's size in updateFullDistance()
 // How far a marker may be and still draw in full: half the scene's diagonal,
 // so a 6 m room and a 40 m courtyard both thin by distance.
@@ -58,7 +58,7 @@ function addMarker(record) {
   if (markers.has(record.id)) return;
   const mesh = new THREE.Mesh(
     new THREE.SphereGeometry(MARKER_RADIUS, 20, 14),
-    new THREE.MeshStandardMaterial({ color: markerColor(record), emissive: markerColor(record), emissiveIntensity: 0.35 }),
+    new THREE.MeshStandardMaterial({ color: markerColor(record), emissive: markerColor(record), emissiveIntensity: 0.35, fog: false }),
   );
   mesh.position.set(record.anchor.x, record.anchor.y, record.anchor.z);
   const isReply = !!record.parent && markers.has(record.parent);   // a reply whose parent is gone stands as a root
