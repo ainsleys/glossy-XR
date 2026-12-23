@@ -51,3 +51,31 @@ export function createModelFiles({ dir, assets }) {
     },
   };
 }
+
+/**
+ * A .gltf names its buffers and images, often in a folder (textures/wood.jpg). An upload's files are stored side by side,
+ * under names that `storedName` gives, so the names in the .gltf are changed to those. Only a name whose file was sent is
+ * changed; an address elsewhere (http:, data:) is not a file of the upload. A .glb carries its files inside.
+ * @param {string} text the .gltf as sent
+ * @param {string[]} stored the names under which the upload's files are stored
+ * @param {(name: string) => string} storedName
+ * @returns {{ text: string, files: { named: number, missing: string[] }, clash?: string } | null} null when the text is no glTF:
+ *   it is then kept as sent. `clash`: one file name that the model uses for two files in different folders.
+ */
+export function gatherGltf(text, stored, storedName) {
+  let doc; try { doc = JSON.parse(text); } catch { return null; }
+  const parts = [doc?.buffers, doc?.images].filter(Array.isArray).flat().filter((x) => typeof x?.uri === 'string' && x.uri && !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(x.uri));
+  const have = new Set(stored), named = new Map(), missing = new Set();
+  let changed = false, clash;
+  for (const part of parts) {
+    let uri = part.uri; try { uri = decodeURIComponent(uri); } catch { /* a stray %: the name as it is */ }
+    const whole = path.posix.normalize(uri.replaceAll('\\', '/')), bare = path.posix.basename(whole);
+    // multer reads a file name as Latin-1, so a name with other letters may be stored under what those bytes gave
+    const file = [bare, Buffer.from(bare).toString('latin1')].map(storedName).find((n) => have.has(n));
+    if (!file) { missing.add(whole); continue; }
+    if (named.has(file) && named.get(file) !== whole) clash = bare;
+    named.set(file, whole);
+    if (part.uri !== file) { part.uri = file; changed = true; }
+  }
+  return { text: changed ? JSON.stringify(doc) : text, files: { named: named.size + missing.size, missing: [...missing].slice(0, 20) }, ...(clash ? { clash } : {}) };
+}

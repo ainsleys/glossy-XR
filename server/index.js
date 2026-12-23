@@ -30,7 +30,7 @@ import { parseNearObjects } from '../shared/name-words.js';
 import { carry, isPlaced } from '../shared/transform.js';
 import { applyWords } from './words.js';
 import { parseMeta, StepError } from './steps.js';
-import { createModelFiles } from './models.js';
+import { createModelFiles, gatherGltf } from './models.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
 import { checkProposals, reviewOf, statsOf, labelOf, createCutter } from './proposals.js';
@@ -389,9 +389,19 @@ app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: '
   let meta;
   try { meta = parseMeta(req.body?.step); } catch (e) { return refuse(e.message); }
   const name = (typeof req.body?.name === 'string' && req.body.name.trim().slice(0, 120)) || main.originalname;
+  const sent = [main, ...(req.files?.files || [])], names = sent.map((f) => f.filename);
+  const twice = names.find((n, i) => names.findIndex((m) => m.toLowerCase() === n.toLowerCase()) !== i);   // the second took the place of the first
+  if (twice) return refuse(`two files of this upload are called ${twice}: they are stored side by side, so each needs a name of its own`);
+  let files;                                                       // of a .gltf: how many files it names, and which of them were not sent
+  if (/\.gltf$/i.test(main.filename)) {
+    const text = fs.readFileSync(main.path, 'utf8'), g = gatherGltf(text, names, safeName);
+    if (g?.clash) return refuse(`the model names two files called ${g.clash} in different folders: they are stored side by side, so each needs a name of its own`);
+    if (g && g.text !== text) fs.writeFileSync(main.path, g.text);
+    files = g?.files;
+  }
   // Sidecars are stored flat next to the model, so point MTL texture references
   // at bare file names (archives often use textures/foo.png).
-  for (const f of [main, ...(req.files?.files || [])]) {
+  for (const f of sent) {
     if (!/\.mtl$/i.test(f.filename)) continue;
     const mtl = fs.readFileSync(f.path, 'utf8').replace(/^(\s*map_\w+|\s*bump|\s*disp|\s*decal|\s*refl)(\s+(?:-\S+\s+\S+\s+)*)(.*?)$/gm,
       (_m, key, opts, file) => `${key}${opts || ' '}${safeName(file.trim().split(/[\\/]/).pop())}`);
@@ -399,7 +409,7 @@ app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: '
   }
   const { asset, step } = db.steps.add(req.params.id, { url: `/models/${req.params.id}/${req.uploadId}/${main.filename}`, type, name, transform, options }, meta);
   sendChange(req.params.id, step);
-  res.status(201).json({ ...asset, step: brief(step) });
+  res.status(201).json({ ...asset, step: brief(step), ...(files ? { files } : {}) });
 });
 app.get('/api/projects/:id/assets', projectOr404, (req, res) => res.json(db.assets.list(req.params.id)));
 app.patch('/api/projects/:id/assets/:aid', projectOr404, (req, res) => {

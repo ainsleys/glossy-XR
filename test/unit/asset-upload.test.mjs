@@ -129,3 +129,46 @@ test('an asset with a note on it takes such a transform, and the note keeps a pl
   const kept = (await (await fetch(assets.replace('/assets', '/annotations'))).json()).find((r) => r.id === n.id);
   close(kept.anchor, 1, 1, 0);
 });
+
+// ---- a .gltf whose files are in a folder ----------------------------------------
+
+const send = async (main, files = [], text) => {
+  const fd = new FormData();
+  fd.append('model', new Blob([text ?? JSON.stringify(main)]), 'chair.gltf');
+  for (const [name, body] of files) fd.append('files', new Blob([body]), name);
+  const res = await fetch(assets, { method: 'POST', body: fd }), body = await res.json();
+  return { status: res.status, body, stored: res.ok ? await (await fetch(base + body.url)).text() : null, get: async (f) => (await fetch(base + body.url.replace('chair.gltf', f))).text() };
+};
+const gltf = (buffers, images = []) => ({ asset: { version: '2.0' }, buffers: buffers.map((uri) => ({ uri, byteLength: 1 })), images: images.map((uri) => (uri === null ? { bufferView: 0 } : { uri })) });
+
+test('a .gltf that names its files in a folder is stored with the names under which they are stored', async () => {
+  const r = await send(gltf(['./chair.bin'], ['textures/wood%20a.jpg', 'textures\\\\nor.png', 'textures/kilim_ö.png', null]), [['chair.bin', 'B'], ['textures/wood a.jpg', 'W'], ['nor.png', 'N'], ['kilim_ö.png', 'K']]);
+  assert.equal(r.status, 201);
+  assert.deepEqual(r.body.files, { named: 4, missing: [] });
+  const doc = JSON.parse(r.stored), names = [...doc.buffers, ...doc.images].map((x) => x.uri);
+  assert.deepEqual([names[0], names[1], names[2], names[4]], ['chair.bin', 'wood_a.jpg', 'nor.png', undefined]);
+  assert.deepEqual(await Promise.all(names.slice(0, 4).map(r.get)), ['B', 'W', 'N', 'K']);   // each name leads to its own file
+});
+
+test('names that lead elsewhere, or to a file that was not sent, stay; the answer says which are missing', async () => {
+  const away = ['https://example.com/a.png', '//example.com/b.png', 'data:image/png;base64,AAAA'];
+  const r = await send(gltf(['data:,'], [...away, 'textures/gone.jpg', 'textures/here.jpg']), [['here.jpg', 'H']]);
+  assert.deepEqual(r.body.files, { named: 2, missing: ['textures/gone.jpg'] });
+  assert.deepEqual(JSON.parse(r.stored).images.map((x) => x.uri), [...away, 'textures/gone.jpg', 'here.jpg']);
+});
+
+test('a .gltf that needs no change, or is no glTF, is stored as sent, to the letter', async () => {
+  const flat = JSON.stringify(gltf(['chair.bin'], ['wood.jpg']), null, 3);
+  assert.equal((await send(null, [['chair.bin', 'B'], ['wood.jpg', 'W']], flat)).stored, flat);
+  for (const text of ['{"asset": ', '', 'null', '5', '{"buffers": 7, "images": [null, 4, {"uri": 5}]}']) { const r = await send(null, [], text); assert.deepEqual([r.status, r.stored], [201, text]); }
+});
+
+test('two files of one name cannot be stored side by side, and are refused with the reason', async () => {
+  const before = (await list()).length;
+  const sentTwice = await send(gltf([], ['a/skin.png', 'b/skin.png']), [['a/skin.png', '1'], ['b/skin.png', '2']]);
+  assert.equal(sentTwice.status, 400); assert.match(sentTwice.body.error, /two files of this upload are called skin\.png/);
+  const namedTwice = await send(gltf([], ['a/skin.png', 'b/skin.png']), [['skin.png', '1']]);
+  assert.equal(namedTwice.status, 400); assert.match(namedTwice.body.error, /names two files called skin\.png in different folders/);
+  assert.equal((await send(gltf([], ['a/skin.png', './a/skin.png', 'a/../a/skin.png']), [['skin.png', '1']])).status, 201);   // one file, named three times
+  assert.equal((await list()).length, before + 1);
+});

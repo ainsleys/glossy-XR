@@ -98,3 +98,27 @@ test('a model that nobody sees leaves its line without draw, total and gap; one 
   for (const k of ['draw', 'total', 'gap']) expect(l).not.toHaveProperty(k);
   expect((await lines(page, request, project)).some((x) => x.asset === gone.id)).toBe(false);
 });
+
+test('a glTF whose texture is in a folder is drawn with it', async ({ page, request }) => {
+  const { project } = await opened(page, request, 'load-folder');
+  // one large triangle facing the view, its texture all red
+  const bin = Buffer.alloc(60); [-1, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 1].forEach((v, i) => bin.writeFloatLE(v, i * 4));
+  const doc = { asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }], extensionsUsed: ['KHR_materials_unlit'],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 }, material: 0 }] }], materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } }, extensions: { KHR_materials_unlit: {} } }],
+    textures: [{ source: 0 }], images: [{ uri: 'textures/red.png' }], buffers: [{ uri: 'sign.bin', byteLength: 60 }], bufferViews: [{ buffer: 0, byteLength: 36 }, { buffer: 0, byteOffset: 36, byteLength: 24 }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [-1, 0, 0], max: [1, 2, 0] }, { bufferView: 1, componentType: 5126, count: 3, type: 'VEC2' }] };
+  const red = Buffer.from(await page.evaluate(() => { const c = document.createElement('canvas'); c.width = c.height = 16; const x = c.getContext('2d'); x.fillStyle = '#ff0000'; x.fillRect(0, 0, 16, 16); return c.toDataURL('image/png').split(',')[1]; }), 'base64');
+  const fd = new FormData();
+  fd.append('model', new Blob([JSON.stringify(doc)]), 'sign.gltf'); fd.append('files', new Blob([bin]), 'sign.bin'); fd.append('files', new Blob([red]), 'textures/red.png');
+  fd.append('transform', JSON.stringify({ x: -1.2, y: 0, z: -3 }));
+  const sign = await (await request.post(`${API}/api/projects/${project.id}/assets`, { multipart: fd })).json();
+  expect(sign.files).toEqual({ named: 2, missing: [] });
+  expect(await lineOf(page, request, project, sign)).toMatchObject({ meshes: 1, textures: 1, texture_max: 16 });
+  const colour = await page.evaluate(() => {
+    const { renderer, scene, camera } = window.__glossy, gl = renderer.getContext(), p = camera.position.clone().set(-1.2, 0.7, -3).project(camera), b = new Uint8Array(4);
+    renderer.render(scene, camera);
+    gl.readPixels(Math.round((p.x + 1) / 2 * gl.drawingBufferWidth), Math.round((p.y + 1) / 2 * gl.drawingBufferHeight), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b);
+    return [...b.slice(0, 3)];
+  });
+  expect(colour).toEqual([255, 0, 0]);
+});
