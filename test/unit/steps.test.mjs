@@ -355,3 +355,14 @@ test('a note that arrives for a removed thing is kept with it, and comes back an
   for (const [k, v] of Object.entries({ x: 1, y: 2, z: 0, author: 'A', consent: 'true', assetId: a.id, assetTransforms: JSON.stringify({ [a.id]: { x: 1 } }) })) fd.append(k, v);
   assert.equal((await (await fetch(`${base}/api/projects/${r.id}/annotations`, { method: 'POST', body: fd })).json()).anchor.x, 5);
 });
+
+test('a step or a header that is nested too deep is refused with a reason, and one at the limit is kept', async () => {
+  const r = await room(), deep = (n) => { let v = 1; for (let i = 0; i < n; i++) v = [v]; return v; };
+  for (const [at, body] of [['/steps', { kind: 'say', x: deep(6000) }], ['/steps', { kind: 'say', x: deep(64) }], ['/steps', { kind: 'say', knew: { x: deep(64) } }], ['/steps/header', { x: deep(6000) }], ['/steps/undo', { knew: { x: deep(6000) } }]]) {
+    const { status, body: b } = await r.on('POST', at, body); assert.equal(status, 400); assert.match(b.error, /at most 64 deep/);
+  }
+  assert.equal((await r.on('POST', '/steps', { kind: 'say', x: deep(63) })).status, 201);
+  assert.deepEqual((await r.steps())[0].x, deep(63));
+  for (const q of ['after=1&after=2', 'after=', 'after=1.5', 'after=1e3', 'after=-1']) assert.equal((await r.on('GET', `/steps?${q}`)).status, 400, q);
+  assert.equal((await r.on('GET', '/steps?after[x]=1')).body.steps?.length ?? 1, 1);   // refused, or read as no `after` at all
+});

@@ -5,7 +5,7 @@
 import { isPlaced } from '../shared/transform.js';
 
 const SERVER_KINDS = ['add', 'move', 'hide', 'show', 'remove', 'undo'];   // written by the server only
-const TEXT_MAX = 40, NAME_MAX = 200, STEP_MAX = 16 * 1024, KNEW_MAX = 8 * 1024;
+const TEXT_MAX = 40, NAME_MAX = 200, STEP_MAX = 16 * 1024, KNEW_MAX = 8 * 1024, DEPTH_MAX = 64;
 const WRITTEN = ['n', 'at', 't', 'kind', 'item', 'before', 'after', 'undoes'];   // of a change: the server's to say, so not taken from a request
 
 /** What a request got wrong: a plain message for the answer, and its `status`. */
@@ -18,8 +18,15 @@ function text(v, name, max = TEXT_MAX) {
   if (typeof v !== 'string' || v.length > max) throw new StepError(`${name} must be a text of at most ${max} characters`);
   return v;
 }
+/** Refuses a value that is nested so deep that writing it as JSON would fail. */
+function shallow(v, left = DEPTH_MAX) {
+  if (!v || typeof v !== 'object') return;
+  if (!left) throw new StepError(`a step or a header may be nested at most ${DEPTH_MAX} deep`);
+  for (const k of Object.keys(v)) shallow(v[k], left - 1);
+}
 /** The keys that every step shares, checked. */
 function common(o) {
+  shallow(o);
   if (bytes(o) > STEP_MAX) throw new StepError(`a step may hold at most ${STEP_MAX / 1024} KB`);
   const { request, who, knew, ...rest } = o;
   if (knew !== undefined && knew !== null && !isObject(knew)) throw new StepError('knew must be a JSON object');
@@ -149,6 +156,7 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
     },
     header: (projectId, body) => {
       if (!isObject(body)) throw new StepError('the header must be a JSON object');
+      shallow(body);
       const session = text(body.session, 'session', NAME_MAX), at = now();
       q.header.run(projectId, at, session, JSON.stringify(body));
       return { at };

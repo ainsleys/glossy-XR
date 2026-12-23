@@ -442,8 +442,8 @@ function sendChange(projectId, step, notes = []) {
 
 // steps (server/steps.js): what happened to the room, in order, with a program's own steps between them
 app.get('/api/projects/:id/steps', projectOr404, (req, res) => {
-  const after = Number(req.query.after ?? 0);
-  if (!Number.isInteger(after) || after < 0) return res.status(400).json({ error: 'after must be the number of a step' });
+  const given = req.query.after ?? '0', after = Number(given);
+  if (typeof given !== 'string' || !/^\d{1,15}$/.test(given)) return res.status(400).json({ error: 'after must be the number of a step' });
   res.json(db.steps.list(req.params.id, after));
 });
 app.post('/api/projects/:id/steps', projectOr404, (req, res) => {

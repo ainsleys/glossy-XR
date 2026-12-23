@@ -219,7 +219,7 @@ What happened to a project's room, in order (`GET /api/projects/:id/steps`, `GET
 | `state` | array | absent except on an `end` | server, program | The state of every asset in the room, unless the program sent its own. |
 | `knew` | object | `{}` when none | program | What the program knew, up to 8 KB, as sent. |
 
-Any other key that a program sends is kept as sent, up to 16 KB for the whole step.
+Any other key that a program sends is kept as sent, up to 16 KB for the whole step, nested at most 64 deep.
 
 ### State
 
