@@ -346,7 +346,7 @@ app.delete('/api/projects/:id', projectOr404, async (req, res) => {
 });
 
 // assets: a project holds any number (meshes, clouds, splats, images, video), each with its own transform
-// upload: field "model" (the main file) plus optional sidecar files in "files"
+// upload: field "model" (the main file) plus optional sidecar files in "files" and an optional "transform" (JSON text)
 app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: 'model', maxCount: 1 }, { name: 'files', maxCount: 50 }]), (req, res) => {
   const main = req.files?.model?.[0];
   if (!main) return res.status(400).json({ error: 'file is required (' + Object.keys(MODEL_TYPES).join(' ') + ')' });
@@ -354,6 +354,12 @@ app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: '
   if (!type) return res.status(400).json({ error: 'unsupported asset type' });
   const options = {};
   if (type === 'image' && req.body?.mode) options.mode = req.body.mode === 'sphere' ? 'sphere' : 'plane';
+  let transform = {};                                              // without the field, the page that shows the asset first places it
+  if (req.body?.transform !== undefined) {
+    try { transform = JSON.parse(req.body.transform); } catch { transform = null; }
+    if (!transform || typeof transform !== 'object' || Array.isArray(transform)) return res.status(400).json({ error: 'transform must be a JSON object such as {"x":1,"y":0,"z":-2}' });
+    transform = sanitizeTransform(transform);
+  }
   // Sidecars are stored flat next to the model, so point MTL texture references
   // at bare file names (archives often use textures/foo.png).
   for (const f of [main, ...(req.files?.files || [])]) {
@@ -362,7 +368,7 @@ app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: '
       (_m, key, opts, file) => `${key}${opts || ' '}${safeName(file.trim().split(/[\\/]/).pop())}`);
     fs.writeFileSync(f.path, mtl);
   }
-  const asset = db.assets.create(req.params.id, { url: `/models/${req.params.id}/${main.filename}`, type, name: main.originalname, options });
+  const asset = db.assets.create(req.params.id, { url: `/models/${req.params.id}/${main.filename}`, type, name: main.originalname, transform, options });
   io.emit('project:updated', db.projects.get(req.params.id));
   res.status(201).json(asset);
 });

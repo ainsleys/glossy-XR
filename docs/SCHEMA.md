@@ -176,7 +176,7 @@ An asset is one file in the scene (`GET /api/projects/:id/assets`, or embedded i
 | `name` | string | never | The uploaded file name, or a name given later, up to 120 characters. |
 | `sort` | integer | never | Display order. |
 | `createdAt` | string | never | ISO 8601. |
-| `transform` | object | never | `{}` until the client fits the asset on first load; then all eight keys below. |
+| `transform` | object | never | As sent with the upload; otherwise `{}` until the client fits the asset on first load. When set, all eight keys below. |
 | `transform.scale` | number | absent while `{}` | Uniform scale (1 when unset). |
 | `transform.rotX` | number | absent while `{}` | Rotation about X, degrees. |
 | `transform.rotY` | number | absent while `{}` | Rotation about Y, degrees. |

@@ -262,7 +262,7 @@ The fake microphone loops its WAV and a clip can start anywhere in it, so `node 
 | GET / PATCH / DELETE | `/api/projects/:id` | read (includes `assets[]`, `language`, `script`, `cloudFallback`); update `{name, transform, language, script, cloudFallback}`; delete with files |
 | POST | `/api/projects/:id/control` | steer the pages open on a project: `{action, args, session?}` (see Session log) |
 | GET / POST | `/api/projects/:id/chat` | the conversation with the headset: list `?after=<id>`; send `{text, session?, speak?}` (`speak: true` also makes the text into speech for talk mode) · `POST …/chat/audio` (multipart `audio`, `session`) is what the headset sends, transcribed on arrival |
-| GET / POST | `/api/projects/:id/assets` | list; add (multipart `model` plus optional `files` sidecars; `mode=sphere` for a panorama) |
+| GET / POST | `/api/projects/:id/assets` | list; add (multipart `model` plus optional `files` sidecars; `mode=sphere` for a panorama; `transform` as JSON text to place it, otherwise the first page that shows it fits it) |
 | PATCH / DELETE | `/api/projects/:id/assets/:aid` | update `{name, transform, options, visible, sort}`; remove |
 | GET / POST | `/api/projects/:id/annotations` | list; create (multipart `audio`, `x`, `y`, `z`, `author`, `layer`, `consent=true`; optional `objectId`, `durationMs`, `parent`, `period` (JSON), `pose` (JSON), `prompt`, `mode`, `language`, `cloudConsent`) |
 | PATCH / DELETE | `/api/projects/:id/annotations/:aid` | update `{layer, period, consent, links, language}` (a reviewer may withdraw consent after the fact; the clip stays until erased); erase record, audio file and derived data, detaching any replies |
