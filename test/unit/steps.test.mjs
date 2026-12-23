@@ -403,21 +403,20 @@ test('while a thing is removed neither its file nor its sidecars answer, under a
   await r.undo(); assert.deepEqual([await get(a.url), await get(mtl)], [200, 200]);
 });
 
-test('files from before each upload had a folder: held back and deleted with their asset, unless another asset uses them', async () => {
+test('of a model from before uploads had folders only its own file is held back, and deleted; what lies beside it stays and answers', async () => {
   const r = await room(), at = path.join(dir, 'models', r.id), get = (f) => fetch(`${base}/models/${r.id}/${f}`).then((x) => x.status);
   fs.mkdirSync(at, { recursive: true });
-  const gltf = (...uris) => JSON.stringify({ asset: { version: '2.0' }, buffers: [{ uri: uris[0], byteLength: 1 }], images: uris.slice(1).map((uri) => ({ uri })) });
-  for (const [f, text] of Object.entries({ 'one.gltf': gltf('one.bin', 'wood%20a.png'), 'two.gltf': gltf('two.bin', 'shared.png'), 'three.gltf': gltf('three.bin', 'shared.png'), 'one.bin': '1', 'two.bin': '2', 'three.bin': '3', 'wood a.png': 'w', 'shared.png': 's', 'nobodys.png': 'n', 'box.obj': OBJ, 'box.mtl': 'newmtl m\nmap_Kd -s 1 1 1 skin.png\n', 'skin.png': 'k' })) fs.writeFileSync(path.join(at, f), text);
-  const raw = new DatabaseSync(path.join(dir, 'glossy.db')), ids = {};
-  for (const f of ['one.gltf', 'two.gltf', 'three.gltf', 'box.obj']) { ids[f] = f; raw.prepare("INSERT INTO assets (id, project_id, url, type, name, transform, options, visible, sort, created_at) VALUES (?, ?, ?, 'gltf', ?, '{}', '{}', 1, 0, '2026-01-01T00:00:00Z')").run(`${r.id}-${f}`, r.id, `/models/${r.id}/${f}`, f); }
+  for (const f of ['one.gltf', 'one.bin', 'wood a.png', 'two.gltf']) fs.writeFileSync(path.join(at, f), f === 'one.gltf' ? '{"buffers":[{"uri":"one.bin"}],"images":[{"uri":"wood%20a.png"}]}' : '{}');
+  const raw = new DatabaseSync(path.join(dir, 'glossy.db')), id = (f) => `${r.id}-${f}`;
+  for (const f of ['one.gltf', 'two.gltf']) raw.prepare("INSERT INTO assets (id, project_id, url, type, name, transform, options, visible, sort, created_at) VALUES (?, ?, ?, 'gltf', ?, '{}', '{}', 1, 0, '2026-01-01T00:00:00Z')").run(id(f), r.id, `/models/${r.id}/${f}`, f);
   raw.close();
-  const id = (f) => `${r.id}-${f}`, look = async (...files) => Object.fromEntries(await Promise.all(files.map(async (f) => [f, await get(f)])));
-  await r.remove(id('one.gltf')); await r.remove(id('two.gltf')); await r.remove(id('box.obj'));
-  const mine = ['one.gltf', 'one.bin', 'wood%20a.png', 'two.gltf', 'two.bin', 'box.obj', 'box.mtl', 'skin.png'], others = ['three.gltf', 'three.bin', 'shared.png', 'nobodys.png'];
-  assert.deepEqual(await look(...mine, ...others), { ...Object.fromEntries(mine.map((f) => [f, 404])), ...Object.fromEntries(others.map((f) => [f, 200])) });
-  await r.undo(); assert.deepEqual(await look('box.obj', 'box.mtl', 'skin.png'), { 'box.obj': 200, 'box.mtl': 200, 'skin.png': 200 });
-  await r.remove(id('one.gltf'), undefined, '?purge=1'); await r.remove(id('two.gltf'), undefined, '?purge=1');
-  assert.deepEqual(fs.readdirSync(at).sort(), ['box.mtl', 'box.obj', 'nobodys.png', 'shared.png', 'skin.png', 'three.bin', 'three.gltf']);
+  const look = () => Promise.all(['one.gltf', 'One%2EGLTF', 'one.bin', 'wood%20a.png', 'two.gltf'].map(get));
+  const [mine, , ...beside] = await look(); assert.deepEqual([mine, beside], [200, [200, 200, 200]]);   // the disk decides whether the other spelling is the same file
+  await r.remove(id('one.gltf')); assert.deepEqual(await look(), [404, 404, 200, 200, 200]);
+  await r.undo(); assert.equal(await get('one.gltf'), 200);
+  await r.remove(id('one.gltf')); await r.on('POST', '/steps', { kind: 'end' });
+  assert.deepEqual(fs.readdirSync(at).sort(), ['one.bin', 'two.gltf', 'wood a.png']);
+  assert.deepEqual(await look(), [404, 404, 200, 200, 200]);
 });
 
 test('an end deletes for good what is removed, says how many, and keeps the notes; such a removal cannot be taken back', async () => {

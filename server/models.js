@@ -1,10 +1,14 @@
 // The files of uploaded models: which asset uses a file, whether it may be served, and deleting it. A removed asset is
 // kept for a while so that it can come back (server/steps.js). While it is removed its files do not answer.
 //
+// An upload has a folder of its own, which is held back and deleted as a whole. Uploads from before that lie side by side in
+// the project's folder. Of those only the asset's own file, the one its address names, is held back and deleted. Files
+// beside it (buffers, textures) stay and answer, because only the old model files say whose they are, and what is read out of
+// those is no ground for deleting something.
+//
 // Deleting for good has two steps. The asset's row is marked first, in the same transaction as the step that says so, and
 // counts as gone from then on. Then its files are deleted, and only after that the row. So a stop or an error in between
 // leaves a row that says what is still to be done, and nothing is ever deleted because of what is found on the disk.
-import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
@@ -21,47 +25,28 @@ function placeOf(url) {
  *   dir: where the files are; assets: the asset functions of server/db.js; rm: deletes a file or a folder
  */
 export function createModelFiles({ dir, assets, rm = fsp.rm, warn = console.warn }) {
-  /**
-   * Uploads from before each had a folder lie side by side in the project's folder. These are the files such an asset uses,
-   * as written: itself first, then what it names, then what that names.
-   */
-  const known = new Map();
-  function filesOf({ url }) {
-    if (known.has(url)) return known.get(url);
-    const [project, file] = placeOf(url), at = path.join(dir, project, file), used = new Set([file]);
-    const add = (n) => { const f = path.posix.basename(n); if (f && plain(f)) used.add(f); };
-    const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return ''; } };
-    if (/\.gltf$/i.test(file)) {
-      try { const doc = JSON.parse(read(at)); for (const { uri } of [...(doc.buffers || []), ...(doc.images || [])]) if (uri && !uri.startsWith('data:')) add(decodeURIComponent(uri)); } catch { /* not a glTF: the file alone */ }
-    } else if (/\.obj$/i.test(file)) {
-      const mtl = at.replace(/\.obj$/i, '.mtl');            // the one that the page's loader asks for
-      add(mtl);
-      for (const m of read(mtl).matchAll(/^\s*(?:map_\w+|bump|disp|decal|refl)\s+(?:.*\s)?(\S+)\s*$/gm)) add(m[1]);
-    }
-    known.set(url, used);
-    return used;
-  }
   /** Whether the asset uses the file at [project, upload?, file], which is in lower case. */
   function uses(asset, at) {
     const own = placeOf(asset.url);
-    if (own?.length !== at.length) return false;
-    return at.length === 3 ? low(own[1]) === at[1] : [...filesOf(asset)].some((f) => low(f) === at[1]);
+    return own?.length === at.length && low(own[1]) === at[1];
   }
-  /** Deletes the files of an asset that is marked. A file that another asset uses stays. Throws when a file cannot be deleted. */
+  /** Deletes the file or folder of an asset that is marked, unless another asset uses it that is not marked. Throws when it cannot be deleted. */
   async function remove(asset) {
     const own = placeOf(asset.url);
     if (!own || own[0] !== asset.project) return;           // no file of this project
-    const others = assets.all(asset.project).filter((a) => a.id !== asset.id);   // of marked assets that share a file, the last one finished deletes it
-    const free = (at) => !others.some((a) => uses(a, at.map(low)));
-    if (own.length === 3) { if (free(own)) await rm(path.join(dir, own[0], own[1]), { recursive: true, force: true }); return; }
-    // The asset's own file last: it says which the others are, and is needed again when one of them cannot be deleted.
-    for (const f of [...filesOf(asset)].reverse()) if (free([own[0], f])) await rm(path.join(dir, own[0], f), { force: true });
-    known.delete(asset.url);
+    if (assets.all(asset.project).some((a) => !a.clearing && uses(a, own.map(low)))) return;
+    await rm(path.join(dir, own[0], own[1]), own.length === 3 ? { recursive: true, force: true } : { force: true });
   }
+  async function finishAll(marked) {
+    for (const asset of marked) {
+      try { await remove(asset); assets.forget(asset.project, asset.id); } catch (e) { warn(`models: ${asset.url} is not deleted yet (${e.message})`); }
+    }
+  }
+  let last = Promise.resolve();      // deletions run one after the other, also when several requests ask for them
   return {
     /**
      * Whether a file must not answer. One in an upload's folder answers only while an asset in the room uses it. One from
-     * before uploads had folders is held back when every asset that uses it is removed; when none is known to use it, it answers.
+     * before uploads had folders is held back when it is the own file of assets that are all removed; every other one answers.
      */
     heldBack(pathname) {
       const at = path.posix.normalize(pathname).split('/').filter(Boolean).map(low);
@@ -71,11 +56,7 @@ export function createModelFiles({ dir, assets, rm = fsp.rm, warn = console.warn
       return users.length > 0 && users.every((a) => a.removed);
     },
     /** Finishes the deletion of marked assets, each by itself: files, then the row. What fails is logged, and stays marked for the next time. */
-    async finish(marked = assets.clearing()) {
-      for (const asset of marked) {
-        try { await remove(asset); assets.forget(asset.project, asset.id); } catch (e) { warn(`models: ${asset.url} is not deleted yet (${e.message})`); }
-      }
-    },
+    finish(marked) { return (last = last.then(() => finishAll(marked ?? assets.clearing()))); },
     /** Deletes the folder of an upload that was refused, and has no row. */
     dropUpload: (project, upload) => rm(path.join(dir, project, upload), { recursive: true, force: true }).catch((e) => warn(`models: a refused upload is not deleted (${e.message})`)),
   };

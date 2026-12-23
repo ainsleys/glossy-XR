@@ -57,25 +57,42 @@ test('a stray file is never deleted, because no row says so', async () => {
   assert.ok(fs.existsSync(at('cccccccc', 'stray.obj')) && fs.existsSync(at('loose.png')));
 });
 
-test('files from before upload folders are deleted by the names as written, the asset\'s own file last', async () => {
-  const names = [];
-  const f = files({ rm: async (x) => { names.push(path.basename(x)); } });
-  const a = put('Room.gltf', { text: JSON.stringify({ buffers: [{ uri: 'Room.bin' }], images: [{ uri: 'textures/Wood%20A.PNG' }] }) });
-  const b = put('Desk.obj'); fs.writeFileSync(at('Desk.mtl'), 'map_Kd Skin.png\n');
+test('a file from before upload folders is deleted by its name as written, and nothing beside it', async () => {
+  const asked = [], f = files({ rm: async (x, o) => { asked.push([path.relative(dir, x), !!o.recursive]); } });
+  const a = put('Room.gltf', { text: JSON.stringify({ buffers: [{ uri: 'Room.bin' }], images: [{ uri: 'Wood.PNG' }] }) }), b = put('Desk.obj'); fs.writeFileSync(at('Desk.mtl'), 'map_Kd Skin.png\n');
   for (const x of [a, b]) db.steps.remove(p, x.id, meta, { purge: true });
   await f.finish();
-  assert.deepEqual(names, ['Wood A.PNG', 'Room.bin', 'Room.gltf', 'Skin.png', 'Desk.mtl', 'Desk.obj']);
+  assert.deepEqual(asked, [[`models/${p}/Room.gltf`, false], [`models/${p}/Desk.obj`, false]]);
 });
 
-test('two marked assets that share a file delete it; one that is only removed, or in the room, keeps it', async () => {
-  const gltf = JSON.stringify({ images: [{ uri: 'shared.png' }] }), [a, b, c] = ['a.gltf', 'b.gltf', 'c.gltf'].map((n) => put(n, { text: gltf })), f = files();
-  fs.writeFileSync(at('shared.png'), 'x');
-  db.steps.remove(p, c.id, meta);
-  for (const x of [a, b]) db.steps.remove(p, x.id, meta, { purge: true });
-  await f.finish(); assert.deepEqual(fs.readdirSync(at()).sort(), ['c.gltf', 'shared.png']);
-  const d = put('d.gltf', { text: gltf });
-  for (const x of [c, d]) db.steps.remove(p, x.id, meta, { purge: true });
-  await f.finish(); assert.deepEqual(fs.readdirSync(at()), []);
+test('a texture that a live old model uses stays when another old model that uses it is deleted for good', async () => {
+  put('live.gltf', { text: JSON.stringify({ images: [{ uri: '100%.png' }, { uri: 'shared2.png' }] }) });
+  const gone = put('gone.gltf', { text: JSON.stringify({ images: [{ uri: 'shared2.png' }] }) }), f = files();
+  fs.writeFileSync(at('shared2.png'), 'x');
+  db.steps.remove(p, gone.id, meta); assert.equal(held(f, `/models/${p}/shared2.png`), false);
+  db.steps.remove(p, gone.id, meta, { purge: true }); await f.finish();
+  assert.deepEqual(fs.readdirSync(at()).sort(), ['live.gltf', 'shared2.png']); assert.equal(held(f, `/models/${p}/shared2.png`), false);
+});
+
+test('an old address that several assets share is held back and deleted only when the last one that is not marked has gone', async () => {
+  const [a, b, c] = [1, 2, 3].map(() => put('same.obj')), f = files(), there = () => fs.existsSync(at('same.obj'));
+  db.steps.remove(p, a.id, meta, { purge: true }); await f.finish(); assert.deepEqual([there(), held(f, a.url)], [true, false]);   // b and c are in the room
+  db.steps.remove(p, b.id, meta); db.steps.remove(p, c.id, meta, { purge: true }); await f.finish();
+  assert.deepEqual([there(), held(f, a.url)], [true, true]);   // b can still come back
+  db.steps.undo(p, { undoes: 5 }); assert.deepEqual([there(), held(f, a.url)], [true, false]);
+  db.steps.remove(p, b.id, meta, { purge: true }); await f.finish(); assert.equal(there(), false);
+});
+
+test('two assets on one file that are deleted at the same moment leave nothing behind', async () => {
+  const slow = files({ rm: async (...x) => { await new Promise((r) => setTimeout(r, 2)); return fsp.rm(...x); } });
+  let most = 0, now = 0;
+  const counted = files({ rm: async (...x) => { most = Math.max(most, ++now); await new Promise((r) => setTimeout(r, 1)); await fsp.rm(...x); now--; } });
+  for (const [i, f] of [...Array(20).keys()].map((i) => [i, i % 2 ? slow : counted])) {
+    const pair = [put(`both${i}.obj`), put(`both${i}.obj`)];
+    await Promise.all(pair.map((a) => f.finish([db.steps.remove(p, a.id, meta, { purge: true }).asset])));
+    assert.equal(fs.existsSync(at(`both${i}.obj`)), false, `pair ${i}`);
+  }
+  assert.deepEqual([db.assets.all(p), most], [[], 1]);      // one deletion at a time
 });
 
 test('a row whose address is none of an uploaded file deletes nothing and stops nothing', async () => {
@@ -118,6 +135,16 @@ for (const how of ['purge', 'end', 'a day later']) test(`a server that stops bet
     await s.stop();
   } finally { fs.chmodSync(at(), 0o755); }
   db = openDb(dir); assert.deepEqual(db.assets.all(p), []);
+});
+
+test('two requests at once that delete two assets on one file leave no file that answers, in every one of many pairs', async () => {
+  const pairs = [...Array(20).keys()].map((i) => [put(`pair${i}.obj`), put(`pair${i}.obj`)]);
+  db.close(); db = null;
+  const s = await serve(), purge = (a) => fetch(`${s.base}/api/projects/${p}/assets/${a.id}?purge=1`, { method: 'DELETE' }).then((r) => r.status);
+  for (const pair of pairs) assert.deepEqual(await Promise.all(pair.map(purge)), [200, 200]);
+  assert.deepEqual(await Promise.all(pairs.map(([a]) => s.get(a.url))), pairs.map(() => 404));
+  assert.deepEqual(fs.readdirSync(at()), []);
+  await s.stop();
 });
 
 test('rows with unusual addresses end neither the start of the server nor a purge', async () => {
