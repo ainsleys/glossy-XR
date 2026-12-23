@@ -175,7 +175,7 @@ An asset is one file in the scene (`GET /api/projects/:id/assets`, or embedded i
 |---|---|---|---|
 | `id` | string | never | Eight hex characters. |
 | `project` | string | never | The project's id. |
-| `url` | string | never | Path on this server, `/models/<project>/<file>`. |
+| `url` | string | never | Path on this server, `/models/<project>/<upload>/<file>`: each upload has a folder of its own, so two files of one name do not meet. An asset from before that has `/models/<project>/<file>`. |
 | `type` | string | never | How the client loads it: `gltf`, `ply`, `pcd`, `obj`, `splat`, `image` or `video`. |
 | `name` | string | never | The uploaded file name, or a name given later, up to 120 characters. |
 | `sort` | integer | never | Display order. |

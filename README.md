@@ -274,7 +274,7 @@ The fake microphone loops its WAV and a clip can start anywhere in it, so `node 
 | POST | `/api/projects/:id/events` | session log batch `{session, events:[{t, at, kind, data}]}` (max 500 per post, data ≤ 4 KB) |
 | GET | `/api/projects/:id/sessions` | sessions seen in the log: start, end, event count, client |
 | GET | `/api/projects/:id/events` | the log, `?session=`, `?after=<id>`, `?format=ndjson` |
-| GET | `/audio/<id>.webm`, `/models/<project>/<file>` | files |
+| GET | `/audio/<id>.webm`, `/models/<project>/<upload>/<file>` | files; each upload has a folder of its own |
 | Socket.IO | `join {project}` → `annotation:all`; then `annotation:new`, `annotation:updated` (transcript landed), `annotation:deleted`, `proposal:updated`, `proposals:loaded`, `project:updated`, `project:created`, `project:deleted` | live sync |
 
 Validation: anchor must be numeric, author required, consent must be `true`, model extension must be supported. Rejected uploads are deleted from disk.
