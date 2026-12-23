@@ -316,6 +316,12 @@ function changedElsewhere(e, field, value) {
   return i < 0;
 }
 const SAVE_LIMIT_MS = 10_000;        // a save is a few hundred bytes and takes milliseconds: one that is out this long is not coming back
+/**
+ * The connection dropped or came: what this page sent may have come back unheard. A value left in `sent` would later hide an
+ * outside change to the same value. Without it a late echo counts as an outside change: the model may jump once, and
+ * the page ends on what the server holds.
+ */
+function forgetSent() { for (const e of loaded.values()) { e.sent.transform.length = 0; e.sent.visible.length = 0; } }
 /** Store one field of an asset, noting it as this page's own change. */
 async function saveAsset(e, field, value, only = {}) {
   const key = storedKey[field](value), sent = e.sent[field];
@@ -329,7 +335,7 @@ async function saveAsset(e, field, value, only = {}) {
     const a = await e.saving;
     if (storedKey[field](a[field]) !== key) forget();       // the server kept what it had, and that value comes, or came, by itself
   } catch (err) {
-    if (err.name !== 'TimeoutError') forget();              // given up, it may still have been stored: then it comes back and is this page's own
+    forget();                                               // also when it was given up: should it be stored all the same, it comes back as somebody else's change
     throw err;
   }
 }
@@ -987,7 +993,7 @@ const net = connect({
     if (p.id === project?.id) takeProject(p);
   },
   onProjectsChanged: refreshProjectList,
-  onStatus: (s) => { connection++; say('status.' + s); if (s === 'connected' && project) catchUp(project.id); },
+  onStatus: (s) => { connection++; forgetSent(); say('status.' + s); if (s === 'connected' && project) catchUp(project.id); },
 });
 
 // dev-only handle for poking at the scene from the console

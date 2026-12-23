@@ -245,3 +245,41 @@ test('a project opened twice at once is asked for twice, not over and over, and 
   expect(await page.evaluate(() => window.__glossy.project.id)).toBe(other.id);
   await waitDrawn(page, box.id, middle(LEFT));
 });
+
+/** Click the first model's box in the asset list: hidden when it was shown, shown when it was hidden. */
+const toggle = (page) => page.evaluate(() => { const b = document.querySelector('#assetList .vis'); b.checked = !b.checked; b.dispatchEvent(new Event('change')); });
+const place = (page, x) => page.evaluate((x) => { const i = document.querySelector('#tX'); i.value = String(x); i.dispatchEvent(new Event('input')); document.querySelector('#saveTransform').click(); }, x);
+
+test('a change that was given up does not hide the same change from outside later', async ({ page, request }) => {
+  const { project, first } = await withFirst(page, request, 'live-given-up');
+  let hang = true;
+  await page.route('**/assets/*', async (r) => { if (r.request().method() === 'PATCH' && hang) { hang = false; return; } await r.continue(); });
+  const shown = page.waitForResponse((r) => r.request().method() === 'PATCH', { timeout: 20_000 });
+  await toggle(page); await page.waitForTimeout(200); await toggle(page);
+  await shown;                                              // the hide was given up, the show is stored
+  await request.patch(assetUrl(project, first), { data: { visible: false } });
+  await waitDrawn(page, first.id, null);
+  expect((await stored(request, project, first)).visible).toBe(false);
+});
+
+test('changes stored while the socket was down do not hide the same changes from outside later: hidden, and moved', async ({ page, request }) => {
+  let block = false; const open = [];
+  await page.routeWebSocket(/socket\.io/, (ws) => { if (block) return ws.close(); open.push([ws, ws.connectToServer()]); });
+  await page.route('**/socket.io/**', (r) => (block ? r.abort() : r.continue()));
+  const { project, first } = await withFirst(page, request, 'live-unheard');
+  block = true; for (const [ws, s] of open.splice(0)) { await ws.close(); await s.close(); }
+  await expect.poll(() => page.evaluate(() => window.__glossy.status)).toMatch(/disconnect|reconnect|lost|offline/i);
+  await toggle(page); await toggle(page);
+  await place(page, 0.7); await place(page, 0);
+  await expect.poll(async () => { const a = await stored(request, project, first); return [a.visible, a.transform.x]; }).toEqual([true, 0]);
+  await page.waitForTimeout(300);
+  block = false;
+  const fresh = await add(request, project.id, 'fresh.obj', boxObj(), at(LEFT));
+  await waitDrawn(page, fresh.id, middle(LEFT));            // connected again and up to date
+  await request.patch(assetUrl(project, first), { data: { transform: { ...FIRST, x: 0.7 } } });
+  await waitDrawn(page, first.id, middle({ ...FIRST, x: 0.7 }));
+  await request.patch(assetUrl(project, first), { data: { visible: false } });
+  await waitDrawn(page, first.id, null);
+  const a = await stored(request, project, first);
+  expect([a.visible, a.transform.x]).toEqual([false, 0.7]);
+});
