@@ -315,18 +315,23 @@ function changedElsewhere(e, field, value) {
   sent.splice(0, i < 0 ? sent.length : i + 1);
   return i < 0;
 }
+const SAVE_LIMIT_MS = 10_000;        // a save is a few hundred bytes and takes milliseconds: one that is out this long is not coming back
 /** Store one field of an asset, noting it as this page's own change. */
 async function saveAsset(e, field, value, only = {}) {
   const key = storedKey[field](value), sent = e.sent[field];
   const forget = () => { const i = sent.indexOf(key); if (i >= 0) sent.splice(i, 1); };
   sent.push(key);
   // One at a time for each asset: two requests at once may reach the server in either order, and the older value would stay.
+  // One that hangs is given up after SAVE_LIMIT_MS, so that the next can go.
   const body = { [field]: field === 'transform' ? { ...value } : value, ...only }, projectId = project.id;
-  e.saving = (e.saving || Promise.resolve()).catch(() => {}).then(() => assetsApi.update(projectId, e.asset.id, body));
+  e.saving = (e.saving || Promise.resolve()).catch(() => {}).then(() => assetsApi.update(projectId, e.asset.id, body, { signal: AbortSignal.timeout(SAVE_LIMIT_MS) }));
   try {
     const a = await e.saving;
     if (storedKey[field](a[field]) !== key) forget();       // the server kept what it had, and that value comes, or came, by itself
-  } catch (err) { forget(); throw err; }
+  } catch (err) {
+    if (err.name !== 'TimeoutError') forget();              // given up, it may still have been stored: then it comes back and is this page's own
+    throw err;
+  }
 }
 
 /**

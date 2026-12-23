@@ -15,7 +15,7 @@ export const projects = {
 
 export const assets = {
   list: (project) => fetch(`/api/projects/${project}/assets`).then(json),
-  update: (project, id, patch) => fetch(`/api/projects/${project}/assets/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).then(json),
+  update: (project, id, patch, { signal } = {}) => fetch(`/api/projects/${project}/assets/${id}`, { signal, method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).then(json),
   remove: (project, id) => fetch(`/api/projects/${project}/assets/${id}`, { method: 'DELETE' }).then(json),
   /** @param {File} model main file; @param {File[]} files sidecars (.bin, textures, .mtl); extra: { mode } for images */
   upload: (project, model, files = [], onProgress, extra = {}) => new Promise((resolve, reject) => {

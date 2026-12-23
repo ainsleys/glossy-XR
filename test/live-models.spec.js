@@ -206,3 +206,22 @@ test('the page\'s first fit, when it reaches the server late, does not undo a pl
   await request.patch(assetUrl(project, second), { data: { transform: LEFT } });   // and the page still follows
   await waitDrawn(page, second.id, middle(LEFT));
 });
+
+test('a save that hangs holds back the next one only for a while', async ({ page, request }) => {
+  const { project, first } = await withFirst(page, request, 'live-hang');
+  const sent = []; let go; const held = new Promise((r) => { go = r; });
+  await page.route('**/assets/*', async (r) => {
+    if (r.request().method() !== 'PATCH') return r.continue();
+    sent.push(r.request().postDataJSON().transform.x);
+    if (sent.length === 1) { await held; return r.abort().catch(() => {}); }
+    await r.continue();
+  });
+  await page.evaluate(() => {
+    const x = document.querySelector('#tX'), save = document.querySelector('#saveTransform');
+    for (const v of [0.2, 0.4]) { x.value = String(v); x.dispatchEvent(new Event('input')); save.click(); }
+  });
+  await expect.poll(async () => (await stored(request, project, first)).transform.x, { timeout: 14_000 }).toBe(0.4);
+  expect(sent).toEqual([0.2, 0.4]);
+  await waitDrawn(page, first.id, [0.4, 0.3, -3]);
+  go();
+});
