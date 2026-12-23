@@ -51,7 +51,7 @@ export function createModelFiles({ dir, assets, rm = fsp.rm, warn = console.warn
   async function remove(asset) {
     const own = placeOf(asset.url);
     if (!own || own[0] !== asset.project) return;           // no file of this project
-    const others = assets.all(asset.project).filter((a) => a.id !== asset.id && !a.clearing);
+    const others = assets.all(asset.project).filter((a) => a.id !== asset.id);   // of marked assets that share a file, the last one finished deletes it
     const free = (at) => !others.some((a) => uses(a, at.map(low)));
     if (own.length === 3) { if (free(own)) await rm(path.join(dir, own[0], own[1]), { recursive: true, force: true }); return; }
     // The asset's own file last: it says which the others are, and is needed again when one of them cannot be deleted.

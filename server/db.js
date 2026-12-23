@@ -360,8 +360,8 @@ export function openDb(dataDir) {
       /** Deletes the row of a marked asset. */
       forget: (projectId, id) => { q.deleteAsset.run(id, projectId); },
       liveUrls: (projectId) => q.liveUrls.all(projectId).map((r) => r.url),
-      /** Every asset of a project, each with `removed`: whether it is out of the room, and `clearing`: whether for good. */
-      all: (projectId) => q.allAssets.all(projectId).map((r) => ({ ...assetRow(r), removed: r.removed_at !== null, clearing: r.clearing_at !== null })),
+      /** Every asset of a project, each with `removed`: whether it is out of the room. */
+      all: (projectId) => q.allAssets.all(projectId).map((r) => ({ ...assetRow(r), removed: r.removed_at !== null })),
       anyRemoved: (projectId) => !!q.anyRemoved.get(projectId),
       /** Marks as deleted for good what was removed at `at` or before, of one project or of all. Returns those assets. */
       clear: (at, projectId = null) => { const rows = q.removedBefore.all(at, projectId); for (const r of rows) q.markClearing.run(now(), r.id, r.project_id); return rows.map(assetRow); },
