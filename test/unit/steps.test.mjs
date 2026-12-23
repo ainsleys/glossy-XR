@@ -291,7 +291,7 @@ test('a database from before steps opens with every row as it was, also a second
     const a = db.assets.create(p, { url: `/models/${p}/a.obj`, type: 'obj', name: 'a.obj', transform: { scale: 1, rotX: 0, rotY: 0, rotZ: 0, x: 1, y: 0, z: 0, pointSize: 0.01 } });
     db.annotations.create(p, { author: 'A', x: 0, y: 1, z: 0, audioUrl: '/audio/a.webm', durationMs: 5, consent: true, assetId: a.id }); db.chat.add(p, { role: 'visitor', text: 'hello' }); db.close();
     let raw = new DatabaseSync(file);
-    raw.exec('DROP TABLE steps; ALTER TABLE assets DROP COLUMN removed_at; ALTER TABLE assets DROP COLUMN on_thing; ALTER TABLE assets DROP COLUMN relation');
+    raw.exec('DROP TABLE steps; ALTER TABLE assets DROP COLUMN removed_at; ALTER TABLE assets DROP COLUMN on_thing; ALTER TABLE assets DROP COLUMN relation; ALTER TABLE chat DROP COLUMN t0; ALTER TABLE chat DROP COLUMN t1');
     const tables = ['projects', 'assets', 'annotations', 'chat'], cols = Object.fromEntries(tables.map((t) => [t, raw.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name).join(', ')]));
     const rows = () => JSON.stringify(tables.map((t) => raw.prepare(`SELECT ${cols[t]} FROM ${t}`).all())), was = rows(); raw.close();
     for (let i = 0; i < 2; i++) { openDb(old).close(); raw = new DatabaseSync(file); assert.equal(rows(), was); raw.close(); }
@@ -300,4 +300,13 @@ test('a database from before steps opens with every row as it was, also a second
     const { step } = db.steps.change(p, a.id, { transform: { ...a.transform, x: 2 } }, { who: 'agent', request: null, knew: {} });
     assert.equal(step.n, 1); assert.equal(db.steps.undo(p, {}).step.after.pos[0], 1); db.close();
   } finally { fs.rmSync(old, { recursive: true, force: true }); }
+});
+
+test('a spoken chat message carries where the voice began and ended; times that make no sense are left out', async () => {
+  const r = await room();
+  const say = async (fields) => { const fd = new FormData(); fd.append('audio', new Blob([new Uint8Array(64)], { type: 'audio/webm' }), 'm.webm'); for (const [k, v] of Object.entries(fields)) fd.append(k, v); const res = await fetch(`${base}/api/projects/${r.id}/chat/audio`, { method: 'POST', body: fd }); assert.equal(res.status, 202); return res.json(); };
+  const row = await say({ t0: '58000', t1: '60900' });
+  assert.deepEqual([row.t0, row.t1], [58000, 60900]);
+  assert.deepEqual((await r.on('GET', '/chat')).body.map((m) => [m.t0, m.t1]), [[58000, 60900]]);
+  for (const f of [{}, { t0: '5' }, { t0: 'x', t1: '9' }, { t0: '9', t1: '5' }, { t0: '-1', t1: '5' }, { t0: '', t1: '5' }]) { const m = await say(f); assert.deepEqual([m.t0, m.t1], [null, null], JSON.stringify(f)); }
 });

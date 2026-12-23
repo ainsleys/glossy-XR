@@ -147,6 +147,7 @@ export function openDb(dataDir) {
     ['cloud_fallback', 'INTEGER NOT NULL DEFAULT 0'],  // unclear local transcripts may go to the cloud backend, for clips that consented
     ['ui_language', 'TEXT'],        // language of the contributor strings in the page and headset panel: en | tr; NULL = en
   ]);
+  addCols('chat', [['t0', 'REAL'], ['t1', 'REAL']]);   // where the voice of a spoken message began, and its last sound: page time, ms
   addCols('assets', [
     ['removed_at', 'TEXT'],         // when the asset was removed: it is kept, and shown nowhere, so that the removal can be taken back
     ['on_thing', 'TEXT'], ['relation', 'TEXT'],   // what the asset goes with, and how, as the program that placed it says
@@ -210,7 +211,7 @@ export function openDb(dataDir) {
     updateAsset: db.prepare(`UPDATE assets SET name = ?, transform = ?, options = ?, visible = ?, sort = ? WHERE id = ? AND project_id = ?`),
     deleteAsset: db.prepare(`DELETE FROM assets WHERE id = ? AND project_id = ?`),
     countAssets: db.prepare(`SELECT COUNT(*) AS n FROM assets WHERE project_id = ?`),
-    insertChat: db.prepare(`INSERT INTO chat (project_id, session, role, text, audio_url, status, created) VALUES (?, ?, ?, ?, ?, ?, ?)`),
+    insertChat: db.prepare(`INSERT INTO chat (project_id, session, role, text, audio_url, status, created, t0, t1) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     getChat: db.prepare(`SELECT * FROM chat WHERE id = ?`),
     listChat: db.prepare(`SELECT * FROM chat WHERE project_id = ? AND id > ? ORDER BY id LIMIT ?`),
     setChatText: db.prepare(`UPDATE chat SET text = ?, status = ? WHERE id = ?`),
@@ -414,11 +415,11 @@ export function openDb(dataDir) {
     // Session log: what the clients did, as events (shared/events in the README). Append-only; cascades with the project.
     /** Operator chat: text from the laptop, spoken messages from the headset (transcribed like clips). */
     chat: {
-      add: (projectId, { session = null, role, text = '', audioUrl = null, status = 'done' }) => {
-        const r = q.insertChat.run(projectId, session, role, text, audioUrl, status, now());
+      add: (projectId, { session = null, role, text = '', audioUrl = null, status = 'done', t0 = null, t1 = null }) => {
+        const r = q.insertChat.run(projectId, session, role, text, audioUrl, status, now(), t0, t1);
         return api.chat.get(r.lastInsertRowid);
       },
-      get: (id) => { const r = q.getChat.get(id); return r ? { id: r.id, project: r.project_id, session: r.session, role: r.role, text: r.text, audioUrl: r.audio_url, status: r.status, created: r.created } : null; },
+      get: (id) => { const r = q.getChat.get(id); return r ? { id: r.id, project: r.project_id, session: r.session, role: r.role, text: r.text, audioUrl: r.audio_url, status: r.status, created: r.created, t0: r.t0, t1: r.t1 } : null; },
       list: (projectId, { after = 0, limit = 100 } = {}) => q.listChat.all(projectId, after, limit).map((r) => api.chat.get(r.id)),
       setText: (id, { text, status }) => { q.setChatText.run(text, status, id); return api.chat.get(id); },
       /** The spoken form of an operator message (server/speech.js), as an /audio/ URL. */

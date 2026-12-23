@@ -706,7 +706,11 @@ app.post('/api/projects/:id/chat', projectOr404, (req, res) => {
 });
 app.post('/api/projects/:id/chat/audio', projectOr404, audioUpload.single('audio'), (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'audio file is required' });
-  const row = db.chat.add(req.params.id, { session: req.body?.session ? String(req.body.session).slice(0, 40) : null, role: 'visitor', text: '', audioUrl: `/audio/${req.file.filename}`, status: transcriber.enabled ? 'pending' : 'failed' });
+  // Where the voice began and its last sound, in page time. Times that make no sense are left out: they must not cost the message.
+  const ms = (v) => (typeof v === 'string' && v.trim() && Number(v) >= 0 && Number.isFinite(Number(v)) ? Number(v) : null);
+  let t0 = ms(req.body?.t0), t1 = ms(req.body?.t1);
+  if (t0 === null || t1 === null || t1 < t0) t0 = t1 = null;
+  const row = db.chat.add(req.params.id, { t0, t1, session: req.body?.session ? String(req.body.session).slice(0, 40) : null, role: 'visitor', text: '', audioUrl: `/audio/${req.file.filename}`, status: transcriber.enabled ? 'pending' : 'failed' });
   io.to(req.params.id).emit('chat', row);
   res.status(202).json(row);
   if (!transcriber.enabled) return;
