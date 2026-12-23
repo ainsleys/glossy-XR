@@ -10,6 +10,7 @@
 // Returns { object, kind: 'mesh'|'points'|'splat', box, count, dispose }.
 
 import * as THREE from 'three';
+import { splatIndex } from './splat-index.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
@@ -250,23 +251,15 @@ async function loadSplat(url, renderer, scene, camera) {
     if (!box.isEmpty()) result.box = box.applyMatrix4(mesh.matrix);
     // Spark's raycast needs an index it only builds under some conditions, so
     // provide our own: nearest sampled centre within a small angular cone of the
-    // ray, in the mesh's local space. ~1 ms for 300k centres.
+    // ray, in the mesh's local space (splat-index.js).
+    const index = splatIndex(centres, n);
     const inv = new THREE.Matrix4(), localRay = new THREE.Ray(), tmp = new THREE.Vector3();
     result.hitTest = (worldRay, coneTan = 0.026 /* ~1.5° */) => {
       inv.copy(mesh.matrixWorld).invert();
       localRay.copy(worldRay).applyMatrix4(inv);
       const d = localRay.direction.normalize(), o = localRay.origin;
-      let bestT = Infinity, bi = -1;
-      for (let i = 0; i < n; i++) {
-        const vx = centres[i * 3] - o.x, vy = centres[i * 3 + 1] - o.y, vz = centres[i * 3 + 2] - o.z;
-        const t = vx * d.x + vy * d.y + vz * d.z;
-        if (t <= 0 || t >= bestT) continue;
-        const perp2 = vx * vx + vy * vy + vz * vz - t * t;
-        const r = coneTan * t;
-        if (perp2 < r * r) { bestT = t; bi = i; }
-      }
-      if (bi < 0) return null;
-      return tmp.set(centres[bi * 3], centres[bi * 3 + 1], centres[bi * 3 + 2]).applyMatrix4(mesh.matrixWorld).clone();
+      const i = index.nearest(o.x, o.y, o.z, d.x, d.y, d.z, coneTan);
+      return i < 0 ? null : tmp.set(centres[i * 3], centres[i * 3 + 1], centres[i * 3 + 2]).applyMatrix4(mesh.matrixWorld).clone();
     };
   } catch (e) { console.warn('splat bounds', e); }
   if (result.box.isEmpty()) result.box.set(new THREE.Vector3(-2, -2, -2), new THREE.Vector3(2, 2, 2));
