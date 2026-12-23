@@ -274,7 +274,11 @@ function updateAssets(p) {
   list.forEach((a, i) => {
     const e = loaded.get(a.id);
     if (!e || source(a) !== source(e.asset)) {
-      if (e) { moveNotes(a.id, e.drawnAt, e.stored); if (e.shownAt) carryPoints(a.id, e.shownAt, e.stored); unloadAsset(e); }
+      if (e) {                                              // its notes, and what an open recording holds about it, go to where the new one will stand
+        moveNotes(a.id, e.drawnAt, hasTransform(e.asset) && hasTransform(a) ? a.transform : e.stored);
+        if (e.shownAt && hasTransform(a)) carryPoints(a.id, e.shownAt, a.transform);
+        unloadAsset(e);
+      }
       loads.push(loadAsset(a, i));
       return;
     }
@@ -355,8 +359,9 @@ async function loadAsset(asset, index = loaded.size) {
   group.name = asset.name;
   assetsRoot.add(group);
   const entry = { asset, group, model: null, drawn: false, transform: { ...DEFAULT_TRANSFORM, ...asset.transform }, error: null, progress: 0,
-    stored: asset.transform, drawnAt: hasTransform(asset) ? { ...DEFAULT_TRANSFORM, ...asset.transform } : null, shownAt: null,   // see toDrawn in playback.js
+    stored: asset.transform, drawnAt: null, shownAt: null,   // see toDrawn in playback.js
     known: { transform: storedKey.transform(asset.transform), visible: storedKey.visible(asset.visible) }, sent: { transform: [], visible: [] } };
+  if (hasTransform(asset)) entry.drawnAt = entry.shownAt = { ...entry.transform };   // while the file loads as well: a model loaded again may have notes, and be spoken about
   loaded.set(asset.id, entry);
   const gone = () => loaded.get(asset.id) !== entry;         // removed, or replaced, while it was loading
   group.visible = asset.visible !== false;

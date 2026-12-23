@@ -214,10 +214,11 @@ test('the answer to an upload may come before the message that the model moved: 
   expect(off((await mark(page, n.id)).at, xyz(n))).toBeLessThan(0.001);
 });
 
-test('in the headset, always recording: models that move while the person speaks keep the note, and an object near the gaze, on them', async ({ page, request }) => {
+/** In the emulated headset, always recording, the person speaks and rests the head on a 2 m box; a small vase is near the gaze. */
+async function speaking(page, request, name) {
   await page.addInitScript({ path: 'node_modules/iwer/build/iwer.js' });
   await page.addInitScript(() => { const d = new IWER.XRDevice(IWER.metaQuest3); d.installRuntime({ forceInstall: true }); d.position.set(0, 1, 0.6); d.primaryInputMode = 'hand'; window.__xr = d; });
-  const project = await openProject(page, request, 'note-speaking');
+  const project = await openProject(page, request, name);
   const a = await add(request, project.id, 'stove.obj', boxObj(2), { transform: JSON.stringify(BOX) });
   const vaseAt = { ...A0, x: 1.3, y: 0.8, z: -1.9 };
   const v = await add(request, project.id, 'vase.obj', Buffer.from(boxObj(0.3).toString().replace('o box', 'o vase')), { transform: JSON.stringify(vaseAt) });
@@ -228,12 +229,21 @@ test('in the headset, always recording: models that move while the person speaks
   await page.evaluate(() => { window.__xr.hands.left.position.set(-0.3, 0.8, 0.4); });
   await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking/);
   await page.waitForTimeout(1500);
+  return { project, a, v, vaseAt };
+}
+/** The person stops; the note that was stored. */
+async function silence(page, request, project) {
+  await page.evaluate(() => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = false; });
+  await expect.poll(() => markerCount(page), { timeout: 15_000 }).toBe(1);
+  return (await listAnnotations(request, project.id))[0];
+}
+
+test('in the headset, always recording: models that move while the person speaks keep the note, and an object near the gaze, on them', async ({ page, request }) => {
+  const { project, a, v, vaseAt } = await speaking(page, request, 'note-speaking');
   await change(request, project, a, { transform: FAR });
   await change(request, project, v, { transform: { ...vaseAt, x: 7, rotY: 90 } });
   await page.waitForTimeout(700);
-  await page.evaluate(() => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = false; });
-  await expect.poll(() => markerCount(page), { timeout: 15_000 }).toBe(1);
-  const [n] = await listAnnotations(request, project.id);
+  const n = await silence(page, request, project);
   expect(n.anchor.assetId).toBe(a.id);
   expect(n.anchor.x).toBeCloseTo(5, 1); expect(n.anchor.z).toBeCloseTo(-2, 2);
   const near = n.nearObjects.find((o) => o.objectId === 'vase');
@@ -359,4 +369,35 @@ test('the answer to an earlier connection\'s fetch, when it comes last, changes 
   await moreFrames(page, 20);
   expect((await drawnFrames(page)).filter((f) => off(f.drawn[s.a.id].at, middle({ ...A0, x: 0.5 })) > 0.002)).toEqual([]);
   await bothAt(page, request, s, 0.5);
+});
+
+for (const how of ['together with its options', 'while it is loaded again']) test(`in the headset, always recording: a model that moves ${how} keeps the note on it`, async ({ page, request }) => {
+  const { project, a } = await speaking(page, request, 'note-reload');
+  if (how === 'together with its options') await change(request, project, a, { options: { again: 1 }, transform: FAR });
+  else {
+    let go; const held = new Promise((r) => { go = r; });
+    await page.route('**/models/**/stove.obj', async (r) => { await held; await r.continue(); });
+    await change(request, project, a, { options: { again: 1 } });
+    await page.waitForFunction((id) => !window.__glossy.loaded.get(id).model, a.id);
+    await change(request, project, a, { transform: FAR });
+    await page.waitForFunction((id) => window.__glossy.loaded.get(id).group.position.x === 5, a.id);
+    go();
+  }
+  await page.waitForFunction((id) => { const e = window.__glossy.loaded.get(id); return e.model && e.group.position.x === 5; }, a.id);
+  await page.waitForTimeout(500);
+  const n = await silence(page, request, project);
+  expect(n.anchor.assetId).toBe(a.id);
+  expect(n.anchor.x).toBeCloseTo(5, 1); expect(n.anchor.z).toBeCloseTo(-2, 2);
+  await expect.poll(async () => off((await mark(page, n.id)).at, xyz(n))).toBeLessThan(0.001);
+});
+
+test('a saved note goes along when its model changes its options and its place at once', async ({ page, request }) => {
+  const { project, a, onA, onB } = await scene(page, request, 'note-reload-saved');
+  await change(request, project, a, { options: { again: 1 }, transform: A1 });
+  await waitDrawn(page, a.id, middle(A1));
+  await moreFrames(page, 15);
+  const want = follow(TOP, A0, A1), last = (await drawnFrames(page)).at(-1);
+  expect(off(last.notes[onA.id], want)).toBeLessThan(0.001);
+  expect(off(last.notes[onB.id], xyz(onB))).toBeLessThan(0.001);
+  expect(off(xyz(await stored(request, project, onA.id)), want)).toBeLessThan(0.001);
 });
