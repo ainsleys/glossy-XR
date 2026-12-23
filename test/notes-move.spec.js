@@ -440,3 +440,24 @@ test('a fetch that hangs after a reconnect is given up after three seconds and t
   expect(asked[1] - asked[0]).toBeGreaterThan(3000); expect(asked[1] - asked[0]).toBeLessThan(5500);
   await bothAt(page, request, s, 0.5);
 });
+
+test('the page hears of notes again when, during a reconnect\'s fetch, the project was left and picked again and that opening failed', async ({ page, request }) => {
+  const c = await cuttable(page), s = await scene(page, request, 'note-deaf');
+  const other = await (await request.post(`${API}/api/projects`, { data: { name: 'note-deaf-other' } })).json();
+  let asked = 0, go; const held = new Promise((r) => { go = r; });
+  await page.route(projectUrl(other), async (r) => { await new Promise((done) => setTimeout(done, 300)); await r.continue().catch(() => {}); });
+  await c.cut();
+  await page.evaluate(() => fetch('/api/projects').then((r) => r.json()));
+  await page.route(projectUrl(s.project), async (r) => { const n = ++asked; if (n === 1) { const res = await r.fetch(); await held; return r.fulfill({ response: res }); } return n === 2 ? r.abort() : r.continue(); });
+  c.block = false;
+  await expect.poll(() => asked, { timeout: 20_000 }).toBe(1);     // the reconnect's fetch is running
+  await page.evaluate(([a, b]) => { const x = document.querySelector('#project'); for (const id of [b, a]) { x.value = id; x.dispatchEvent(new Event('change')); } }, [s.project.id, other.id]);
+  await expect.poll(() => asked).toBe(2);                    // the opening's, which fails
+  go();
+  await page.waitForTimeout(300);
+  const fresh = await leave(request, s.project, [1.2, 1.2, -3]);
+  await page.waitForFunction((id) => window.__glossy.markers.has(id), fresh.id, { timeout: 8000 });
+  expect(await page.evaluate(() => window.__glossy.project.id)).toBe(s.project.id);
+  await bothAt(page, request, s, -0.8);
+  expect(asked).toBeLessThan(6);
+});

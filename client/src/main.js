@@ -640,14 +640,15 @@ async function catchUp(id) {
     let done = true;
     try {
       const p = await fetchProject(id, { signal: AbortSignal.timeout(tries <= RETRY_MS.length ? FETCH_LIMIT_MS : FETCH_LIMIT_LATER_MS) });
-      if (!current() || !p) return;                         // p is null when the project is being opened anew, which joins by itself
-      takeProject(p);
+      if (!current()) return;
+      if (p) takeProject(p);
+      else done = !notesDue;                                // the project is being opened anew, which asks for the notes itself; but that may fail, so look again
     } catch (e) {
       console.warn('project not fetched again', e);
       done = heard.has(id) || (e.status >= 400 && e.status < 500);   // a message brought the project instead, or the server has no such project
     }
     if (!current()) return;
-    if (done) return net.join(id);
+    if (done) return notesDue && net.join(id);
     await new Promise((r) => setTimeout(r, RETRY_MS[tries] ?? RETRY_LATER_MS));
   }
 }
