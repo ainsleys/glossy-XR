@@ -194,12 +194,16 @@ Word timestamps are kept so later work can jump playback to a word, tag a clip b
 
 ## Run it
 
+You need Node 22.13 or newer (for `node:sqlite`), git, and `ffmpeg` on the PATH for transcription.
+
 ```sh
+git clone https://github.com/ainsleys/glossy-XR.git
+cd glossy-XR
 npm install
-npm run dev        # API on :3000, client on http://localhost:5173
+npm run dev        # API on :3000, page on http://localhost:5173
 ```
 
-Node 22.13 or newer (for `node:sqlite`) and `ffmpeg` on the PATH for transcription. Data lives in `data/` (`glossy.db`, `audio/`, `models/`); set `GLOSSY_DATA` to move it. A pre-SQLite `annotations.json` found there is imported once into a project called `default`, and single-model projects from earlier builds migrate into the assets table on first start.
+Then open http://localhost:5173. Data lives in `data/` (`glossy.db`, `audio/`, `models/`); set `GLOSSY_DATA` to move it. A pre-SQLite `annotations.json` found there is imported once into a project called `default`, and single-model projects from earlier builds migrate into the assets table on first start.
 
 **Desktop:** click the canvas to capture the mouse, `W A S D` to walk (floor following and wall collision by default; untick *Walk mode* to fly with `Q`/`E`), `Shift` to run, hold the mouse button to record at the crosshair and release to save, click a marker to play it, `Space` plays the marker under the crosshair, `Delete` twice removes it (the ✕ in the list also asks twice), `K`/`L` start and stop recording from the keyboard. Walking within about a metre of a marker lights it and previews it in the status row (author, period or age, first words); it plays on click. Tick *Autoplay clips on approach* to have clips on the active layer play as you walk up, for guided walks. While recording the status counts seconds and a level bar under it follows the microphone (in the headset the panel shows both); a hint line under the status says what the controls do in the current state. A saved clip announces itself: the status line holds "saved" for two seconds, the marker blooms, and a short chime plays; the first save after the name is set or a headset session begins adds "(the chime means saved)"; if the level never rose during the recording, the status says the microphone heard almost nothing. The list and the scene point at each other: each row carries its marker's colour and says when the clip is from, the row of the marker you aim at or stand near is marked and scrolled into view, a row under the mouse lights its marker, and clicking a name turns the camera to it. An empty project says so in the status instead of showing a count. The VR button appears only where an immersive session is possible.
 
@@ -224,6 +228,7 @@ curl -X POST http://localhost:3000/api/projects/<project-id>/chat -H 'content-ty
 ## Testing
 
 ```sh
+npx playwright install chromium   # once: the browser that the tests drive
 npm test               # unit tests, then the headless end-to-end suite; npm run test:headed to watch the latter
 npm run test:unit      # node --test over test/unit: the pure modules (hand-trace gap filling)
 ```

@@ -4,6 +4,9 @@
   "description": "Glossy, rebuilt: spatially anchored, multi-user voice annotation for WebXR (successor to the 2016 BuzzFeed Open Lab WebVR prototype)",
   "type": "module",
   "license": "EUPL-1.2",
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "dev": "concurrently -k \"npm:server\" \"npm:client\"",
     "server": "node --disable-warning=ExperimentalWarning server/index.js",
@@ -13,6 +16,8 @@
     "start": "NODE_ENV=production node --disable-warning=ExperimentalWarning server/index.js",
     "test": "node --test test/unit/*.test.mjs && playwright test",
     "test:unit": "node --test test/unit/*.test.mjs",
+    "test:install": "node scripts/install-test.mjs",
+    "test:install:cases": "node scripts/install-test-cases.mjs",
     "test:headed": "playwright test --headed"
   },
   "dependencies": {
