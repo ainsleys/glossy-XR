@@ -69,11 +69,11 @@ export function createModelFiles({ dir, assets, rm = fsp.rm, warn = console.warn
  * @param {string} text the .gltf as sent
  * @param {string[]} stored the names under which the upload's files are stored
  * @param {(name: string) => string} storedName
- * @returns {{ text: string, files: { named: number, missing: string[] }, clash?: string } | null} null when the text is no glTF:
- *   it is then kept as sent. `clash`: one file name that the model uses for two files in different folders.
+ * @returns {{ text: string, files: { named: number, missing: string[] }, clash?: string } | null} null when the text is no glTF,
+ *   or none that can be written again: it is then kept as sent. `clash`: one file name that the model uses for two files in different folders.
  */
 export function gatherGltf(text, stored, storedName) {
-  let doc; try { doc = JSON.parse(text); } catch { return null; }
+  let doc; try { doc = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { return null; }   // a byte order mark is allowed in front, and no part of the JSON
   const parts = [doc?.buffers, doc?.images].filter(Array.isArray).flat().filter((x) => typeof x?.uri === 'string' && x.uri && !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(x.uri));
   const have = new Set(stored), named = new Map(), missing = new Set();
   let changed = false, clash;
@@ -86,5 +86,6 @@ export function gatherGltf(text, stored, storedName) {
     named.set(file, whole);
     if (part.uri !== file) { part.uri = file; changed = true; }
   }
-  return { text: changed ? JSON.stringify(doc) : text, files: { named: named.size + missing.size, missing: [...missing].slice(0, 20) }, ...(clash ? { clash } : {}) };
+  if (changed) try { text = JSON.stringify(doc); } catch { return null; }   // nested too deep to be written again
+  return { text, files: { named: named.size + missing.size, missing: [...missing].slice(0, 20) }, ...(clash ? { clash } : {}) };
 }

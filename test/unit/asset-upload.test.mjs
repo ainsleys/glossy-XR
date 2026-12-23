@@ -172,3 +172,14 @@ test('two files of one name cannot be stored side by side, and are refused with 
   assert.equal((await send(gltf([], ['a/skin.png', './a/skin.png', 'a/../a/skin.png']), [['skin.png', '1']])).status, 201);   // one file, named three times
   assert.equal((await list()).length, before + 1);
 });
+
+test('a .gltf with a byte order mark is changed like any other, and one nested too deep to be written again is stored as sent', async () => {
+  const marked = await send(null, [['here.jpg', 'H']], `\uFEFF${JSON.stringify(gltf([], ['textures/here.jpg', 'textures/gone.jpg']))}`);
+  assert.deepEqual(marked.body.files, { named: 2, missing: ['textures/gone.jpg'] });
+  assert.deepEqual(JSON.parse(marked.stored).images.map((x) => x.uri), ['here.jpg', 'textures/gone.jpg']);
+  const deep = `{"images":[{"uri":"textures/here.jpg"}],"extras":${'['.repeat(20000)}${']'.repeat(20000)}}`, before = (await list()).length;
+  const r = await send(null, [['here.jpg', 'H']], deep);
+  assert.deepEqual([r.status, r.stored === deep, r.body.files], [201, true, undefined]);
+  assert.equal((await list()).length, before + 1);
+  assert.equal(fs.readdirSync(path.join(dir, 'models', assets.split('/').at(-2))).length, (await list()).length);   // a folder for each asset, and none without one
+});
