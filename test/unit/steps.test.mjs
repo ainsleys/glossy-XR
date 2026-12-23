@@ -205,10 +205,10 @@ test('the first placing of a thing that came without a place goes with its addin
 test('a removed thing keeps its file and its notes, and comes back with them; one deleted for good does not', async () => {
   const r = await room(), a = await r.add(1), n = await r.note(a.id), file = () => fetch(`${base}${a.url}`).then((x) => x.status);
   await r.remove(a.id);
-  assert.equal((await r.notes())[0].anchor.itemGone, true); assert.equal(await file(), 200);
+  assert.equal((await r.notes())[0].anchor.itemGone, true); assert.equal(await file(), 404);
   assert.deepEqual((await r.on('GET', '')).body.assets, []);
   assert.equal((await r.patch(a.id, { transform: { x: 3 } })).status, 404);
-  await r.undo();
+  await r.undo(); assert.equal(await file(), 200);
   assert.equal((await r.notes())[0].anchor.itemGone, undefined);
   await r.patch(a.id, { transform: { x: 3 } }); assert.equal((await r.notes())[0].anchor.x, 3);
   await r.undo(); assert.equal((await r.notes())[0].anchor.x, 1);      // an undone move takes the note back too
@@ -387,4 +387,77 @@ test('a change whose step cannot be written is not stored either', () => {
   other.exec('DROP TRIGGER full'); other.close();
   assert.equal(db.steps.change(p, a.id, { transform: t(2) }, meta).step.n, 2);   // the number was not used up
   db.close(); fs.rmSync(at, { recursive: true, force: true });
+});
+
+// ---- what is removed is kept for a while --------------------------------------
+
+test('while a thing is removed neither its file nor its sidecars answer, under any spelling of the address; a file that a live one uses does', async () => {
+  const r = await room(), get = (u) => fetch(`${base}${u}`).then((x) => x.status);
+  const fd = new FormData(); fd.append('model', new Blob([OBJ]), 'a.obj'); fd.append('files', new Blob(['newmtl m\n']), 'a.mtl');
+  const a = await (await fetch(`${base}/api/projects/${r.id}/assets`, { method: 'POST', body: fd })).json(), mtl = a.url.replace('a.obj', 'a.mtl'), b = await r.add(1);
+  assert.deepEqual([await get(a.url), await get(mtl)], [200, 200]);
+  await r.remove(a.id);
+  for (const u of [a.url, mtl, a.url.replace('a.obj', '%61.obj'), a.url.replace('a.obj', 'A.OBJ'), a.url.replace('/a.obj', '//a.obj'), a.url.replace('a.obj', 'x%2f..%2fa.obj')]) assert.notEqual(await get(u), 200, u);
+  assert.equal(await get(b.url), 200);
+  await r.undo(); assert.deepEqual([await get(a.url), await get(mtl)], [200, 200]);
+});
+
+test('files from before each upload had a folder: held back and deleted with their asset, unless another asset uses them', async () => {
+  const r = await room(), at = path.join(dir, 'models', r.id), get = (f) => fetch(`${base}/models/${r.id}/${f}`).then((x) => x.status);
+  fs.mkdirSync(at, { recursive: true });
+  const gltf = (...uris) => JSON.stringify({ asset: { version: '2.0' }, buffers: [{ uri: uris[0], byteLength: 1 }], images: uris.slice(1).map((uri) => ({ uri })) });
+  for (const [f, text] of Object.entries({ 'one.gltf': gltf('one.bin', 'wood%20a.png'), 'two.gltf': gltf('two.bin', 'shared.png'), 'three.gltf': gltf('three.bin', 'shared.png'), 'one.bin': '1', 'two.bin': '2', 'three.bin': '3', 'wood a.png': 'w', 'shared.png': 's', 'nobodys.png': 'n', 'box.obj': OBJ, 'box.mtl': 'newmtl m\nmap_Kd -s 1 1 1 skin.png\n', 'skin.png': 'k' })) fs.writeFileSync(path.join(at, f), text);
+  const raw = new DatabaseSync(path.join(dir, 'glossy.db')), ids = {};
+  for (const f of ['one.gltf', 'two.gltf', 'three.gltf', 'box.obj']) { ids[f] = f; raw.prepare("INSERT INTO assets (id, project_id, url, type, name, transform, options, visible, sort, created_at) VALUES (?, ?, ?, 'gltf', ?, '{}', '{}', 1, 0, '2026-01-01T00:00:00Z')").run(`${r.id}-${f}`, r.id, `/models/${r.id}/${f}`, f); }
+  raw.close();
+  const id = (f) => `${r.id}-${f}`, look = async (...files) => Object.fromEntries(await Promise.all(files.map(async (f) => [f, await get(f)])));
+  await r.remove(id('one.gltf')); await r.remove(id('two.gltf')); await r.remove(id('box.obj'));
+  const mine = ['one.gltf', 'one.bin', 'wood%20a.png', 'two.gltf', 'two.bin', 'box.obj', 'box.mtl', 'skin.png'], others = ['three.gltf', 'three.bin', 'shared.png', 'nobodys.png'];
+  assert.deepEqual(await look(...mine, ...others), { ...Object.fromEntries(mine.map((f) => [f, 404])), ...Object.fromEntries(others.map((f) => [f, 200])) });
+  await r.undo(); assert.deepEqual(await look('box.obj', 'box.mtl', 'skin.png'), { 'box.obj': 200, 'box.mtl': 200, 'skin.png': 200 });
+  await r.remove(id('one.gltf'), undefined, '?purge=1'); await r.remove(id('two.gltf'), undefined, '?purge=1');
+  assert.deepEqual(fs.readdirSync(at).sort(), ['box.mtl', 'box.obj', 'nobodys.png', 'shared.png', 'skin.png', 'three.bin', 'three.gltf']);
+});
+
+test('an end deletes for good what is removed, says how many, and keeps the notes; such a removal cannot be taken back', async () => {
+  const r = await room(), a = await r.add(1, { name: 'gone' }), b = await r.add(2, { name: 'gone too' }), c = await r.add(3, { name: 'here' }), other = await room(), o = await other.add(1), n = await r.note(a.id);
+  await r.remove(a.id); await r.remove(b.id); await other.remove(o.id);
+  await r.on('POST', '/steps', { kind: 'end', cleared: 99 });
+  const steps = await r.steps(), end = steps.at(-1);
+  assert.deepEqual([end.cleared, end.state.map((s) => s.name)], [2, ['here']]);
+  const folder = (x, p) => fs.existsSync(path.join(dir, 'models', p.id, x.url.split('/')[3]));
+  assert.deepEqual([folder(a, r), folder(b, r), folder(c, r), folder(o, other)], [false, false, true, true]);   // the other project's is kept
+  const kept = (await r.notes())[0];
+  assert.deepEqual([kept.id, kept.anchor.assetId, kept.anchor.itemGone], [n.id, a.id, true]);
+  const no = await r.undo({ undoes: steps.find((s) => s.kind === 'remove' && s.item === a.id).n });
+  assert.equal(no.status, 409); assert.match(no.body.error, /deleted for good/);
+  assert.equal((await r.undo()).body.item, c.id);                     // a plain one passes over them
+  assert.equal((await other.undo()).status, 201);
+  await other.on('POST', '/steps', { kind: 'end' }); assert.equal((await other.steps()).at(-1).cleared, 0);
+});
+
+test('what was removed a day ago is deleted for good, and not before', () => {
+  const at = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-day-')), db = openDb(at), meta = { who: 'agent', request: null, knew: {} }, hour = 3_600_000;
+  const p = db.projects.create({ name: 'day' }).id, make = (n) => db.steps.add(p, { url: `/models/${p}/${n}/a.obj`, type: 'obj', name: n }, meta).asset.id, a = make('u1'), b = make('u2');
+  db.annotations.create(p, { author: 'A', x: 1, y: 1, z: 0, audioUrl: '/audio/a.webm', durationMs: 5, consent: true, assetId: a });
+  db.steps.remove(p, a, meta);
+  assert.deepEqual(db.steps.clearOld(Date.now() + 23.9 * hour), []); assert.ok(db.assets.getKept(p, a));
+  assert.deepEqual(db.steps.clearOld(Date.now() + 24.1 * hour).map((x) => x.id), [a]);
+  assert.equal(db.assets.getKept(p, a), undefined); assert.ok(db.assets.get(p, b));
+  assert.equal(db.annotations.list(p)[0].anchor.itemGone, true);
+  assert.throws(() => db.steps.undo(p, { undoes: 3 }), /deleted for good/);
+  db.close(); fs.rmSync(at, { recursive: true, force: true });
+});
+
+test('a server that starts deletes the files of what was removed more than a day before', async () => {
+  const at = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-start-')), db = openDb(at), meta = { who: 'agent', request: null, knew: {} }, p = db.projects.create({ name: 'start' }).id;
+  const file = (u) => path.join(at, 'models', p, u, 'a.obj'), make = (u) => { fs.mkdirSync(path.dirname(file(u)), { recursive: true }); fs.writeFileSync(file(u), OBJ); const id = db.steps.add(p, { url: `/models/${p}/${u}/a.obj`, type: 'obj', name: u }, meta).asset.id; db.steps.remove(p, id, meta); return id; };
+  const old = make('aaaaaaaa'); make('bbbbbbbb'); db.close();
+  const raw = new DatabaseSync(path.join(at, 'glossy.db')); raw.prepare('UPDATE assets SET removed_at = ? WHERE id = ?').run(new Date(Date.now() - 25 * 3_600_000).toISOString(), old); raw.close();
+  const port = await new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'server/index.js')], { env: { ...process.env, PORT: String(port), GLOSSY_DATA: at, GLOSSY_TRANSCRIBE: 'none', NODE_ENV: 'test' }, stdio: 'ignore' });
+  try {
+    for (let i = 0; i < 100 && fs.existsSync(file('aaaaaaaa')); i++) await new Promise((d) => setTimeout(d, 50));
+    assert.deepEqual([fs.existsSync(file('aaaaaaaa')), fs.existsSync(file('bbbbbbbb'))], [false, true]);
+  } finally { child.kill(); fs.rmSync(at, { recursive: true, force: true }); }
 });

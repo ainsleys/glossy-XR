@@ -195,7 +195,7 @@ An asset is one file in the scene (`GET /api/projects/:id/assets`, or embedded i
 | `options` | object | never | Per-asset options; `{}` for anything but an image. |
 | `options.mode` | string | absent except on an image | `plane`, or `sphere` for a 360 panorama. |
 
-A removed asset is in no list. Its row and its file are kept, so that the removal can be taken back, until `DELETE …?purge=1`.
+A removed asset is in no list, and its file does not answer. Its row and its file are kept, so that the removal can be taken back, until the session's `end` step or for 24 hours, whichever comes first, or until `DELETE …?purge=1`. Notes on it stay, with `anchor.itemGone`.
 
 ## Steps
 
@@ -217,6 +217,7 @@ What happened to a project's room, in order (`GET /api/projects/:id/steps`, `GET
 | `undoes` | integer | absent except on an `undo` | server | The step that was taken back. |
 | `closes` | integer | absent when not sent | program | The step that this change carries out, as sent. |
 | `state` | array | absent except on an `end` | server, program | The state of every asset in the room, unless the program sent its own. |
+| `cleared` | integer | absent except on an `end` | server | How many removed assets of the project the server deleted for good at this step. |
 | `knew` | object | `{}` when none | program | What the program knew, up to 8 KB, as sent. |
 
 Any other key that a program sends is kept as sent, up to 16 KB for the whole step, nested at most 64 deep.
@@ -542,7 +543,7 @@ The names this document describes, checked against the code by `test/unit/schema
     "visible", "options", "options.mode", "on", "relation"
   ],
   "step": [
-    "n", "t", "at", "kind", "who", "request", "item", "before", "after", "undoes", "closes", "state", "knew"
+    "n", "t", "at", "kind", "who", "request", "item", "before", "after", "undoes", "closes", "state", "cleared", "knew"
   ],
   "state": [
     "name", "on", "relation", "pos", "rot", "scale", "visible"

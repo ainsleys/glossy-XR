@@ -30,6 +30,7 @@ import { parseNearObjects } from '../shared/name-words.js';
 import { carry, isPlaced } from '../shared/transform.js';
 import { applyWords } from './words.js';
 import { parseMeta, StepError } from './steps.js';
+import { createModelFiles } from './models.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
 import { checkProposals, reviewOf, statsOf, labelOf, createCutter } from './proposals.js';
@@ -253,6 +254,12 @@ const io = new SocketServer(server, { cors: { origin: true }, maxHttpBufferSize:
 
 app.use('/audio', express.static(AUDIO_DIR, { maxAge: '1h' }));
 // max-age 0: a re-uploaded file keeps its name, so browsers must revalidate (the ETag changes) instead of showing yesterday's model for a day
+const modelFiles = createModelFiles({ dir: MODEL_DIR, assets: db.assets });
+app.use('/models', (req, res, next) => {
+  let at; try { at = decodeURIComponent(req.path); } catch { return next(); }   // express.static answers a malformed address
+  if (modelFiles.heldBack(at)) return res.status(404).end();
+  next();
+});
 app.use('/models', express.static(MODEL_DIR, { maxAge: 0, setHeaders: (res, p) => {
   if (p.endsWith('.gltf')) res.setHeader('Content-Type', 'model/gltf+json');
   if (p.endsWith('.glb')) res.setHeader('Content-Type', 'model/gltf-binary');
@@ -365,7 +372,7 @@ app.delete('/api/projects/:id', projectOr404, async (req, res) => {
 app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: 'model', maxCount: 1 }, { name: 'files', maxCount: 50 }]), (req, res) => {
   const main = req.files?.model?.[0];
   const refuse = (error) => {                                      // a refused upload leaves no file
-    if (req.uploadId) removeModel(`/models/${req.params.id}/${req.uploadId}/x`);
+    if (req.uploadId) modelFiles.remove({ url: `/models/${req.params.id}/${req.uploadId}/x` });
     res.status(400).json({ error });
   };
   if (!main) return refuse('file is required (' + Object.keys(MODEL_TYPES).join(' ') + ')');
@@ -419,15 +426,14 @@ app.delete('/api/projects/:id/assets/:aid', projectOr404, async (req, res) => {
   const purge = req.query.purge === '1';                           // for good, with its file; else it is kept, so that the removal can be taken back
   const done = db.steps.remove(req.params.id, req.params.aid, parseMeta(req.body?.step), { purge });
   if (!done) return res.status(404).json({ error: 'asset not found' });
-  if (purge && !db.assets.usesFile(done.asset.url)) await removeModel(done.asset.url);
+  if (purge) await modelFiles.remove(done.asset);
   sendChange(req.params.id, done.step, db.annotations.onAsset(req.params.id, req.params.aid));   // the notes stay, now marked with anchor.itemGone
   res.json({ step: brief(done.step) });
 });
-/** Delete an asset's file: with its upload's folder, or alone when it is from before uploads had folders. */
-async function removeModel(url) {
-  const parts = url.split('/').slice(2).map((p) => path.basename(p));   // <project>/[<upload>/]<file>
-  await fsp.rm(path.join(MODEL_DIR, ...(parts.length === 3 ? parts.slice(0, 2) : parts)), { recursive: true, force: true }).catch(() => {});
-}
+/** What was removed is kept for a day (server/steps.js). Looked at now, and then every hour. */
+async function clearOld() { for (const asset of db.steps.clearOld()) await modelFiles.remove(asset); }
+clearOld();
+setInterval(clearOld, 60 * 60 * 1000).unref();
 const brief = (step) => step && { n: step.n, at: step.at };
 /**
  * Tell the pages about a change: the project, with the step's number and item for the page that reports when it drew it;
@@ -446,8 +452,9 @@ app.get('/api/projects/:id/steps', projectOr404, (req, res) => {
   if (typeof given !== 'string' || !/^\d{1,15}$/.test(given)) return res.status(400).json({ error: 'after must be the number of a step' });
   res.json(db.steps.list(req.params.id, after));
 });
-app.post('/api/projects/:id/steps', projectOr404, (req, res) => {
-  const step = db.steps.post(req.params.id, req.body);
+app.post('/api/projects/:id/steps', projectOr404, async (req, res) => {
+  const { step, cleared } = db.steps.post(req.params.id, req.body);
+  for (const asset of cleared) await modelFiles.remove(asset);
   io.to(req.params.id).emit('step', step);
   res.status(201).json(brief(step));
 });

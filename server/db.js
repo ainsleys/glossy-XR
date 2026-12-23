@@ -206,7 +206,9 @@ export function openDb(dataDir) {
     getKeptAsset: db.prepare(`SELECT * FROM assets WHERE id = ? AND project_id = ?`),
     setRemoved: db.prepare(`UPDATE assets SET removed_at = ? WHERE id = ? AND project_id = ?`),
     setRelation: db.prepare(`UPDATE assets SET on_thing = ?, relation = ? WHERE id = ? AND project_id = ?`),
-    countUrl: db.prepare(`SELECT COUNT(*) AS n FROM assets WHERE url = ?`),
+    allAssets: db.prepare(`SELECT * FROM assets WHERE project_id = ?`),
+    anyRemoved: db.prepare(`SELECT 1 AS yes FROM assets WHERE project_id = ? AND removed_at IS NOT NULL LIMIT 1`),
+    removedBefore: db.prepare(`SELECT * FROM assets WHERE removed_at <= ? AND (?2 IS NULL OR project_id = ?2)`),
     insertAsset: db.prepare(`INSERT INTO assets (id, project_id, url, type, name, transform, options, visible, sort, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     updateAsset: db.prepare(`UPDATE assets SET name = ?, transform = ?, options = ?, visible = ?, sort = ? WHERE id = ? AND project_id = ?`),
     deleteAsset: db.prepare(`DELETE FROM assets WHERE id = ? AND project_id = ?`),
@@ -349,8 +351,11 @@ export function openDb(dataDir) {
       bringBack: (projectId, id) => { q.setRemoved.run(null, id, projectId); },
       /** Deletes the asset's row for good. */
       purge: (projectId, id) => { q.deleteAsset.run(id, projectId); },
-      /** Whether any asset has this file, a removed and kept one too. */
-      usesFile: (url) => q.countUrl.get(url).n > 0,
+      /** Every asset of a project, each with `removed`: whether it is only kept. */
+      all: (projectId) => q.allAssets.all(projectId).map((r) => ({ ...assetRow(r), removed: r.removed_at !== null })),
+      anyRemoved: (projectId) => !!q.anyRemoved.get(projectId),
+      /** Deletes for good what was removed at `at` or before, of one project or of all. Returns those assets. */
+      clear: (at, projectId = null) => { const rows = q.removedBefore.all(at, projectId); for (const r of rows) q.deleteAsset.run(r.id, r.project_id); return rows.map(assetRow); },
     },
     annotations: {
       list: (projectId) => q.listAnnotations.all(projectId).map(annotationRow),

@@ -2,11 +2,15 @@
 // with the asset's state before and after, in the same transaction as the change, so that it can be taken back and so that
 // a session can be read afterwards. A program that changes the room on somebody's words adds steps of its own (what was
 // heard, said, asked) and a header; they are numbered with the rest. docs/SCHEMA.md describes the records.
+//
+// What a program removes can be brought back until the session's `end` step or for 24 hours, whichever comes first; while it
+// is removed its file does not answer (server/models.js); after that it is deleted for good.
 import { isPlaced } from '../shared/transform.js';
 import { WHO } from '../shared/who.js';
 
 const SERVER_KINDS = ['add', 'move', 'hide', 'show', 'remove', 'undo'];   // written by the server only
 const TEXT_MAX = 40, NAME_MAX = 200, STEP_MAX = 16 * 1024, KNEW_MAX = 8 * 1024, DEPTH_MAX = 64;
+const KEEP_MS = 24 * 60 * 60 * 1000;   // how long a removed asset can be brought back
 const WRITTEN = ['n', 'at', 't', 'kind', 'item', 'before', 'after', 'undoes'];   // of a change: the server's to say, so not taken from a request
 
 /** What a request got wrong: a plain message for the answer, and its `status`. */
@@ -148,7 +152,10 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
       if (purge) assets.purge(projectId, id); else assets.remove(projectId, id);
       return { asset: a, step: cur ? write(projectId, 'remove', meta, { item: id, before: stateOf(cur) }) : null };
     }),
-    /** A step from outside, of any kind that is not the server's. Every key that is not known here is kept as sent. */
+    /**
+     * A step from outside, of any kind that is not the server's. Every key that is not known here is kept as sent. An `end`
+     * deletes for good what is removed and kept, and says how many in `cleared`. Returns { step, cleared }: the assets deleted.
+     */
     post: (projectId, body) => {
       if (!isObject(body)) throw new StepError('a step must be a JSON object');
       const { rest, ...meta } = common(body), { n: _n, at: _at, kind, t = null, item, before = null, after = null, ...extra } = rest;
@@ -157,8 +164,13 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
       if (t !== null && !Number.isFinite(t)) throw new StepError('t must be a number of milliseconds or null');
       const about = text(item, 'item', NAME_MAX);
       return tx(() => {
-        if (kind === 'end' && extra.state === undefined) extra.state = assets.list(projectId).map(stateOf);
-        return write(projectId, kind, { ...meta, extra }, { t, item: about, before, after });
+        let cleared = [];
+        if (kind === 'end') {
+          if (extra.state === undefined) extra.state = assets.list(projectId).map(stateOf);
+          cleared = assets.clear(now(), projectId);
+          extra.cleared = cleared.length;
+        }
+        return { step: write(projectId, kind, { ...meta, extra }, { t, item: about, before, after }), cleared };
       });
     },
     header: (projectId, body) => {
@@ -207,6 +219,8 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
       if (!header || header.session === session) q.drawn.run(t, projectId, n);
       return q.get.get(projectId, n).t;
     },
+    /** Deletes for good, in every project, what was removed longer ago than it is kept. Returns those assets. `ms`: the time now. */
+    clearOld: (ms = Date.now()) => tx(() => assets.clear(new Date(ms - KEEP_MS).toISOString())),
     list: (projectId, after = 0) => ({ steps: q.list.all(projectId, after).map(stepRow), last: q.last.get(projectId).n }),
     /**
      * One session as lines: its header, then every step up to its last `end`, or up to another session's header. A step that
