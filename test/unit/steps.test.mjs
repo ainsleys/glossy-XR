@@ -372,3 +372,19 @@ test('who made a step is any short lowercase word, and a program when nothing wa
   for (const [who, want] of [[undefined, 'agent'], [null, 'agent'], ['person', 'person'], ['page', 'page'], ['second_agent-2', 'second_agent-2']]) { await r.on('POST', '/steps', { kind: 'say', who }); assert.equal((await r.steps()).at(-1).who, want); }
   for (const who of ['', 'Person', 'two words', 'x'.repeat(21), '2nd', 5, {}]) assert.equal((await r.on('POST', '/steps', { kind: 'say', who })).status, 400, JSON.stringify(who));
 });
+
+test('a change whose step cannot be written is not stored either', () => {
+  const at = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-tx-')), meta = { who: 'agent', request: null, knew: {}, on: 'shelf' };
+  const db = openDb(at), p = db.projects.create({ name: 'tx' }).id, t = (x) => ({ scale: 1, rotX: 0, rotY: 0, rotZ: 0, x, y: 0, z: 0, pointSize: 0.01 });
+  const a = db.steps.add(p, { url: `/models/${p}/u/a.obj`, type: 'obj', name: 'a.obj', transform: t(1) }, { ...meta, on: null }).asset;
+  db.annotations.create(p, { author: 'A', x: 1, y: 1, z: 0, audioUrl: '/audio/a.webm', durationMs: 5, consent: true, assetId: a.id });
+  const all = () => JSON.stringify([db.assets.list(p), db.annotations.list(p), db.steps.list(p)]), was = all();
+  const other = new DatabaseSync(path.join(at, 'glossy.db'));
+  other.exec("CREATE TRIGGER full BEFORE INSERT ON steps BEGIN SELECT RAISE(ABORT, 'no room for a step'); END");
+  for (const change of [() => db.steps.change(p, a.id, { transform: t(2), visible: false }, meta), () => db.steps.remove(p, a.id, meta), () => db.steps.remove(p, a.id, meta, { purge: true }), () => db.steps.undo(p, {}), () => db.steps.add(p, { url: '/models/x/u/b.obj', type: 'obj', name: 'b.obj' }, meta)]) {
+    assert.throws(change, /no room for a step/); assert.equal(all(), was);
+  }
+  other.exec('DROP TRIGGER full'); other.close();
+  assert.equal(db.steps.change(p, a.id, { transform: t(2) }, meta).step.n, 2);   // the number was not used up
+  db.close(); fs.rmSync(at, { recursive: true, force: true });
+});
