@@ -197,8 +197,8 @@ test('a model that moves while a note on it is being uploaded takes the note alo
 
 test('the answer to an upload may come before the message that the model moved: the mark ends on the model all the same', async ({ page, request }) => {
   let hold = false; const kept = [];
-  await page.routeWebSocket(/socket\.io/, (ws) => { const s = ws.connectToServer(); s.onMessage((m) => (hold ? kept.push(() => ws.send(m)) : ws.send(m))); });
-  await page.addInitScript(() => { delete window.EventSource; });
+  // The transcript's message about the note would put the mark right a moment later and hide the fault: it does not reach the page here.
+  await page.routeWebSocket(/socket\.io/, (ws) => { const s = ws.connectToServer(); s.onMessage((m) => { if (String(m).includes('annotation:updated')) return; if (hold) kept.push(() => ws.send(m)); else ws.send(m); }); });
   const { project, a, release } = await uploading(page, request, 'note-overtake');
   await page.waitForTimeout(500);                           // the page has moved from polling to its web socket by now, if it began with polling
   hold = true;
@@ -210,7 +210,9 @@ test('the answer to an upload may come before the message that the model moved: 
   expect((await mark(page, n.id)).model).toBe(0);           // the page has not heard of the move
   hold = false; for (const send of kept) send();
   await expect.poll(async () => (await mark(page, n.id)).model).toBe(5);
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(300);                           // the note's own message is right behind
+  const anchor = await page.evaluate((id) => { const { x, y, z } = window.__glossy.markers.get(id).record.anchor; return [x, y, z]; }, n.id);
+  expect(off(anchor, xyz(n))).toBeLessThan(0.001);
   expect(off((await mark(page, n.id)).at, xyz(n))).toBeLessThan(0.001);
 });
 
