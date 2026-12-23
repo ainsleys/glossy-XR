@@ -96,12 +96,14 @@ before(async () => {
   const failed = db.annotations.create(projectId, { author: 'Elif', x: 0, y: 1, z: 0, objectId: 'walls', objectSize: 6, objectBackground: true, audioUrl: '/audio/c.webm', durationMs: 500, consent: true, transcriptStatus: 'pending' });
   db.annotations.setTranscript(projectId, failed.id, { transcript: null, status: 'failed', meta: { error: 'decoder failed' } });
   // a clip the cloud fallback transcribed after the local text was rejected
-  // it was saved on a wall with a well near the head ray, and its words moved it to the well
+  // it was saved on a wall with a well near the head ray, and its words moved it to the well, an asset removed since
+  const well = db.assets.create(projectId, { url: `/models/${projectId}/well.obj`, type: 'obj', name: 'well.obj' });
   const cloud = db.annotations.create(projectId, { author: 'Deniz', x: 0, y: 1, z: 0, objectId: 'wall-north', objectSize: 6, objectBackground: true, audioUrl: '/audio/d.webm', durationMs: 900, consent: true, cloudConsent: true, transcriptStatus: 'pending',
-    nearObjects: [{ objectId: 'well', angle: 14.2, x: 0.3, y: 0.8, z: -0.5, size: 1.1 }] });
+    assetId: asset.id, nearObjects: [{ objectId: 'well', assetId: well.id, angle: 14.2, x: 0.3, y: 0.8, z: -0.5, size: 1.1 }] });
   db.annotations.setTranscript(projectId, cloud.id, { transcript: 'The well was here.', status: 'done',
     meta: { words: [{ w: 'The', s: 0, e: 0.2 }], language: 'en', detected: true, heard: null, backend: 'openai', model: 'whisper-1', ms: 1500, cloud: { from: 'local', reason: 'silence' } } });
-  db.annotations.moveAnchor(projectId, cloud.id, { objectId: 'well', x: 0.3, y: 0.8, z: -0.5, size: 1.1 });
+  db.annotations.moveAnchor(projectId, cloud.id, { objectId: 'well', assetId: well.id, x: 0.3, y: 0.8, z: -0.5, size: 1.1 });
+  db.assets.remove(projectId, well.id);
   // one whose cloud text was rejected too, and one whose cloud call failed
   const cloudUnclear = db.annotations.create(projectId, { author: 'Deniz', x: 0, y: 1, z: 0, audioUrl: '/audio/e.webm', durationMs: 900, consent: true, cloudConsent: true, transcriptStatus: 'pending' });
   db.annotations.setTranscript(projectId, cloudUnclear.id, { transcript: '', status: 'done',

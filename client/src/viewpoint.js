@@ -25,10 +25,10 @@ export class Viewpoint {
     this.group = new THREE.Group(); this.group.visible = false; this.group.name = 'viewpoint';
     parent.add(this.group);
     // the walls and the furniture hide it, as they hide the ghost hands: a viewpoint seen through a wall would mislead
-    this.head = new THREE.Mesh(new THREE.SphereGeometry(HEAD_RADIUS, 16, 12), new THREE.MeshBasicMaterial({ color: SEEN, transparent: true, opacity: 0.35, depthWrite: false }));
+    this.head = new THREE.Mesh(new THREE.SphereGeometry(HEAD_RADIUS, 16, 12), new THREE.MeshBasicMaterial({ color: SEEN, transparent: true, opacity: 0.35, depthWrite: false, fog: false }));
     // the gaze is -Z of the sampled orientation; a Line2 in world units, because a plain line is one pixel wide in a headset
     const geo = new LineGeometry(); geo.setPositions([0, 0, 0, 0, 0, -GAZE_M]);
-    this.gaze = new Line2(geo, new LineMaterial({ color: SEEN, worldUnits: true, linewidth: 0.008, transparent: true, opacity: 0.8, depthWrite: false }));
+    this.gaze = new Line2(geo, new LineMaterial({ color: SEEN, worldUnits: true, linewidth: 0.008, transparent: true, opacity: 0.8, depthWrite: false, fog: false }));
     for (const o of [this.head, this.gaze]) { o.frustumCulled = false; o.renderOrder = 1; }   // after the ghost hands
     this.group.add(this.head, this.gaze);
     this.pose = null; this.cursor = -1;

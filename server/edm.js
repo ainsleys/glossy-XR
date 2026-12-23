@@ -131,7 +131,7 @@ export function toEdm(project, annotations, { base, provider, rights }) {
       'edm:type': 'SOUND',
       'dcterms:isPartOf': projectCho,
       'dcterms:spatial': [project.name, a.anchor?.objectId ? `on ${a.anchor.objectId}` : ''].filter(Boolean).join(', '),
-      'glossy:anchor': { x: a.anchor?.x, y: a.anchor?.y, z: a.anchor?.z, ...(a.anchor?.objectId ? { objectId: a.anchor.objectId } : {}) },
+      'glossy:anchor': { x: a.anchor?.x, y: a.anchor?.y, z: a.anchor?.z, ...(a.anchor?.objectId ? { objectId: a.anchor.objectId } : {}), ...(a.anchor?.assetId ? { assetId: a.anchor.assetId } : {}), ...(a.anchor?.itemGone ? { itemGone: true } : {}) },
       'glossy:mode': a.mode || 'walk',
       'glossy:layer': a.layer,
       ...(a.hands ? { 'glossy:gesture': true } : {}),

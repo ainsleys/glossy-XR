@@ -97,11 +97,11 @@ const xrPanel = (() => {
   const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 384;
   const ctx = canvas.getContext('2d');
   const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.1875), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false }));
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.1875), new THREE.MeshBasicMaterial({ fog: false, map: tex, transparent: true, depthTest: false, depthWrite: false }));
   mesh.position.set(0, -PANEL_Y, -0.9); mesh.rotation.x = -PANEL_TILT; mesh.renderOrder = 999; mesh.visible = false;
   // The level bar, in the picture's own pixels: BAR.left from the side, its top BAR.up above the end of the dark background.
   const BAR = { left: 40, width: canvas.width - 80, up: 22, high: 6 }, M = 0.5 / canvas.width;   // M: metres in one pixel
-  const bar = new THREE.Mesh(new THREE.PlaneGeometry(BAR.width * M, BAR.high * M).translate(BAR.width * M / 2, 0, 0), new THREE.MeshBasicMaterial({ color: '#ff6b6b', transparent: true, depthTest: false, depthWrite: false }));
+  const bar = new THREE.Mesh(new THREE.PlaneGeometry(BAR.width * M, BAR.high * M).translate(BAR.width * M / 2, 0, 0), new THREE.MeshBasicMaterial({ fog: false, color: '#ff6b6b', transparent: true, depthTest: false, depthWrite: false }));
   bar.position.x = (BAR.left - canvas.width / 2) * M; bar.renderOrder = 1000; bar.visible = false; bar.name = 'level-bar';
   mesh.add(bar);
   let shown = '';
@@ -201,7 +201,7 @@ const chatPanel = (() => {
   const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 716;
   const ctx = canvas.getContext('2d');
   const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.35), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false }));
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.35), new THREE.MeshBasicMaterial({ fog: false, map: tex, transparent: true, depthTest: false, depthWrite: false }));
   mesh.position.set(0, 0.09, -0.9); mesh.renderOrder = 998; mesh.visible = false; mesh.name = 'chat-panel';   // centred, just above the status line: the wearer, 21 Oct, could not read it off to one side
   const messages = [];
   let shown = '', hot = false;
