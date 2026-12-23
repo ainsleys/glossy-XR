@@ -671,7 +671,8 @@ app.use((err, _req, res, _next) => {
 // ---- sockets ---------------------------------------------------------------
 
 io.on('connection', (socket) => {
-  // Express answers a throwing route with a 500; an exception in a socket handler would end the process, so it is logged here instead
+  // Express answers a throwing route with a 500; an exception in a socket handler would end the process, so it is logged here instead.
+  // This catches synchronous exceptions only: a handler made async later needs its rejected promise caught as well.
   const on = (event, handler) => socket.on(event, (...args) => {
     try { handler(...args); } catch (e) { console.error(`socket ${event}: message ignored (${e?.message})`); }
   });

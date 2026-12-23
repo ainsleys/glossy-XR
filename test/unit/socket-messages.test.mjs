@@ -72,6 +72,9 @@ async function join(socket) {
   assert.deepEqual((await all).map((a) => a.id), [noteId]);
 }
 
+/** The lines the server logged about socket messages. Node may write warnings of its own to stderr; those are left out. */
+const socketLines = () => stderr.match(/^socket .*$/gm) || [];
+
 /** The process that was started is still running and serves the HTTP API. */
 async function stillServes() {
   const res = await fetch(`${base}/api/projects/${projectId}`);
@@ -95,7 +98,7 @@ test('join refuses a project value that is not a known project id, and the serve
   const answer = next(socket, 'error:project', 'join with an unknown id');
   socket.emit('join', { project: 'no-such-id' });
   assert.deepEqual(await answer, { project: 'no-such-id' });
-  assert.equal(stderr, '', 'the handler refused each one itself, without an exception');
+  assert.deepEqual(socketLines(), [], 'the handler refused each one itself, without an exception');
   await stillServes();
   await join(socket);
 });
@@ -112,8 +115,9 @@ test('an exception inside a socket handler is logged with the event name, and th
   const relayed = next(other, 'presence', 'presence after the exception');
   sender.emit('presence', { x: 1 });
   assert.deepEqual(await relayed, { id: sender.id, x: 1 });
-  for (let i = 0; i < 50 && !stderr; i++) await new Promise((r) => setTimeout(r, 20));   // the log line comes through a pipe of its own
-  assert.match(stderr, /^socket presence: [^\n]*\n$/, 'one line that names the event');
+  for (let i = 0; i < 50 && !socketLines().length; i++) await new Promise((r) => setTimeout(r, 20));   // the log line comes through a pipe of its own
+  assert.equal(socketLines().length, 1, `one line about the exception:\n${stderr}`);
+  assert.match(socketLines()[0], /^socket presence: /, 'the line names the event');
   await stillServes();
   await join(await connect());
 });
