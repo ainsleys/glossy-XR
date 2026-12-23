@@ -274,7 +274,13 @@ test('pages hear the number of a change with the project, then the notes, then t
 test('two uploads with one file name are two files, also their sidecars, and a refused upload leaves none', async () => {
   const r = await room(), one = (await r.upload({}, 'a.obj', `${OBJ}# one\n`)).body, two = (await r.upload({}, 'a.obj', `${OBJ}# two\n`)).body;
   assert.notEqual(one.url, two.url);
-  const text = async (a) => (await fetch(`${base}${a.url}`)).text();
+  const text = async (a, name = 'a.obj') => (await fetch(`${base}${a.url.replace('a.obj', name)}`)).text();
+  const pair = async (colour) => {                          // a model with a sidecar that it names
+    const fd = new FormData(); fd.append('model', new Blob([`mtllib a.mtl\n${OBJ}`]), 'a.obj'); fd.append('files', new Blob([`newmtl m\nKd ${colour}\n`]), 'a.mtl');
+    return (await fetch(`${base}/api/projects/${r.id}/assets`, { method: 'POST', body: fd })).json();
+  };
+  const red = await pair('1 0 0'), blue = await pair('0 0 1');
+  assert.match(await text(red, 'a.mtl'), /Kd 1 0 0/); assert.match(await text(blue, 'a.mtl'), /Kd 0 0 1/);
   assert.match(await text(one), /# one/); assert.match(await text(two), /# two/);
   await r.remove(one.id, undefined, '?purge=1');
   assert.match(await text(two), /# two/);

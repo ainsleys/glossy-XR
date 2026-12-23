@@ -150,13 +150,14 @@ test('in the headset, talk mode: a message carries where the voice began and its
   await page.locator('#VRButton').click();
   await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting && window.__glossy.handsPresent, null, { timeout: 15_000 });
   await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^listening to you/);
-  const known = await page.evaluate(() => performance.now());
   await page.waitForTimeout(1500);
   const muted = await page.evaluate(() => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = false; return performance.now(); });
   await expect.poll(async () => (await (await request.get(url(project, '/chat'))).json()).length, { timeout: 15_000 }).toBe(1);
   const got = await page.evaluate(() => performance.now());
   const [m] = await (await request.get(url(project, '/chat'))).json();
-  expect(m.t0).toBeLessThan(known);                         // the voice began before the page knew that it was one
+  await page.evaluate(() => window.__glossy.log.flush());
+  const known = (await (await request.get(url(project, '/events'))).json()).find((e) => e.kind === 'chat:listen').t;
+  expect(m.t0).toBeLessThan(known - 100);                   // the voice began before the page knew that it was one
   expect(m.t0).toBeGreaterThan(known - 5000);
   expect(m.t1).toBeGreaterThan(muted - 1000);               // the spoken sentence has pauses of under a second
   expect(m.t1).toBeLessThan(muted + 300);
