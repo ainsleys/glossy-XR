@@ -70,9 +70,8 @@ export function gatherGltf(text, stored, storedName) {
   for (const part of parts) {
     let uri = part.uri; try { uri = decodeURIComponent(uri); } catch { /* a stray %: the name as it is */ }
     const whole = path.posix.normalize(uri.replaceAll('\\', '/')), bare = path.posix.basename(whole);
-    // multer reads a file name as Latin-1, so a name with other letters may be stored under what those bytes gave
-    const file = [bare, Buffer.from(bare).toString('latin1')].map(storedName).find((n) => have.has(n));
-    if (!file) { missing.add(whole); continue; }
+    const file = storedName(bare);
+    if (!have.has(file)) { missing.add(whole); continue; }
     if (named.has(file) && named.get(file) !== whole) clash = bare;
     named.set(file, whole);
     if (part.uri !== file) { part.uri = file; changed = true; }
