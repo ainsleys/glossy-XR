@@ -462,7 +462,7 @@ test('a server that starts deletes the files of what was removed more than a day
   } finally { child.kill(); fs.rmSync(at, { recursive: true, force: true }); }
 });
 
-test('the message about an end comes before those of steps written while its files are deleted', async () => {
+test('while the files of an end are deleted, other steps are answered at once, and their messages come after that of the end', async () => {
   const r = await room(), socket = io(base, { transports: ['websocket'] }), got = [];
   try {
     await new Promise((done) => { socket.on('annotation:all', done); socket.on('connect', () => socket.emit('join', { project: r.id })); });
@@ -470,9 +470,10 @@ test('the message about an end comes before those of steps written while its fil
     for (let i = 0; i < 4000; i++) fs.writeFileSync(path.join(folder, `${i}.bin`), '');   // so that deleting it takes a while
     await r.remove(a.id);
     socket.on('step', (s) => s.n > 2 && got.push(s.kind));
-    const end = r.on('POST', '/steps', { kind: 'end' });
+    let ended = false; const end = r.on('POST', '/steps', { kind: 'end' }).then(() => { ended = true; });
     while ((await r.steps()).length < 3) await new Promise((d) => setTimeout(d, 1));
     await r.on('POST', '/steps', { kind: 'say' });
+    assert.equal(ended, false);
     await end;
     for (let i = 0; i < 50 && got.length < 2; i++) await new Promise((d) => setTimeout(d, 20));
     assert.deepEqual(got, ['end', 'say']);
