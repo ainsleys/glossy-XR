@@ -58,7 +58,10 @@ export function createModelFiles({ dir, assets, rm = fsp.rm, warn = console.warn
     /** Finishes the deletion of marked assets, each by itself: files, then the row. What fails is logged, and stays marked for the next time. */
     finish(marked) {
       if (marked?.length === 0) return Promise.resolve();     // nothing to delete: no reason to wait for those who have
-      return (last = last.then(() => finishAll(marked ?? assets.clearing())));
+      // Never fails: a failure here would end the queue, and with it every later deletion. The marks stay for the next time.
+      return (last = last.then(async () => {
+        try { await finishAll(marked ?? assets.clearing()); } catch (e) { warn(`models: deleting is put off (${e.message})`); }
+      }));
     },
     /** Deletes the folder of an upload that was refused, and has no row. */
     dropUpload: (project, upload) => rm(path.join(dir, project, upload), { recursive: true, force: true }).catch((e) => warn(`models: a refused upload is not deleted (${e.message})`)),

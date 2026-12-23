@@ -96,6 +96,20 @@ test('two assets on one file that are deleted at the same moment leave nothing b
   assert.deepEqual([db.assets.all(p), most], [[], 1]);      // one deletion at a time
 });
 
+test('when the list of marked assets cannot be read once, later purges and the next hourly run still do their work', async () => {
+  const [a, b] = ['aaaaaaaa', 'bbbbbbbb'].map((upload) => put('photo.obj', { upload }));
+  let busy = true;
+  const f = files({ assets: { ...db.assets, clearing: () => { if (busy) { busy = false; throw new Error('database is busy'); } return db.assets.clearing(); } } });
+  db.steps.remove(p, a.id, meta, { purge: true });
+  await f.finish();                                         // the hourly run: it does not fail, or the server would end
+  assert.match(f.said.join(), /deleting is put off \(database is busy\)/);
+  assert.deepEqual([fs.existsSync(at('aaaaaaaa')), held(f, a.url)], [true, true]);
+  await f.finish([db.steps.remove(p, b.id, meta, { purge: true }).asset]);   // a purge, with a list of its own
+  assert.deepEqual([fs.existsSync(at('aaaaaaaa')), fs.existsSync(at('bbbbbbbb'))], [true, false]);
+  await f.finish();                                         // the next hourly run
+  assert.deepEqual([fs.existsSync(at('aaaaaaaa')), db.assets.all(p)], [false, []]);
+});
+
 test('a row whose address is none of an uploaded file deletes nothing and stops nothing', async () => {
   const good = put('photo.obj', { upload: 'aaaaaaaa' }), beside = path.join(dir, 'models', 'old.obj'), f = files(), other = db.projects.create({ name: 'other' }).id;
   fs.writeFileSync(beside, 'x'); fs.mkdirSync(path.join(dir, 'models', other)); fs.writeFileSync(path.join(dir, 'models', other, 'theirs.obj'), 'x');
