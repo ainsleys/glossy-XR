@@ -139,6 +139,7 @@ test('a model removed while its file still loads never appears, and nothing is w
 
 test('the page that moves a model does not jump when its own saves come back, and still follows a move from outside', async ({ page, request }) => {
   const { project, first } = await withFirst(page, request, 'live-echo');
+  let answers = 0; page.on('response', (r) => { if (r.request().method() === 'PATCH') answers++; });
   let late = true;                                          // the first save is slow on its way: the second must not overtake it
   await page.route('**/assets/*', async (r) => { if (r.request().method() === 'PATCH' && late) { late = false; await new Promise((done) => setTimeout(done, 400)); } await r.continue(); });
   // save, move on, save, move on, in one go: both saves come back when the model is already further
@@ -149,6 +150,7 @@ test('the page that moves a model does not jump when its own saves come back, an
     to(0.2); save.click(); to(0.4); save.click(); to(0.6);
   });
   await page.waitForFunction((id) => window.__glossy.loaded.get(id).asset.transform.x === 0.4, first.id);   // the second save has come back
+  await expect.poll(() => answers).toBe(2);                 // and both are stored, in whatever order they went
   await moreFrames(page);
   expect(places(await drawnFrames(page), first)).toEqual(['0.6,0.3,-3']);
   expect((await stored(request, project, first)).transform.x).toBe(0.4);
