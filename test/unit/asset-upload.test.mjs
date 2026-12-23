@@ -90,3 +90,15 @@ test('without the field, or with one that cannot be read, the points are stored 
   const a = (await upload(JSON.stringify(T({ x: 5 })))).body;
   for (const assetTransforms of [undefined, 'nonsense', 'null', '{}', JSON.stringify({ [a.id]: {} })]) close((await note({ assetId: a.id, ...(assetTransforms === undefined ? {} : { assetTransforms }) })).anchor, 1, 1, 0);
 });
+
+const patch = async (id, body) => { const res = await fetch(`${assets}/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: res.status, body: await res.json() }; };
+
+test('a transform sent with ifUnplaced is stored for an asset without a place and ignored for one that has it', async () => {
+  const fresh = (await upload()).body;
+  assert.equal((await patch(fresh.id, { transform: { x: 1 }, ifUnplaced: true })).body.transform.x, 1);
+  const again = await patch(fresh.id, { transform: { x: 2 }, ifUnplaced: true });
+  assert.deepEqual([again.status, again.body.transform.x], [200, 1]);
+  assert.equal((await patch(fresh.id, { transform: { x: 3 }, name: 'b', ifUnplaced: true })).body.name, 'b');   // the rest of the change is made
+  assert.equal((await list()).find((a) => a.id === fresh.id).transform.x, 1);
+  assert.equal((await patch('nosuch', { transform: { x: 2 }, ifUnplaced: true })).status, 404);
+});

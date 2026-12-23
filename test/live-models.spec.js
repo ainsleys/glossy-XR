@@ -182,3 +182,22 @@ test('in the headset: a model is added, moved, hidden and removed while the othe
   expect(await page.evaluate(() => window.__glossy.renderer.xr.isPresenting)).toBe(true);
   expect(await eye(page)).toEqual(before);
 });
+
+test('the page\'s first fit, when it reaches the server late, does not undo a place given meanwhile', async ({ page, request }) => {
+  const { project, undisturbed } = await withFirst(page, request, 'live-late-fit');
+  let release; const held = new Promise((r) => { release = r; });
+  await page.route('**/assets/*', async (r) => { if (r.request().method() === 'PATCH') await held; await r.continue(); });
+  const fit = page.waitForRequest((r) => r.method() === 'PATCH' && r.url().includes('/assets/'));
+  const second = await add(request, project.id, 'second.obj', boxObj());
+  await fit;
+  await request.patch(assetUrl(project, second), { data: { transform: RIGHT } });
+  await waitDrawn(page, second.id, middle(RIGHT));
+  const answered = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes('/assets/'));
+  release();
+  expect((await (await answered).json()).transform).toMatchObject(RIGHT);   // answered with what is stored
+  await undisturbed();
+  expect((await stored(request, project, second)).transform).toMatchObject(RIGHT);
+  expect((await drawnFrames(page)).at(-1).drawn[second.id].at).toEqual(middle(RIGHT));
+  await request.patch(assetUrl(project, second), { data: { transform: LEFT } });   // and the page still follows
+  await waitDrawn(page, second.id, middle(LEFT));
+});

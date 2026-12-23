@@ -387,10 +387,17 @@ app.get('/api/projects/:id/assets', projectOr404, (req, res) => res.json(db.asse
 app.patch('/api/projects/:id/assets/:aid', projectOr404, (req, res) => {
   const patch = {};
   if (req.body?.name !== undefined) patch.name = String(req.body.name).trim().slice(0, 120);
-  if (req.body?.transform !== undefined) patch.transform = sanitizeTransform(req.body.transform);
+  if (req.body?.transform !== undefined) {
+    const placed = isPlaced(db.assets.get(req.params.id, req.params.aid)?.transform);
+    if (!placed || req.body.ifUnplaced !== true) patch.transform = sanitizeTransform(req.body.transform);   // ifUnplaced: a page's first fit, which must not undo a place given meanwhile
+  }
   if (req.body?.options !== undefined && typeof req.body.options === 'object') patch.options = req.body.options;
   if (req.body?.visible !== undefined) patch.visible = !!req.body.visible;
   if (req.body?.sort !== undefined) patch.sort = Number(req.body.sort) || 0;
+  if (req.body?.ifUnplaced === true && !Object.keys(patch).length) {     // nothing to change, so nobody is told
+    const cur = db.assets.get(req.params.id, req.params.aid);
+    return cur ? res.json(cur) : res.status(404).json({ error: 'asset not found' });
+  }
   const moved = [];
   const a = db.assets.update(req.params.id, req.params.aid, patch, moved);
   if (!a) return res.status(404).json({ error: 'asset not found' });

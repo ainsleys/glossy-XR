@@ -312,11 +312,12 @@ function changedElsewhere(e, field, value) {
   return i < 0;
 }
 /** Store one field of an asset, noting it as this page's own change. */
-async function saveAsset(e, field, value) {
+async function saveAsset(e, field, value, only = {}) {
   const key = storedKey[field](value), sent = e.sent[field];
+  const forget = () => { const i = sent.indexOf(key); if (i >= 0) sent.splice(i, 1); };
   sent.push(key);
-  try { await assetsApi.update(project.id, e.asset.id, { [field]: value }); }
-  catch (err) { const i = sent.indexOf(key); if (i >= 0) sent.splice(i, 1); throw err; }
+  try { await assetsApi.update(project.id, e.asset.id, { [field]: value, ...only }).then((a) => { if (storedKey[field](a[field]) !== key) forget(); }); }   // the server kept what it had, and that value comes, or came, by itself
+  catch (err) { forget(); throw err; }
 }
 
 /**
@@ -368,7 +369,7 @@ async function loadAsset(asset, index = loaded.size) {
     applyTransform(entry);
     if (!hasTransform(entry.asset)) {                       // entry.asset, not asset: a position may have arrived while the file loaded
       autoFit(entry, index);                                // first time this asset is shown
-      await saveAsset(entry, 'transform', entry.transform);
+      await saveAsset(entry, 'transform', entry.transform, { ifUnplaced: true });   // a place that somebody gave it meanwhile stays
     }
   } catch (e) {
     if (gone()) return;

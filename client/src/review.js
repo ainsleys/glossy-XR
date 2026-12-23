@@ -288,12 +288,13 @@ async function patch(id, body, said) {
 async function attachPhoto(r, file) {
   toast('uploading ' + file.name + '…');
   try {
-    const asset = await assetsApi.upload(project.id, file, [], null, { mode: 'plane' });
     const a = r.anchor;
     const len = Math.hypot(a.x, a.z) || 1;
     const dx = -a.x / len, dz = -a.z / len;                              // towards the scene's centre
     const rotY = (Math.atan2(dx, dz) * 180) / Math.PI;                   // plane normal +Z turned to face the centre
-    await assetsApi.update(project.id, asset.id, { name: `${file.name} (${r.author})`, transform: { scale: 0.5, rotX: 0, rotY: Math.round(rotY), rotZ: 0, x: +(a.x + dx * 0.1).toFixed(3), y: +(a.y + 0.3).toFixed(3), z: +(a.z + dz * 0.1).toFixed(3) } });
+    const transform = { scale: 0.5, rotX: 0, rotY: Math.round(rotY), rotZ: 0, x: +(a.x + dx * 0.1).toFixed(3), y: +(a.y + 0.3).toFixed(3), z: +(a.z + dz * 0.1).toFixed(3) };
+    const asset = await assetsApi.upload(project.id, file, [], null, { mode: 'plane', transform: JSON.stringify(transform) });   // placed from the start: no page fits it first
+    await assetsApi.update(project.id, asset.id, { name: `${file.name} (${r.author})` });
     await patch(r.id, { links: [...(r.links || []), { kind: 'image', asset: asset.id, url: asset.url, title: file.name }] }, 'photo linked; it now hangs at the clip in the scene');
   } catch (e) { toast('could not attach: ' + e.message); }
 }
