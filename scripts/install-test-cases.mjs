@@ -86,7 +86,7 @@ function noteGroups(pid, groups) {
   const own = all.find(([p]) => p === String(process.pid))?.[2];
   for (const [p, , group] of all) if (below.has(p) && group !== own) groups.add(group);
 }
-const alive = (groups) => ps('pgid=,pid=,command=').filter(([group]) => groups.has(group)).map(([, ...words]) => words.join(' ').slice(0, 100));
+const alive = (groups) => ps('pgid=,pid=,command=').filter(([group]) => groups.has(group)).map(([, ...words]) => words.join(' ').slice(0, 100)).filter((p) => !p.includes('<defunct>'));   // a program that has ended may stay listed until its parent asks for its exit code
 
 /** Run the install test on one case. Resolves with its name when the answer is wrong, or null. */
 async function run([name, breakIt, expected, how = {}]) {
