@@ -250,8 +250,8 @@ test('after a lost connection the page takes over what moved meanwhile, so model
   await page.routeWebSocket(/socket\.io/, (ws) => { if (block) return ws.close(); open.push([ws, ws.connectToServer()]); });
   await page.route('**/socket.io/**', (r) => (block ? r.abort() : r.continue()));
   // the page asks for the project when it is connected again; that answer is held back once, as an old one, while the model moves again
-  let stale = null;
-  await page.route(/\/api\/projects\/[0-9a-f]+$/, async (r) => { const res = await r.fetch(); if (stale) { const wait = stale; stale = null; await wait(); } await r.fulfill({ response: res }); });
+  let stale = null, answered; const old = new Promise((r) => { answered = r; });
+  await page.route(/\/api\/projects\/[0-9a-f]+$/, async (r) => { const res = await r.fetch(); const isOld = !!stale; if (stale) { const wait = stale; stale = null; await wait(); } await r.fulfill({ response: res }); if (isOld) answered(); });
   const { project, a, b, onA } = await scene(page, request, 'note-offline');
   const at = (x) => ({ ...A0, x }), agree = async (x) => {
     await waitDrawn(page, a.id, middle(at(x)));
@@ -272,7 +272,10 @@ test('after a lost connection the page takes over what moved meanwhile, so model
   await waitDrawn(page, b.id, middle({ ...B0, x: 0.3 }));
   await agree(0.5);
   await cut(async () => { await change(request, project, a, { transform: at(0) }); stale = async () => { await change(request, project, a, { transform: at(1) }); await page.waitForTimeout(500); }; });
+  await old;                                                // the old answer has come
+  await moreFrames(page, 5);
   await agree(1);
+  expect(await page.evaluate((id) => window.__glossy.loaded.get(id).asset.transform.x, a.id)).toBe(1);
 });
 
 for (const how of ['removed', 'hidden']) test(`a note that plays when its model is ${how} stops, and nothing stays marked as playing`, async ({ page, request }) => {
