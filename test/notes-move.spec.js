@@ -293,3 +293,70 @@ for (const how of ['removed', 'hidden']) test(`a note that plays when its model 
   await page.waitForTimeout(300);
   expect(await playing()).toEqual([false, null]);
 });
+
+/** The page's socket, which the test can cut and let through again. */
+async function cuttable(page) {
+  const c = { block: false, open: [] };
+  await page.routeWebSocket(/socket\.io/, (ws) => { if (c.block) return ws.close(); c.open.push([ws, ws.connectToServer()]); });
+  await page.route('**/socket.io/**', (r) => (c.block ? r.abort() : r.continue()));
+  c.cut = async () => { c.block = true; for (const [ws, s] of c.open.splice(0)) { await ws.close(); await s.close(); } await expect.poll(() => status(page)).toMatch(/disconnect|reconnect|lost|offline/i); };
+  return c;
+}
+const projectUrl = (project) => new RegExp(`/api/projects/${project.id}$`);
+/** Model a and its note are drawn where a stands at `x`, and stay there when model b moves. */
+async function bothAt(page, request, { project, a, b, onA }, x) {
+  const t = { ...A0, x }, want = follow(TOP, A0, t);
+  await waitDrawn(page, a.id, middle(t));
+  await moreFrames(page, 20);
+  expect(off((await drawnFrames(page)).at(-1).notes[onA.id], want)).toBeLessThan(0.001);
+  await change(request, project, b, { transform: { ...B0, x: 0.35 } });
+  await waitDrawn(page, b.id, middle({ ...B0, x: 0.35 }));
+  await moreFrames(page, 20);
+  const last = (await drawnFrames(page)).at(-1);
+  expect(off(last.drawn[a.id].at, middle(t))).toBeLessThan(0.002);
+  expect(off(last.notes[onA.id], want)).toBeLessThan(0.001);
+}
+
+test('after a reconnect a fetch that fails is tried again, and model and note agree', async ({ page, request }) => {
+  const c = await cuttable(page), s = await scene(page, request, 'note-fetch-fails');
+  await c.cut();
+  await change(request, s.project, s.a, { transform: { ...A0, x: 0.5 } });
+  let asked = 0; await page.route(projectUrl(s.project), (r) => (++asked <= 2 ? r.abort() : r.continue()));
+  c.block = false;
+  await bothAt(page, request, s, 0.5);
+  expect(asked).toBe(3);
+});
+
+test('while the fetch keeps failing the page still gets new notes, and puts all right when it succeeds', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const c = await cuttable(page), s = await scene(page, request, 'note-fetch-down');
+  await c.cut();
+  await change(request, s.project, s.a, { transform: { ...A0, x: 0.5 } });
+  let down = true; await page.route(projectUrl(s.project), (r) => (down ? r.abort() : r.continue()));
+  c.block = false;
+  await expect.poll(() => page.evaluate((id) => window.__glossy.markers.get(id).record.anchor.x, s.onA.id), { timeout: 25_000 }).toBeCloseTo(-0.8 + 1.3, 3);   // it has asked for the notes without the project
+  const fresh = await leave(request, s.project, [1.2, 1.2, -3]);
+  await page.waitForFunction((id) => window.__glossy.markers.has(id), fresh.id);
+  down = false;
+  await page.waitForFunction((id) => window.__glossy.loaded.get(id).group.position.x === 0.5, s.a.id, { timeout: 20_000 });
+  await bothAt(page, request, s, 0.5);
+});
+
+test('the answer to an earlier connection\'s fetch, when it comes last, changes nothing', async ({ page, request }) => {
+  const c = await cuttable(page), s = await scene(page, request, 'note-fetch-order');
+  let go; const held = new Promise((r) => { go = r; }); let asked = 0, came; const old = new Promise((r) => { came = r; });
+  await page.route(projectUrl(s.project), async (r) => { const first = !asked++, res = await r.fetch(); if (first) await held; await r.fulfill({ response: res }); if (first) came(); });
+  await c.cut(); c.block = false;
+  await expect.poll(() => asked, { timeout: 20_000 }).toBe(1);
+  await page.waitForTimeout(300);                           // the first answer, with the old place, is read from the server
+  await c.cut();
+  await change(request, s.project, s.a, { transform: { ...A0, x: 0.5 } });
+  c.block = false;
+  await waitDrawn(page, s.a.id, middle({ ...A0, x: 0.5 }));
+  await moreFrames(page, 10);
+  await page.evaluate(() => { window.__drawn.length = 0; });
+  go(); await old;
+  await moreFrames(page, 20);
+  expect((await drawnFrames(page)).filter((f) => off(f.drawn[s.a.id].at, middle({ ...A0, x: 0.5 })) > 0.002)).toEqual([]);
+  await bothAt(page, request, s, 0.5);
+});

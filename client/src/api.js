@@ -7,7 +7,7 @@ async function json(res) {
 
 export const projects = {
   list: () => fetch('/api/projects').then(json),
-  get: (id) => fetch(`/api/projects/${id}`).then(json),
+  get: (id, { signal } = {}) => fetch(`/api/projects/${id}`, { signal }).then(json),
   create: (name) => fetch('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) }).then(json),
   update: (id, patch) => fetch(`/api/projects/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).then(json),
   remove: (id) => fetch(`/api/projects/${id}`, { method: 'DELETE' }).then(json),

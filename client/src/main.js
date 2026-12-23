@@ -556,11 +556,16 @@ async function refreshProjectList() {
 
 // The newest state of each project that a message brought.
 const heard = new Map();
-/** Fetch a project. A message that comes while the answer is on its way is as new or newer, so it wins. */
-async function fetchProject(id) {
-  heard.delete(id);
-  const p = await projectsApi.get(id);
-  return heard.get(id) || p;
+const asked = new Map();             // project id -> how many times it was fetched
+/**
+ * Fetch a project. A message that comes while the answer is on its way is as new or newer, so it wins. Null when the
+ * project was asked for again meanwhile: answers can come in any order, and only the newest question's counts.
+ */
+async function fetchProject(id, options) {
+  const n = (asked.get(id) || 0) + 1;
+  asked.set(id, n); heard.delete(id);
+  const p = await projectsApi.get(id, options);
+  return asked.get(id) === n ? heard.get(id) || p : null;
 }
 /** The open project changed: take over its settings and its models. */
 function takeProject(p) {
@@ -572,14 +577,34 @@ function takeProject(p) {
 /**
  * The page has a connection, for the first time or again. What changed without it was not heard, so the project is
  * fetched first and the notes are asked for after it: a note's place only fits the model's transform of the same moment.
+ * A failed fetch is tried again after each of RETRY_MS. Until then the page keeps its old models with its old notes, which
+ * agree. After the last it asks for the notes all the same, so that new ones arrive, and goes on trying every RETRY_LATER_MS;
+ * when the project comes, the notes are asked for once more.
  */
+const RETRY_MS = [500, 1000, 2000, 4000], RETRY_LATER_MS = 10_000, FETCH_LIMIT_MS = 10_000;
+let connection = 0;                  // goes up with every connect and disconnect
 async function catchUp(id) {
-  try { const p = await fetchProject(id); if (project?.id === id) takeProject(p); } catch (e) { console.warn('project not fetched again', e); }
-  if (project?.id === id) net.join(id);
+  const mine = connection, current = () => mine === connection && project?.id === id;
+  for (let tries = 0; current(); tries++) {
+    let done = true;
+    try {
+      const p = await fetchProject(id, { signal: AbortSignal.timeout(FETCH_LIMIT_MS) });
+      if (!current() || !p) return;                         // p is null when the project is being opened anew, which joins by itself
+      takeProject(p);
+    } catch (e) {
+      console.warn('project not fetched again', e);
+      done = heard.has(id) || (e.status >= 400 && e.status < 500);   // a message brought the project instead, or the server has no such project
+    }
+    if (!current()) return;
+    if (done || tries === RETRY_MS.length) net.join(id);
+    if (done) return;
+    await new Promise((r) => setTimeout(r, RETRY_MS[tries] ?? RETRY_LATER_MS));
+  }
 }
 
 async function openProject(id) {
-  project = await fetchProject(id);
+  let p; do p = await fetchProject(id); while (!p);
+  project = p;
   forgetHeld();                                             // a held line about the project that was open
   hud.project.value = id;
   hud.exportLink.href = `/api/projects/${id}/export`;
@@ -946,7 +971,7 @@ const net = connect({
     if (p.id === project?.id) takeProject(p);
   },
   onProjectsChanged: refreshProjectList,
-  onStatus: (s) => { say('status.' + s); if (s === 'connected' && project) catchUp(project.id); },
+  onStatus: (s) => { connection++; say('status.' + s); if (s === 'connected' && project) catchUp(project.id); },
 });
 
 // dev-only handle for poking at the scene from the console
