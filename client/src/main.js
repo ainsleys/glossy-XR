@@ -363,13 +363,14 @@ const drawnSteps = createDrawn({
 const stateKeyOf = (transform, visible) => `${storedKey.transform(transform)}|${storedKey.visible(visible)}`;
 /** Call after an entry's transform or visibility changed: from here on another state is to be drawn. */
 const restate = (e) => drawnSteps.restate(e, stateKeyOf(e.transform, e.group.visible));
-/** What to wait for before step { n, item } counts as drawn. Called before the changed project is taken over. */
-function stepToDraw({ n, item }, p) {
+/** What to wait for before step { n, item, hides } counts as drawn; null when no frame can show it. Called before the changed project is taken over. */
+function stepToDraw({ n, item, hides }, p) {
   const a = (p.assets || []).find((x) => x.id === item), e = loaded.get(item);
   if (!a) return { n, item, what: 'gone' };
+  if (a.visible === false && !hides) return null;           // an asset that is hidden, and was before
   if (!e) return { n, item, what: 'appear' };
   const own = ['transform', 'visible'].some((f) => { const key = storedKey[f](a[f]); return key !== e.known[f] && e.sent[f].includes(key); });   // this page made the change, and drew it before the server heard of it
-  return { n, item, what: 'change', key: stateKeyOf(a.transform, a.visible), own };
+  return { n, item, what: hides ? 'hidden' : 'change', key: stateKeyOf(a.transform, a.visible), own };
 }
 
 const loadTiming = createLoadTiming({ log });
@@ -1022,7 +1023,7 @@ const net = connect({
     renderList();
     if (hoverId === a.id) { forgetHover(); updateHover(); }
   },
-  onProjectUpdated: (p, step) => {      // step: { n, item }, when a change of the room is why the project is sent
+  onProjectUpdated: (p, step) => {      // step: { n, item, hides }, when a change of the room is why the project is sent
     heard.set(p.id, p);
     refreshProjectList();
     if (p.id !== project?.id) return;

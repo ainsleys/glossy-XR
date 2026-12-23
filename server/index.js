@@ -435,7 +435,7 @@ const brief = (step) => step && { n: step.n, at: step.at };
  * the step itself.
  */
 function sendChange(projectId, step, notes = []) {
-  io.emit('project:updated', db.projects.get(projectId), step ? { n: step.n, item: step.item } : undefined);
+  io.emit('project:updated', db.projects.get(projectId), step ? { n: step.n, item: step.item, hides: !!step.before?.visible && step.after?.visible === false } : undefined);
   for (const id of notes) io.to(projectId).emit('annotation:updated', db.annotations.get(projectId, id));
   if (step) io.to(projectId).emit('step', step);
 }

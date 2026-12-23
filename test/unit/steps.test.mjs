@@ -267,7 +267,7 @@ test('pages hear the number of a change with the project, then the notes, then t
     socket.on('project:updated', (p, step) => p.id === r.id && got.push(['project', step])); socket.on('annotation:updated', (x) => got.push(['note', x.id])); socket.on('step', (s) => got.push(['step', s.n, s.kind]));
     await r.patch(a.id, { transform: { x: 2 } }); await r.patch(a.id, { name: 'b' }); await r.on('POST', '/steps', { kind: 'say' });
     for (let i = 0; i < 50 && got.length < 5; i++) await new Promise((d) => setTimeout(d, 50));
-    assert.deepEqual(got, [['project', { n: 2, item: a.id }], ['note', n.id], ['step', 2, 'move'], ['project', null], ['step', 3, 'say']]);
+    assert.deepEqual(got, [['project', { n: 2, item: a.id, hides: false }], ['note', n.id], ['step', 2, 'move'], ['project', null], ['step', 3, 'say']]);
   } finally { socket.close(); }
 });
 

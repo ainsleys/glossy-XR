@@ -179,3 +179,20 @@ test('what the person removes at the page is deleted for good with its file; wha
   await waitDrawn(page, second.id, middle({ x: -1.2 }));
   expect((await request.get(`${API}${second.url}`)).status()).toBe(200);
 });
+
+test('a change of a hidden model has no time; the step that hides it has that of the first frame without it', async ({ page, request }) => {
+  const { project, first } = await opened(page, request, 'steps-hidden');
+  const from = await page.evaluate(() => window.__drawn.length - 1);
+  const n = await change(request, project, first, { visible: false });
+  await change(request, project, first, { transform: T({ x: 1 }) });   // hidden all the time
+  await isFirst(page, (f) => !f.drawn[first.id], await reported(request, project, n), from);
+  await request.delete(url(project, `/assets/${first.id}`));
+  await reported(request, project, 4);
+  await request.post(url(project, '/steps/undo'), { data: {} });        // it comes back, and is hidden
+  await page.waitForFunction((id) => window.__glossy.loaded.get(id)?.model, first.id);
+  await moreFrames(page, 20); await page.waitForTimeout(300);
+  const t = (await steps(request, project)).map((s) => [s.kind, s.t !== null]);
+  expect(t).toEqual([['add', true], ['hide', true], ['move', false], ['remove', true], ['undo', false]]);
+  const shown = await change(request, project, first, { visible: true });
+  await isFirst(page, (f) => near(f.drawn[first.id], middle({ x: 1 })), await reported(request, project, shown), from);
+});
