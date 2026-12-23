@@ -48,7 +48,7 @@ test('each model that is loaded leaves one line, with every stage and what it co
   await page.waitForFunction((id) => window.__drawn.some((f) => f.drawn[id]), cube.id);
   const l = await lineOf(page, request, project, cube), drawn = (await drawnFrames(page)).find((f) => f.drawn[cube.id]).t;
   hangsTogether(l);
-  expect(l.index).toBeGreaterThan(0);
+  expect(l.index).toBeGreaterThanOrEqual(0);               // there, and for twelve triangles it may round to 0
   expect(l).toMatchObject({ type: 'gltf', bytes: main.length + bin.length + skin.length, vertices: 8, triangles: 12, meshes: 1, textures: 1, texture_max: 64 });
   expect(l.at).toBeGreaterThan(drawn + 1000); expect(l.at).toBeLessThan(drawn + 1500);
   expect(l.total).toBeLessThan(drawn - asked + l.draw + 1);   // it ends with the frame that the renderer first drew it in
