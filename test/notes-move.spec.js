@@ -239,3 +239,35 @@ test('in the headset, always recording: models that move while the person speaks
   expect(near.angle).toBeLessThan(30);                      // as it was seen, not as it lies now
   await expect.poll(async () => off((await mark(page, n.id)).at, xyz(n))).toBeLessThan(0.001);
 });
+
+// ---- a page that was cut off ----------------------------------------------------
+
+test('after a lost connection the page takes over what moved meanwhile, so model and note agree, also when another model moves later', async ({ page, request }) => {
+  let block = false; const open = [];
+  await page.routeWebSocket(/socket\.io/, (ws) => { if (block) return ws.close(); open.push([ws, ws.connectToServer()]); });
+  await page.route('**/socket.io/**', (r) => (block ? r.abort() : r.continue()));
+  // the page asks for the project when it is connected again; that answer is held back once, as an old one, while the model moves again
+  let stale = null;
+  await page.route(/\/api\/projects\/[0-9a-f]+$/, async (r) => { const res = await r.fetch(); if (stale) { const wait = stale; stale = null; await wait(); } await r.fulfill({ response: res }); });
+  const { project, a, b, onA } = await scene(page, request, 'note-offline');
+  const at = (x) => ({ ...A0, x }), agree = async (x) => {
+    await waitDrawn(page, a.id, middle(at(x)));
+    await moreFrames(page, 15);
+    const want = follow(TOP, A0, at(x));
+    expect(off((await drawnFrames(page)).at(-1).notes[onA.id], want)).toBeLessThan(0.001);
+    expect(off(xyz(await stored(request, project, onA.id)), want)).toBeLessThan(0.001);
+  };
+  const cut = async (during) => {
+    block = true; for (const [ws, s] of open.splice(0)) { await ws.close(); await s.close(); }
+    await expect.poll(() => status(page)).toMatch(/disconnect|reconnect|lost|offline/i);
+    await during();
+    block = false;
+  };
+  await cut(() => change(request, project, a, { transform: at(0.5) }));
+  await agree(0.5);
+  await change(request, project, b, { transform: { ...B0, x: 0.3 } });   // the other model
+  await waitDrawn(page, b.id, middle({ ...B0, x: 0.3 }));
+  await agree(0.5);
+  await cut(async () => { await change(request, project, a, { transform: at(0) }); stale = async () => { await change(request, project, a, { transform: at(1) }); await page.waitForTimeout(500); }; });
+  await agree(1);
+});

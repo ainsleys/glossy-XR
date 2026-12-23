@@ -548,8 +548,32 @@ async function refreshProjectList() {
   return list;
 }
 
+// The newest state of each project that a message brought.
+const heard = new Map();
+/** Fetch a project. A message that comes while the answer is on its way is as new or newer, so it wins. */
+async function fetchProject(id) {
+  heard.delete(id);
+  const p = await projectsApi.get(id);
+  return heard.get(id) || p;
+}
+/** The open project changed: take over its settings and its models. */
+function takeProject(p) {
+  const settingsChanged = p.language !== project.language || p.uiLanguage !== project.uiLanguage || !!p.cloudFallback !== !!project.cloudFallback || JSON.stringify(p.script) !== JSON.stringify(project.script);
+  project = p;
+  if (settingsChanged) projectToHud();
+  updateAssets(p);
+}
+/**
+ * The page has a connection, for the first time or again. What changed without it was not heard, so the project is
+ * fetched first and the notes are asked for after it: a note's place only fits the model's transform of the same moment.
+ */
+async function catchUp(id) {
+  try { const p = await fetchProject(id); if (project?.id === id) takeProject(p); } catch (e) { console.warn('project not fetched again', e); }
+  if (project?.id === id) net.join(id);
+}
+
 async function openProject(id) {
-  project = await projectsApi.get(id);
+  project = await fetchProject(id);
   forgetHeld();                                             // a held line about the project that was open
   hud.project.value = id;
   hud.exportLink.href = `/api/projects/${id}/export`;
@@ -911,15 +935,12 @@ const net = connect({
     if (hoverId === a.id) { forgetHover(); updateHover(); }
   },
   onProjectUpdated: (p) => {
+    heard.set(p.id, p);
     refreshProjectList();
-    if (p.id !== project?.id) return;
-    const settingsChanged = p.language !== project.language || p.uiLanguage !== project.uiLanguage || !!p.cloudFallback !== !!project.cloudFallback || JSON.stringify(p.script) !== JSON.stringify(project.script);
-    project = p;
-    if (settingsChanged) projectToHud();
-    updateAssets(p);
+    if (p.id === project?.id) takeProject(p);
   },
   onProjectsChanged: refreshProjectList,
-  onStatus: (s) => { say('status.' + s); if (s === 'connected' && project) net.join(project.id); },
+  onStatus: (s) => { say('status.' + s); if (s === 'connected' && project) catchUp(project.id); },
 });
 
 // dev-only handle for poking at the scene from the console
