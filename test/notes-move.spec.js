@@ -197,8 +197,8 @@ test('a model that moves while a note on it is being uploaded takes the note alo
 
 test('the answer to an upload may come before the message that the model moved: the mark ends on the model all the same', async ({ page, request }) => {
   let hold = false; const kept = [];
-  await page.routeWebSocket(/socket\.io/, (ws) => { const s = ws.connectToServer(); s.onMessage((m) => (hold ? kept.push(() => ws.send(m)) : ws.send(m))); });
-  await page.addInitScript(() => { delete window.EventSource; });
+  // The transcript's message about the note would put the mark right a moment later and hide the fault: it does not reach the page here.
+  await page.routeWebSocket(/socket\.io/, (ws) => { const s = ws.connectToServer(); s.onMessage((m) => { if (String(m).includes('annotation:updated')) return; if (hold) kept.push(() => ws.send(m)); else ws.send(m); }); });
   const { project, a, release } = await uploading(page, request, 'note-overtake');
   await page.waitForTimeout(500);                           // the page has moved from polling to its web socket by now, if it began with polling
   hold = true;
@@ -210,14 +210,17 @@ test('the answer to an upload may come before the message that the model moved: 
   expect((await mark(page, n.id)).model).toBe(0);           // the page has not heard of the move
   hold = false; for (const send of kept) send();
   await expect.poll(async () => (await mark(page, n.id)).model).toBe(5);
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(300);                           // the note's own message is right behind
+  const anchor = await page.evaluate((id) => { const { x, y, z } = window.__glossy.markers.get(id).record.anchor; return [x, y, z]; }, n.id);
+  expect(off(anchor, xyz(n))).toBeLessThan(0.001);
   expect(off((await mark(page, n.id)).at, xyz(n))).toBeLessThan(0.001);
 });
 
-test('in the headset, always recording: models that move while the person speaks keep the note, and an object near the gaze, on them', async ({ page, request }) => {
+/** In the emulated headset, always recording, the person speaks and rests the head on a 2 m box; a small vase is near the gaze. */
+async function speaking(page, request, name) {
   await page.addInitScript({ path: 'node_modules/iwer/build/iwer.js' });
   await page.addInitScript(() => { const d = new IWER.XRDevice(IWER.metaQuest3); d.installRuntime({ forceInstall: true }); d.position.set(0, 1, 0.6); d.primaryInputMode = 'hand'; window.__xr = d; });
-  const project = await openProject(page, request, 'note-speaking');
+  const project = await openProject(page, request, name);
   const a = await add(request, project.id, 'stove.obj', boxObj(2), { transform: JSON.stringify(BOX) });
   const vaseAt = { ...A0, x: 1.3, y: 0.8, z: -1.9 };
   const v = await add(request, project.id, 'vase.obj', Buffer.from(boxObj(0.3).toString().replace('o box', 'o vase')), { transform: JSON.stringify(vaseAt) });
@@ -228,12 +231,21 @@ test('in the headset, always recording: models that move while the person speaks
   await page.evaluate(() => { window.__xr.hands.left.position.set(-0.3, 0.8, 0.4); });
   await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking/);
   await page.waitForTimeout(1500);
+  return { project, a, v, vaseAt };
+}
+/** The person stops; the note that was stored. */
+async function silence(page, request, project) {
+  await page.evaluate(() => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = false; });
+  await expect.poll(() => markerCount(page), { timeout: 15_000 }).toBe(1);
+  return (await listAnnotations(request, project.id))[0];
+}
+
+test('in the headset, always recording: models that move while the person speaks keep the note, and an object near the gaze, on them', async ({ page, request }) => {
+  const { project, a, v, vaseAt } = await speaking(page, request, 'note-speaking');
   await change(request, project, a, { transform: FAR });
   await change(request, project, v, { transform: { ...vaseAt, x: 7, rotY: 90 } });
   await page.waitForTimeout(700);
-  await page.evaluate(() => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = false; });
-  await expect.poll(() => markerCount(page), { timeout: 15_000 }).toBe(1);
-  const [n] = await listAnnotations(request, project.id);
+  const n = await silence(page, request, project);
   expect(n.anchor.assetId).toBe(a.id);
   expect(n.anchor.x).toBeCloseTo(5, 1); expect(n.anchor.z).toBeCloseTo(-2, 2);
   const near = n.nearObjects.find((o) => o.objectId === 'vase');
@@ -292,4 +304,160 @@ for (const how of ['removed', 'hidden']) test(`a note that plays when its model 
   await page.waitForFunction((id) => !window.__glossy.markers.get(id).mesh.visible, n.id);
   await page.waitForTimeout(300);
   expect(await playing()).toEqual([false, null]);
+});
+
+/** The page's socket, which the test can cut and let through again. */
+async function cuttable(page) {
+  const c = { block: false, open: [] };
+  await page.routeWebSocket(/socket\.io/, (ws) => { if (c.block) return ws.close(); c.open.push([ws, ws.connectToServer()]); });
+  await page.route('**/socket.io/**', (r) => (c.block ? r.abort() : r.continue()));
+  c.cut = async () => { c.block = true; for (const [ws, s] of c.open.splice(0)) { await ws.close(); await s.close(); } await expect.poll(() => status(page)).toMatch(/disconnect|reconnect|lost|offline/i); };
+  return c;
+}
+const projectUrl = (project) => new RegExp(`/api/projects/${project.id}$`);
+/** Model a and its note are drawn where a stands at `x`, and stay there when model b moves. */
+async function bothAt(page, request, { project, a, b, onA }, x) {
+  const t = { ...A0, x }, want = follow(TOP, A0, t);
+  await waitDrawn(page, a.id, middle(t));
+  await moreFrames(page, 20);
+  expect(off((await drawnFrames(page)).at(-1).notes[onA.id], want)).toBeLessThan(0.001);
+  await change(request, project, b, { transform: { ...B0, x: 0.35 } });
+  await waitDrawn(page, b.id, middle({ ...B0, x: 0.35 }));
+  await moreFrames(page, 20);
+  const last = (await drawnFrames(page)).at(-1);
+  expect(off(last.drawn[a.id].at, middle(t))).toBeLessThan(0.002);
+  expect(off(last.notes[onA.id], want)).toBeLessThan(0.001);
+}
+
+test('after a reconnect a fetch that fails is tried again, and model and note agree', async ({ page, request }) => {
+  const c = await cuttable(page), s = await scene(page, request, 'note-fetch-fails');
+  await c.cut();
+  await change(request, s.project, s.a, { transform: { ...A0, x: 0.5 } });
+  let asked = 0; await page.route(projectUrl(s.project), (r) => (++asked <= 2 ? r.abort() : r.continue()));
+  c.block = false;
+  await bothAt(page, request, s, 0.5);
+  expect(asked).toBe(3);
+});
+
+test('while the fetch keeps failing after a reconnect, what is said and written to the page reaches it', async ({ page, request }) => {
+  const c = await cuttable(page), s = await scene(page, request, 'note-fetch-down-say');
+  await c.cut();
+  let asked = 0; await page.route(projectUrl(s.project), (r) => { asked++; return r.abort(); });
+  c.block = false;
+  await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(0);
+  const post = (at, data) => request.post(`${API}/api/projects/${s.project.id}${at}`, { data });
+  await post('/control', { action: 'say', args: { text: 'one moment', holdMs: 3000 } });
+  await expect.poll(() => status(page), { timeout: 1000 }).toBe('one moment');
+  await post('/chat', { text: 'hello there' });
+  await expect.poll(() => page.evaluate(() => window.__glossy.chat.messages.some((m) => m.text === 'hello there')), { timeout: 1000 }).toBe(true);
+  expect(await page.evaluate((id) => window.__glossy.loaded.get(id).group.position.x, s.a.id)).toBe(-0.8);
+});
+
+test('while the fetch keeps failing no note is placed, moved or taken away, and all is right when it succeeds', async ({ page, request }) => {
+  test.setTimeout(90_000);
+  const c = await cuttable(page), s = await scene(page, request, 'note-fetch-down');
+  await c.cut();
+  await change(request, s.project, s.a, { transform: { ...A0, x: 0.5 } });
+  let down = true, asked = 0; await page.route(projectUrl(s.project), (r) => { asked++; return down ? r.abort() : r.continue(); });
+  c.block = false;
+  await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(0);
+  await page.evaluate(() => { window.__drawn.length = 0; });
+  // one note more on the moved model, one changed, one erased
+  const fresh = await leave(request, s.project, [0.5, 0.1, -2.7], { assetId: s.a.id });   // lower down on it: two notes on one spot are drawn as a bunch, each a little off
+  await request.patch(`${API}/api/projects/${s.project.id}/annotations/${s.onA.id}`, { data: { period: { from: '1950' } } });
+  await request.delete(`${API}/api/projects/${s.project.id}/annotations/${s.loose.id}`);
+  await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(5);   // past the quick tries
+  await moreFrames(page, 10);
+  for (const f of await drawnFrames(page)) {                // model and notes as they were before the connection was lost
+    expect(off(f.drawn[s.a.id].at, middle(A0))).toBeLessThan(0.002);
+    expect(off(f.notes[s.onA.id], TOP)).toBeLessThan(0.001);
+    expect([!!f.notes[s.loose.id], !!f.notes[fresh.id]]).toEqual([true, false]);
+  }
+  down = false;
+  await page.waitForFunction((id) => window.__glossy.markers.has(id), fresh.id, { timeout: 20_000 });
+  await bothAt(page, request, s, 0.5);
+  const last = (await drawnFrames(page)).at(-1);
+  expect([!!last.notes[s.loose.id], !!last.notes[fresh.id]]).toEqual([false, true]);
+});
+
+test('the answer to an earlier connection\'s fetch, when it comes last, changes nothing', async ({ page, request }) => {
+  const c = await cuttable(page), s = await scene(page, request, 'note-fetch-order');
+  let go; const held = new Promise((r) => { go = r; }); let asked = 0, came; const old = new Promise((r) => { came = r; });
+  await page.route(projectUrl(s.project), async (r) => { const first = !asked++, res = await r.fetch(); if (first) await held; await r.fulfill({ response: res }); if (first) came(); });
+  await c.cut(); c.block = false;
+  await expect.poll(() => asked, { timeout: 20_000 }).toBe(1);
+  await page.waitForTimeout(300);                           // the first answer, with the old place, is read from the server
+  await c.cut();
+  await change(request, s.project, s.a, { transform: { ...A0, x: 0.5 } });
+  c.block = false;
+  await waitDrawn(page, s.a.id, middle({ ...A0, x: 0.5 }));
+  await moreFrames(page, 10);
+  await page.evaluate(() => { window.__drawn.length = 0; });
+  go(); await old;
+  await moreFrames(page, 20);
+  expect((await drawnFrames(page)).filter((f) => off(f.drawn[s.a.id].at, middle({ ...A0, x: 0.5 })) > 0.002)).toEqual([]);
+  await bothAt(page, request, s, 0.5);
+});
+
+for (const how of ['together with its options', 'while it is loaded again']) test(`in the headset, always recording: a model that moves ${how} keeps the note on it`, async ({ page, request }) => {
+  const { project, a } = await speaking(page, request, 'note-reload');
+  if (how === 'together with its options') await change(request, project, a, { options: { again: 1 }, transform: FAR });
+  else {
+    let go; const held = new Promise((r) => { go = r; });
+    await page.route('**/models/**/stove.obj', async (r) => { await held; await r.continue(); });
+    await change(request, project, a, { options: { again: 1 } });
+    await page.waitForFunction((id) => !window.__glossy.loaded.get(id).model, a.id);
+    await change(request, project, a, { transform: FAR });
+    await page.waitForFunction((id) => window.__glossy.loaded.get(id).group.position.x === 5, a.id);
+    go();
+  }
+  await page.waitForFunction((id) => { const e = window.__glossy.loaded.get(id); return e.model && e.group.position.x === 5; }, a.id);
+  await page.waitForTimeout(500);
+  const n = await silence(page, request, project);
+  expect(n.anchor.assetId).toBe(a.id);
+  expect(n.anchor.x).toBeCloseTo(5, 1); expect(n.anchor.z).toBeCloseTo(-2, 2);
+  await expect.poll(async () => off((await mark(page, n.id)).at, xyz(n))).toBeLessThan(0.001);
+});
+
+test('a saved note goes along when its model changes its options and its place at once', async ({ page, request }) => {
+  const { project, a, onA, onB } = await scene(page, request, 'note-reload-saved');
+  await change(request, project, a, { options: { again: 1 }, transform: A1 });
+  await waitDrawn(page, a.id, middle(A1));
+  await moreFrames(page, 15);
+  const want = follow(TOP, A0, A1), last = (await drawnFrames(page)).at(-1);
+  expect(off(last.notes[onA.id], want)).toBeLessThan(0.001);
+  expect(off(last.notes[onB.id], xyz(onB))).toBeLessThan(0.001);
+  expect(off(xyz(await stored(request, project, onA.id)), want)).toBeLessThan(0.001);
+});
+
+test('a fetch that hangs after a reconnect is given up after three seconds and tried again', async ({ page, request }) => {
+  const c = await cuttable(page), s = await scene(page, request, 'note-fetch-hangs');
+  await c.cut();
+  await change(request, s.project, s.a, { transform: { ...A0, x: 0.5 } });
+  const asked = []; await page.route(projectUrl(s.project), (r) => { asked.push(Date.now()); return asked.length === 1 ? undefined : r.continue(); });
+  c.block = false;
+  await expect.poll(() => asked.length, { timeout: 25_000 }).toBe(2);
+  expect(asked[1] - asked[0]).toBeGreaterThan(3000); expect(asked[1] - asked[0]).toBeLessThan(5500);
+  await bothAt(page, request, s, 0.5);
+});
+
+test('the page hears of notes again when, during a reconnect\'s fetch, the project was left and picked again and that opening failed', async ({ page, request }) => {
+  const c = await cuttable(page), s = await scene(page, request, 'note-deaf');
+  const other = await (await request.post(`${API}/api/projects`, { data: { name: 'note-deaf-other' } })).json();
+  let asked = 0, go; const held = new Promise((r) => { go = r; });
+  await page.route(projectUrl(other), async (r) => { await new Promise((done) => setTimeout(done, 300)); await r.continue().catch(() => {}); });
+  await c.cut();
+  await page.evaluate(() => fetch('/api/projects').then((r) => r.json()));
+  await page.route(projectUrl(s.project), async (r) => { const n = ++asked; if (n === 1) { const res = await r.fetch(); await held; return r.fulfill({ response: res }); } return n === 2 ? r.abort() : r.continue(); });
+  c.block = false;
+  await expect.poll(() => asked, { timeout: 20_000 }).toBe(1);     // the reconnect's fetch is running
+  await page.evaluate(([a, b]) => { const x = document.querySelector('#project'); for (const id of [b, a]) { x.value = id; x.dispatchEvent(new Event('change')); } }, [s.project.id, other.id]);
+  await expect.poll(() => asked).toBe(2);                    // the opening's, which fails
+  go();
+  await page.waitForTimeout(300);
+  const fresh = await leave(request, s.project, [1.2, 1.2, -3]);
+  await page.waitForFunction((id) => window.__glossy.markers.has(id), fresh.id, { timeout: 8000 });
+  expect(await page.evaluate(() => window.__glossy.project.id)).toBe(s.project.id);
+  await bothAt(page, request, s, -0.8);
+  expect(asked).toBeLessThan(6);
 });

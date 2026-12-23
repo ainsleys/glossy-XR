@@ -26,6 +26,7 @@ export function carryDirection(d, from, to) {
 /**
  * The point {x, y, z} after the model it is on went from transform `from` to transform `to`. The same point when the
  * model does not move, or when either transform is empty: a model that was never placed has no place to carry a point from.
+ * Also when the numbers overflow (a scale of 1e-310): a point left behind is better than none, and the database takes none.
  */
 export function carry(p, from, to) {
   if (!isPlaced(from) || !isPlaced(to)) return { x: p.x, y: p.y, z: p.z };
@@ -35,5 +36,5 @@ export function carry(p, from, to) {
   const d = [p.x - o[0], p.y - o[1], p.z - o[2]];
   const local = [0, 1, 2].map((i) => k * (A[0][i] * d[0] + A[1][i] * d[1] + A[2][i] * d[2]));   // the transpose of a rotation undoes it
   const [x, y, z] = [0, 1, 2].map((i) => n[i] + B[i][0] * local[0] + B[i][1] * local[1] + B[i][2] * local[2]);
-  return { x, y, z };
+  return [x, y, z].every(Number.isFinite) ? { x, y, z } : { x: p.x, y: p.y, z: p.z };
 }

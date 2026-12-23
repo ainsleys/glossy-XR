@@ -146,3 +146,16 @@ test('a relayed presence carries the id of the socket that sent it, also when th
   sender.emit('presence', { id: other.id, x: 1 });
   assert.deepEqual(await relayed, { id: sender.id, x: 1 });
 });
+
+test('a join without notes puts the client in the room and sends no list; a plain join sends it', async () => {
+  const socket = await connect();
+  let lists = 0; socket.on('annotation:all', () => { lists++; });
+  socket.emit('join', { project: projectId, notes: false });
+  await new Promise((r) => setTimeout(r, 200));
+  const said = next(socket, 'control');
+  await fetch(`${base}/api/projects/${projectId}/control`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'say', args: { text: 'hello' } }) });
+  assert.equal((await said).args.text, 'hello');
+  assert.equal(lists, 0);
+  await join(socket);
+  assert.equal(lists, 1);
+});

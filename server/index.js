@@ -29,6 +29,8 @@ import { createSpeaker, SPEECH_MAX_CHARS } from './speech.js';
 import { parseNearObjects } from '../shared/name-words.js';
 import { carry, isPlaced } from '../shared/transform.js';
 import { applyWords } from './words.js';
+import { parseMeta, StepError } from './steps.js';
+import { createModelFiles, gatherGltf } from './models.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
 import { checkProposals, reviewOf, statsOf, labelOf, createCutter } from './proposals.js';
@@ -197,7 +199,7 @@ function validateAnnotation(body, projectId) {
   if (!author) errors.push('author is required');
   const layer = String(body.layer || '').trim().slice(0, 120) || 'default';
   const objectId = body.objectId ? String(body.objectId).slice(0, 200) : undefined;
-  const onAsset = (id) => (typeof id === 'string' && id && db.assets.get(projectId, id) ? id : null);   // the asset a point lies on, when the project has it
+  const onAsset = (id) => (typeof id === 'string' && id && db.assets.getKept(projectId, id) ? id : null);   // the asset a point lies on, when the project has it; also a removed one, which may come back with its notes
   const assetId = onAsset(body.assetId);
   const consent = body.consent === 'true' || body.consent === true;
   if (!consent) errors.push('consent must be true');
@@ -228,7 +230,7 @@ function validateAnnotation(body, projectId) {
   let at = { x, y, z };
   try {
     const measured = body.assetTransforms ? JSON.parse(body.assetTransforms) : {};
-    const place = (id, p) => (id && Object.hasOwn(measured, id) ? { ...p, ...carry(p, sanitizeTransform(measured[id]), db.assets.get(projectId, id).transform) } : p);
+    const place = (id, p) => (id && Object.hasOwn(measured, id) ? { ...p, ...carry(p, sanitizeTransform(measured[id]), db.assets.getKept(projectId, id).transform) } : p);
     if (!errors.length) { at = place(assetId, at); nearObjects = nearObjects.map((o) => place(o.assetId, o)); }
   } catch (e) { console.warn(`annotation in project ${projectId}: assetTransforms ignored (${e.message})`); }   // the points then stay as sent
   const prompt = body.prompt ? String(body.prompt).trim().slice(0, 500) : null;
@@ -252,6 +254,12 @@ const io = new SocketServer(server, { cors: { origin: true }, maxHttpBufferSize:
 
 app.use('/audio', express.static(AUDIO_DIR, { maxAge: '1h' }));
 // max-age 0: a re-uploaded file keeps its name, so browsers must revalidate (the ETag changes) instead of showing yesterday's model for a day
+const modelFiles = createModelFiles({ dir: MODEL_DIR, assets: db.assets });
+app.use('/models', (req, res, next) => {
+  let at; try { at = decodeURIComponent(req.path); } catch { return next(); }   // express.static answers a malformed address
+  if (modelFiles.heldBack(at)) return res.status(404).end();
+  next();
+});
 app.use('/models', express.static(MODEL_DIR, { maxAge: 0, setHeaders: (res, p) => {
   if (p.endsWith('.gltf')) res.setHeader('Content-Type', 'model/gltf+json');
   if (p.endsWith('.glb')) res.setHeader('Content-Type', 'model/gltf-binary');
@@ -278,8 +286,11 @@ const audioUpload = multer({
 
 const modelUpload = multer({
   storage: multer.diskStorage({
+    // A folder for each upload, so that two uploads with one file name do not share a file. The names inside stay as they
+    // were, because a model names its sidecars by them.
     destination: (req, _file, cb) => {
-      const dir = path.join(MODEL_DIR, req.params.id);
+      req.uploadId ||= randomUUID().slice(0, 8);
+      const dir = path.join(MODEL_DIR, req.params.id, req.uploadId);
       fs.mkdirSync(dir, { recursive: true });
       cb(null, dir);
     },
@@ -360,32 +371,49 @@ app.delete('/api/projects/:id', projectOr404, async (req, res) => {
 // upload: field "model" (the main file) plus optional sidecar files in "files" and an optional "transform" (JSON text)
 app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: 'model', maxCount: 1 }, { name: 'files', maxCount: 50 }]), (req, res) => {
   const main = req.files?.model?.[0];
-  if (!main) return res.status(400).json({ error: 'file is required (' + Object.keys(MODEL_TYPES).join(' ') + ')' });
+  const refuse = (error) => {                                      // a refused upload leaves no file
+    if (req.uploadId) modelFiles.dropUpload(req.params.id, req.uploadId);
+    res.status(400).json({ error });
+  };
+  if (!main) return refuse('file is required (' + Object.keys(MODEL_TYPES).join(' ') + ')');
   const type = MODEL_TYPES[path.extname(main.originalname).toLowerCase()];
-  if (!type) return res.status(400).json({ error: 'unsupported asset type' });
+  if (!type) return refuse('unsupported asset type');
   const options = {};
   if (type === 'image' && req.body?.mode) options.mode = req.body.mode === 'sphere' ? 'sphere' : 'plane';
   let transform = {};                                              // without the field, the page that shows the asset first places it
   if (req.body?.transform !== undefined) {
     try { transform = JSON.parse(req.body.transform); } catch { transform = null; }
-    if (!transform || typeof transform !== 'object' || Array.isArray(transform)) return res.status(400).json({ error: 'transform must be a JSON object such as {"x":1,"y":0,"z":-2}' });
+    if (!transform || typeof transform !== 'object' || Array.isArray(transform)) return refuse('transform must be a JSON object such as {"x":1,"y":0,"z":-2}');
     transform = sanitizeTransform(transform);
+  }
+  let meta;
+  try { meta = parseMeta(req.body?.step); } catch (e) { return refuse(e.message); }
+  const name = (typeof req.body?.name === 'string' && req.body.name.trim().slice(0, 120)) || main.originalname;
+  const sent = [main, ...(req.files?.files || [])], names = sent.map((f) => f.filename);
+  const twice = names.find((n, i) => names.findIndex((m) => m.toLowerCase() === n.toLowerCase()) !== i);   // the second took the place of the first
+  if (twice) return refuse(`two files of this upload are called ${twice}: they are stored side by side, so each needs a name of its own`);
+  let files;                                                       // of a .gltf: how many files it names, and which of them were not sent
+  if (/\.gltf$/i.test(main.filename)) {
+    const text = fs.readFileSync(main.path, 'utf8'), g = gatherGltf(text, names, safeName);
+    if (g?.clash) return refuse(`the model names two files called ${g.clash} in different folders: they are stored side by side, so each needs a name of its own`);
+    if (g && g.text !== text) fs.writeFileSync(main.path, g.text);
+    files = g?.files;
   }
   // Sidecars are stored flat next to the model, so point MTL texture references
   // at bare file names (archives often use textures/foo.png).
-  for (const f of [main, ...(req.files?.files || [])]) {
+  for (const f of sent) {
     if (!/\.mtl$/i.test(f.filename)) continue;
     const mtl = fs.readFileSync(f.path, 'utf8').replace(/^(\s*map_\w+|\s*bump|\s*disp|\s*decal|\s*refl)(\s+(?:-\S+\s+\S+\s+)*)(.*?)$/gm,
       (_m, key, opts, file) => `${key}${opts || ' '}${safeName(file.trim().split(/[\\/]/).pop())}`);
     fs.writeFileSync(f.path, mtl);
   }
-  const asset = db.assets.create(req.params.id, { url: `/models/${req.params.id}/${main.filename}`, type, name: main.originalname, transform, options });
-  io.emit('project:updated', db.projects.get(req.params.id));
-  res.status(201).json(asset);
+  const { asset, step } = db.steps.add(req.params.id, { url: `/models/${req.params.id}/${req.uploadId}/${main.filename}`, type, name, transform, options }, meta);
+  sendChange(req.params.id, step);
+  res.status(201).json({ ...asset, step: brief(step), ...(files ? { files } : {}) });
 });
 app.get('/api/projects/:id/assets', projectOr404, (req, res) => res.json(db.assets.list(req.params.id)));
 app.patch('/api/projects/:id/assets/:aid', projectOr404, (req, res) => {
-  const patch = {};
+  const meta = parseMeta(req.body?.step), patch = {};
   if (req.body?.name !== undefined) patch.name = String(req.body.name).trim().slice(0, 120);
   if (req.body?.transform !== undefined) {
     const placed = isPlaced(db.assets.get(req.params.id, req.params.aid)?.transform);
@@ -395,27 +423,70 @@ app.patch('/api/projects/:id/assets/:aid', projectOr404, (req, res) => {
   if (req.body?.options !== undefined && typeof req.body.options === 'object') patch.options = req.body.options;
   if (req.body?.visible !== undefined) patch.visible = !!req.body.visible;
   if (req.body?.sort !== undefined) patch.sort = Number(req.body.sort) || 0;
-  if (req.body?.ifUnplaced === true && !Object.keys(patch).length) {     // nothing to change, so nobody is told
+  if (req.body?.ifUnplaced === true && !Object.keys(patch).length) {     // nothing to change, so nobody is told and no step is written
     const cur = db.assets.get(req.params.id, req.params.aid);
-    return cur ? res.json(cur) : res.status(404).json({ error: 'asset not found' });
+    return cur ? res.json({ ...cur, step: null }) : res.status(404).json({ error: 'asset not found' });
   }
-  const moved = [];
-  const a = db.assets.update(req.params.id, req.params.aid, patch, moved);
-  if (!a) return res.status(404).json({ error: 'asset not found' });
-  io.emit('project:updated', db.projects.get(req.params.id));
-  sendNotes(req.params.id, moved);                                 // after the asset's own change: a page reads a note's place against the transform it last heard
-  res.json(a);
+  const done = db.steps.change(req.params.id, req.params.aid, patch, meta);
+  if (!done) return res.status(404).json({ error: 'asset not found' });
+  sendChange(req.params.id, done.step, done.moved);
+  res.json({ ...done.asset, step: brief(done.step) });
 });
 app.delete('/api/projects/:id/assets/:aid', projectOr404, async (req, res) => {
-  const gone = db.assets.remove(req.params.id, req.params.aid);
-  if (!gone) return res.status(404).end();
-  const others = db.assets.list(req.params.id).some((a) => a.url === gone.url);
-  if (!others) await fsp.unlink(path.join(MODEL_DIR, req.params.id, path.basename(gone.url))).catch(() => {});
-  io.emit('project:updated', db.projects.get(req.params.id));
-  sendNotes(req.params.id, db.annotations.onAsset(req.params.id, req.params.aid));   // they stay, now marked with anchor.itemGone
-  res.status(204).end();
+  const purge = req.query.purge === '1';                           // for good, with its file; else it is kept, so that the removal can be taken back
+  const done = db.steps.remove(req.params.id, req.params.aid, parseMeta(req.body?.step), { purge });
+  if (!done) return res.status(404).json({ error: 'asset not found' });
+  sendChange(req.params.id, done.step, db.annotations.onAsset(req.params.id, req.params.aid));   // the notes stay, now marked with anchor.itemGone
+  if (purge) await modelFiles.finish([done.asset]);
+  res.json({ step: brief(done.step) });
 });
-const sendNotes = (projectId, ids) => { for (const id of ids) io.to(projectId).emit('annotation:updated', db.annotations.get(projectId, id)); };
+/** What was removed is kept for a day (server/steps.js). Looked at now, and then every hour. */
+async function clearOld() {
+  try { db.steps.clearOld(); } catch (e) { console.warn(`models: ${e.message}`); }
+  await modelFiles.finish();                                       // also what an earlier run, or a server that was stopped, did not finish
+}
+clearOld();
+setInterval(clearOld, 60 * 60 * 1000).unref();
+const brief = (step) => step && { n: step.n, at: step.at };
+/**
+ * Tell the pages about a change: the project, with the step's number and item for the page that reports when it drew it;
+ * then the notes that moved, came or went, because a page reads a note's place against the transform it last heard; then
+ * the step itself.
+ */
+function sendChange(projectId, step, notes = []) {
+  io.emit('project:updated', db.projects.get(projectId), step ? { n: step.n, item: step.item, hides: !!step.before?.visible && step.after?.visible === false } : undefined);
+  for (const id of notes) io.to(projectId).emit('annotation:updated', db.annotations.get(projectId, id));
+  if (step) io.to(projectId).emit('step', step);
+}
+
+// steps (server/steps.js): what happened to the room, in order, with a program's own steps between them
+app.get('/api/projects/:id/steps', projectOr404, (req, res) => {
+  const given = req.query.after ?? '0', after = Number(given);
+  if (typeof given !== 'string' || !/^\d{1,15}$/.test(given)) return res.status(400).json({ error: 'after must be the number of a step' });
+  res.json(db.steps.list(req.params.id, after));
+});
+app.post('/api/projects/:id/steps', projectOr404, async (req, res) => {
+  const { step, cleared } = db.steps.post(req.params.id, req.body);
+  io.to(req.params.id).emit('step', step);                         // before the files are deleted: the messages keep the order of the numbers
+  await modelFiles.finish(cleared);
+  res.status(201).json(brief(step));
+});
+app.post('/api/projects/:id/steps/header', projectOr404, (req, res) => res.status(201).json(db.steps.header(req.params.id, req.body)));
+app.post('/api/projects/:id/steps/undo', projectOr404, (req, res) => {
+  const { step, notes } = db.steps.undo(req.params.id, req.body ?? {});
+  sendChange(req.params.id, step, notes);
+  res.status(201).json(step);
+});
+app.post('/api/projects/:id/steps/:n/drawn', projectOr404, (req, res) => {   // from a page: when it first drew this change
+  const t = db.steps.drawn(req.params.id, Number(req.params.n), req.body);
+  if (t === undefined) return res.status(404).json({ error: 'no such change' });
+  res.json({ t });
+});
+app.get('/api/projects/:id/steps.jsonl', projectOr404, (req, res) => {
+  const lines = db.steps.session(req.params.id, req.query.session ? String(req.query.session) : undefined);
+  if (!lines) return res.status(404).json({ error: req.query.session ? 'no header names this session' : 'no header was posted' });
+  res.type('application/x-ndjson').send(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+});
 
 function sanitizeTransform(t) {
   if (!t || typeof t !== 'object' || Object.keys(t).length === 0) return {};   // {} means "not set yet": client auto-fits on first load
@@ -655,7 +726,11 @@ app.post('/api/projects/:id/chat', projectOr404, (req, res) => {
 });
 app.post('/api/projects/:id/chat/audio', projectOr404, audioUpload.single('audio'), (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'audio file is required' });
-  const row = db.chat.add(req.params.id, { session: req.body?.session ? String(req.body.session).slice(0, 40) : null, role: 'visitor', text: '', audioUrl: `/audio/${req.file.filename}`, status: transcriber.enabled ? 'pending' : 'failed' });
+  // Where the voice began and its last sound, in page time. Times that make no sense are left out: they must not cost the message.
+  const ms = (v) => (typeof v === 'string' && v.trim() && Number(v) >= 0 && Number.isFinite(Number(v)) ? Number(v) : null);
+  let t0 = ms(req.body?.t0), t1 = ms(req.body?.t1);
+  if (t0 === null || t1 === null || t1 < t0) t0 = t1 = null;
+  const row = db.chat.add(req.params.id, { t0, t1, session: req.body?.session ? String(req.body.session).slice(0, 40) : null, role: 'visitor', text: '', audioUrl: `/audio/${req.file.filename}`, status: transcriber.enabled ? 'pending' : 'failed' });
   io.to(req.params.id).emit('chat', row);
   res.status(202).json(row);
   if (!transcriber.enabled) return;
@@ -738,7 +813,7 @@ if (process.env.NODE_ENV === 'production') {
 
 // multer and other errors as JSON
 app.use((err, _req, res, _next) => {
-  const code = err.code === 'LIMIT_FILE_SIZE' || err.type === 'entity.too.large' ? 413 : 500;
+  const code = err.code === 'LIMIT_FILE_SIZE' || err.type === 'entity.too.large' ? 413 : err instanceof StepError || err.type === 'entity.parse.failed' ? err.status : 500;
   res.status(code).json({ error: err.message || 'server error' });
 });
 
@@ -755,7 +830,7 @@ io.on('connection', (socket) => {
     for (const r of socket.rooms) if (r !== socket.id) socket.leave(r);
     if (!db.projects.get(project)) return socket.emit('error:project', { project });
     socket.join(project);
-    socket.emit('annotation:all', db.annotations.list(project));
+    if (msg.notes !== false) socket.emit('annotation:all', db.annotations.list(project));   // a page whose models may be out of date asks for the notes when they are not
   });
   on('presence', (p) => {
     if (!p || Object.getPrototypeOf(p) !== Object.prototype) return;   // plain objects only: a text would be spread into one key per character

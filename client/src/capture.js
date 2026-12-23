@@ -434,9 +434,10 @@ function updateTalk(now) {
 // clip that heard it goes on as the message, so the first words, which came before the voice was known to be one, are
 // in it. From here the message flow takes over: updateMessage ends it at a pause of TALK_STOP_MS and endMessage sends it.
 function listeningToMessage(now) {
+  const t0 = voiced.t0 || sess.above || now, t1 = voiced.t1 || now;   // the voice began before it was known to be one
   poseStop(); handTrace.stop(); resetRecordingUi(); voicedReset();
   if (cursor.userData.kind) cursorAs(null);
-  messaging = { startedAt: now, via: 'talk' }; msgQuiet = 0;
+  messaging = { startedAt: now, via: 'talk', t0, t1 }; msgQuiet = 0;
   chatPanel.unread = 0;
   recStatusBase = T('status.listening'); recSecs = -1;
   setStatus(recStatusBase);
@@ -464,7 +465,7 @@ async function beginMessage() {
 }
 async function endMessage() {
   if (!messaging) return;
-  const started = messaging.startedAt; messaging = null;
+  const { t0, t1 } = messaging; messaging = null;               // where the voice began and its last sound, page time; the pause that ended the message is not in them
   showChat();                                                   // the panel stays up while the message is stopped and sent
   const clip = await recorder.stop();
   if (!clip) {   // under 300 ms (a second pinch right after the first, as happens) or nothing in it: logged, not sent. The
@@ -477,7 +478,7 @@ async function endMessage() {
   chatPanel.messages.push(local); showChat();
   say('status.sent', {}, { hold: 1500 });
   try {
-    const row = await chatApi.sendAudio(project.id, clip.blob, { session: log.session });
+    const row = await chatApi.sendAudio(project.id, clip.blob, { session: log.session, ...(t0 === undefined ? {} : { t0: Math.round(t0), t1: Math.round(t1) }) });
     Object.assign(local, row, { mine: true });
     log('chat:sent', { id: row.id, ms: clip.durationMs });
   } catch (e) { local.status = 'failed'; say('status.messageFailed', { error: e.message }, { hold: 3000 }); }
@@ -491,6 +492,7 @@ function updateMessage(now) {
   // (sess.vStop); a fixed level never saw a pause in a noisy room. It is also capped at TALK_MSG_MAX_MS: it is sent,
   // and a voice that goes on begins the next message as soon as the always-on recording listens again.
   const talk = messaging.via === 'talk', stop = talk ? Math.max(VOICE_STOP, sess.vStop) : VOICE_STOP;
+  if (lvl >= stop) { messaging.t0 ??= now; messaging.t1 = now; }
   if (talk && now - messaging.startedAt > TALK_MSG_MAX_MS) { log('chat:cap', { ms: Math.round(now - messaging.startedAt) }); endMessage(); return; }
   if (lvl < stop) { if (!msgQuiet) msgQuiet = now; else if (now - msgQuiet > (talk ? TALK_STOP_MS : MSG_STOP_MS) && now - messaging.startedAt > MSG_MIN_MS) endMessage(); }
   else msgQuiet = 0;
