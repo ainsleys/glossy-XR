@@ -25,7 +25,8 @@ async function opened(page, request, name) {
   return { project, first };
 }
 /** The time is that of the first frame for which `is` holds: after the frame before it, and not after the frame itself. */
-function isFirst(frames, is, t) {
+async function isFirst(page, is, t, from = 0) {
+  const frames = (await drawnFrames(page)).slice(from);     // read after the report has come
   const i = frames.findIndex(is);
   expect(i).toBeGreaterThan(0);
   expect(t, `frame ${i} of ${frames.length}`).toBeGreaterThan(frames[i - 1].t);
@@ -38,7 +39,7 @@ test('the time of each change is that of the first frame that shows it: added, m
   const clear = () => page.evaluate(() => { window.__drawn = window.__drawn.slice(-1); });
   await clear();
   const b = await add(request, project.id, 'b.obj', boxObj(), at({ x: -1.2 }));
-  const drawn = (is) => async (n) => { const t = await reported(request, project, n); await moreFrames(page, 3); isFirst(await drawnFrames(page), is, t); await clear(); };
+  const drawn = (is) => async (n) => { const t = await reported(request, project, n); await moreFrames(page, 3); await isFirst(page, is, t); await clear(); };
   const atX = (x) => drawn((f) => near(f.drawn[b.id], middle({ x }))), gone = drawn((f) => !f.drawn[b.id]);
   await atX(-1.2)(2);
   await atX(1.2)(await change(request, project, b, { transform: T({ x: 1.2 }) }));
@@ -65,23 +66,23 @@ test('no time is given before the change is really drawn: not while the file loa
   expect((await steps(request, project)).slice(1).map((s) => s.t)).toEqual([null, null]);
   release();
   const t = await reported(request, project, 2);
-  isFirst(await drawnFrames(page), (f) => f.drawn[slow.id], t);
+  await isFirst(page, (f) => f.drawn[slow.id], t);
   await moreFrames(page, 10);
   expect((await steps(request, project))[2].t).toBeNull();
   await aimCamera(page, [0, 1.6, 2], [0, 0.6, 8]);         // the person turns round
-  isFirst(await drawnFrames(page), (f) => f.drawn[behind.id], await reported(request, project, 3));
+  await isFirst(page, (f) => f.drawn[behind.id], await reported(request, project, 3));
 });
 
 test('a move that another one replaced before any frame showed it has no time', async ({ page, request }) => {
   const { project, first } = await opened(page, request, 'steps-replaced');
   // both messages reach the page in one go, between two frames
-  await page.evaluate(() => { const loop = window.__glossy.renderer; window.__loop = null; const raf = window.requestAnimationFrame; window.requestAnimationFrame = (f) => { window.__loop = f; return 0; }; window.__resume = () => { window.requestAnimationFrame = raf; raf(window.__loop); }; void loop; });
+  await page.evaluate(() => { window.__loop = null; const raf = window.requestAnimationFrame; window.requestAnimationFrame = (f) => { window.__loop = f; return 0; }; window.__resume = () => { window.requestAnimationFrame = raf; raf(window.__loop); }; });
   await page.waitForFunction(() => window.__loop, null, { polling: 50 });
   await change(request, project, first, { transform: T({ x: 0.5 }) });
   await change(request, project, first, { transform: T({ x: 1 }) });
   await page.waitForFunction((id) => window.__glossy.loaded.get(id).group.position.x === 1, first.id, { polling: 50 });
   await page.evaluate(() => window.__resume());
-  isFirst(await drawnFrames(page), (f) => near(f.drawn[first.id], middle({ x: 1 })), await reported(request, project, 3));
+  await isFirst(page, (f) => near(f.drawn[first.id], middle({ x: 1 })), await reported(request, project, 3));
   await page.waitForTimeout(300);
   expect((await steps(request, project))[1].t).toBeNull();
 });
@@ -101,25 +102,26 @@ test('of two open pages the one that the newest header names gives the time', as
     await who.bringToFront();
     const from = await who.evaluate(() => window.__drawn.length - 1);
     const n = await change(request, project, first, { transform: T({ x }) }), t = await reported(request, project, n);
-    isFirst((await drawnFrames(who)).slice(from), (f) => near(f.drawn[first.id], middle({ x })), t);   // the two pages' clocks began seconds apart
+    await isFirst(who, (f) => near(f.drawn[first.id], middle({ x })), t, from);   // the two pages' clocks began seconds apart
   }
 });
 
-test('the page says which changes are its own: its first fit, and what the person does in its panel, timed when she saw it', async ({ page, request }) => {
+test('the page says which changes are its own: its first fit, and what the person does in its panel, timed when it was seen', async ({ page, request }) => {
   const { project, first } = await opened(page, request, 'steps-own');
   const fitted = await add(request, project.id, 'fitted.obj', boxObj());
   const t = await reported(request, project, 3);
   expect((await steps(request, project)).slice(1).map((s) => [s.kind, s.who, s.item, s.before?.pos ?? null])).toEqual([['add', 'agent', fitted.id, null], ['move', 'page', fitted.id, null]]);
   expect(t).toBe((await steps(request, project))[1].t);     // drawn for the first time at the fitted place
-  // she drags the first model, looks at it, and saves half a second later
-  await page.evaluate((id) => { [...document.querySelectorAll('#assetList .name')].find((e) => e.textContent === 'first.obj').click(); const x = document.querySelector('#tX'); x.value = '0.6'; x.dispatchEvent(new Event('input')); void id; }, first.id);
+  // the first model is moved in the panel, looked at, and saved half a second later
+  await page.evaluate(() => { [...document.querySelectorAll('#assetList .name')].find((e) => e.textContent === 'first.obj').click(); const x = document.querySelector('#tX'); x.value = '0.6'; x.dispatchEvent(new Event('input')); });
   await page.waitForTimeout(500);
   const clicked = await page.evaluate(() => { document.querySelector('#saveTransform').click(); return performance.now(); });
   const moved = await reported(request, project, 4);
-  isFirst(await drawnFrames(page), (f) => near(f.drawn[first.id], middle({ x: 0.6 })), moved);
+  await isFirst(page, (f) => near(f.drawn[first.id], middle({ x: 0.6 })), moved);
   expect(moved).toBeLessThan(clicked - 300);
+  const shownUntil = await page.evaluate(() => window.__drawn.length - 1);
   await page.evaluate(() => { const b = document.querySelector('#assetList .selected .vis'); b.checked = false; b.dispatchEvent(new Event('change')); });
-  isFirst(await drawnFrames(page), (f) => !f.drawn[first.id], (await reported(request, project, 5)));
+  await isFirst(page, (f) => !f.drawn[first.id], await reported(request, project, 5), shownUntil);
   await page.evaluate(() => document.querySelector('#assetList .selected .del').click());
   await reported(request, project, 6);
   expect((await steps(request, project)).slice(3).map((s) => [s.kind, s.who])).toEqual([['move', 'her'], ['hide', 'her'], ['remove', 'her']]);
