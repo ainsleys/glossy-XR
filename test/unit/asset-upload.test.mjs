@@ -110,3 +110,22 @@ test('a placed asset cannot be made unplaced, which would leave its notes behind
   assert.equal((await list()).find((a) => a.id === placed.id).transform.x, 2);
   assert.equal((await patch(fresh.id, { transform: {} })).status, 200);
 });
+
+test('a transform whose arithmetic overflows never costs the note or a near object: the points stay as sent', async () => {
+  const a = (await upload(JSON.stringify(T({ x: 5 })))).body, b = (await upload(JSON.stringify(T({ x: -5, rotY: 90 })))).body;
+  const nearObjects = JSON.stringify([{ objectId: 'lamp', assetId: b.id, angle: 3, x: 1, y: 1, z: 1 }]);
+  for (const odd of [{ scale: 1e-310, x: 1 }, { x: -1.7e308, z: 1.7e308, rotY: 45, scale: 0.1 }]) {
+    const n = await note({ assetId: a.id, nearObjects, assetTransforms: JSON.stringify({ [a.id]: odd, [b.id]: odd }) });
+    close(n.anchor, 1, 1, 0); close(n.nearObjects[0], 1, 1, 1);
+  }
+  // one of the two is odd: the other point is carried
+  const n = await note({ assetId: a.id, nearObjects, assetTransforms: JSON.stringify({ [a.id]: T({ x: 1 }), [b.id]: { scale: 1e-310 } }) });
+  close(n.anchor, 5, 1, 0); close(n.nearObjects[0], 1, 1, 1);
+});
+
+test('an asset with a note on it takes such a transform, and the note keeps a place', async () => {
+  const a = (await upload(JSON.stringify(T({ x: 5, scale: 1e-310 })))).body, n = await note({ assetId: a.id });
+  assert.equal((await patch(a.id, { transform: T({ x: 6 }) })).status, 200);
+  const kept = (await (await fetch(assets.replace('/assets', '/annotations'))).json()).find((r) => r.id === n.id);
+  close(kept.anchor, 1, 1, 0);
+});
