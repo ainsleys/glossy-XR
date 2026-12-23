@@ -195,7 +195,7 @@ An asset is one file in the scene (`GET /api/projects/:id/assets`, or embedded i
 | `options` | object | never | Per-asset options; `{}` for anything but an image. |
 | `options.mode` | string | absent except on an image | `plane`, or `sphere` for a 360 panorama. |
 
-A removed asset is in no list, and its file does not answer. Its row and its file are kept, so that the removal can be taken back, until the session's `end` step or for 24 hours, whichever comes first, or until `DELETE …?purge=1`. Notes on it stay, with `anchor.itemGone`.
+A removed asset is in no list, and its file does not answer. Its row and its file are kept, so that the removal can be taken back, until any `end` step in the project or for 24 hours, whichever comes first, or until `DELETE …?purge=1`. Notes on it stay, with `anchor.itemGone`.
 
 ## Steps
 

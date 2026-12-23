@@ -3,7 +3,7 @@
 // a session can be read afterwards. A program that changes the room on somebody's words adds steps of its own (what was
 // heard, said, asked) and a header; they are numbered with the rest. docs/SCHEMA.md describes the records.
 //
-// What a program removes can be brought back until the session's `end` step or for 24 hours, whichever comes first; while it
+// What a program removes can be brought back until any `end` step in the project or for 24 hours, whichever comes first; while it
 // is removed its file does not answer (server/models.js); after that it is deleted for good.
 import { isPlaced } from '../shared/transform.js';
 import { WHO } from '../shared/who.js';
