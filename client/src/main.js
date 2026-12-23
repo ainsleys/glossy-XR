@@ -612,8 +612,14 @@ async function catchUp(id) {
   }
 }
 
+let opening = 0;                     // goes up with every opening
 async function openProject(id) {
-  let p; do p = await fetchProject(id); while (!p);
+  const mine = ++opening;
+  let p;
+  do {
+    p = await fetchProject(id);
+    if (mine !== opening) return;                           // another opening came after this one, also one of the same project: that one goes on
+  } while (!p);                                             // a reconnect's fetch overtook this one's: ask again, and that one's answer no longer counts
   project = p;
   forgetHeld();                                             // a held line about the project that was open
   hud.project.value = id;

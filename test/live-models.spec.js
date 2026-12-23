@@ -225,3 +225,23 @@ test('a save that hangs holds back the next one only for a while', async ({ page
   await waitDrawn(page, first.id, [0.4, 0.3, -3]);
   go();
 });
+
+test('a project opened twice at once is asked for twice, not over and over, and is open and drawn; of two projects the last one asked for stays', async ({ page, request }) => {
+  const { project } = await withFirst(page, request, 'live-open-twice');
+  const other = await (await request.post(`${API}/api/projects`, { data: { name: 'live-open-other' } })).json();
+  const box = await add(request, other.id, 'box.obj', boxObj(), at(LEFT));
+  let asked = 0; await page.route(new RegExp(`/api/projects/${other.id}$`), async (r) => { asked++; await r.continue(); });
+  const open = (from, to) => request.post(`${API}/api/projects/${from.id}/control`, { data: { action: 'project', args: { id: to.id } } });
+  await Promise.all([open(project, other), open(project, other)]);
+  await page.waitForFunction((id) => window.__glossy.project.id === id && window.__glossy.loaded.size === 1, other.id);
+  await aimCamera(page, [0, 1.6, 2], [0, 0.6, -3]);
+  await waitDrawn(page, box.id, middle(LEFT));
+  await page.waitForTimeout(1500);
+  expect(asked).toBeLessThanOrEqual(2);
+  // back to the first and at once to the other again: the first one's slow answer must not win
+  await page.route(new RegExp(`/api/projects/${project.id}$`), async (r) => { await new Promise((done) => setTimeout(done, 800)); await r.continue(); });
+  await page.evaluate(([a, b]) => { const s = document.querySelector('#project'); for (const id of [a, b]) { s.value = id; s.dispatchEvent(new Event('change')); } }, [project.id, other.id]);
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(() => window.__glossy.project.id)).toBe(other.id);
+  await waitDrawn(page, box.id, middle(LEFT));
+});
