@@ -29,6 +29,7 @@ import { createSpeaker, SPEECH_MAX_CHARS } from './speech.js';
 import { parseNearObjects } from '../shared/name-words.js';
 import { carry, isPlaced } from '../shared/transform.js';
 import { applyWords } from './words.js';
+import { parseMeta, StepError } from './steps.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
 import { checkProposals, reviewOf, statsOf, labelOf, createCutter } from './proposals.js';
@@ -378,6 +379,9 @@ app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: '
     if (!transform || typeof transform !== 'object' || Array.isArray(transform)) return refuse('transform must be a JSON object such as {"x":1,"y":0,"z":-2}');
     transform = sanitizeTransform(transform);
   }
+  let meta;
+  try { meta = parseMeta(req.body?.step); } catch (e) { return refuse(e.message); }
+  const name = (typeof req.body?.name === 'string' && req.body.name.trim().slice(0, 120)) || main.originalname;
   // Sidecars are stored flat next to the model, so point MTL texture references
   // at bare file names (archives often use textures/foo.png).
   for (const f of [main, ...(req.files?.files || [])]) {
@@ -386,13 +390,13 @@ app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: '
       (_m, key, opts, file) => `${key}${opts || ' '}${safeName(file.trim().split(/[\\/]/).pop())}`);
     fs.writeFileSync(f.path, mtl);
   }
-  const asset = db.assets.create(req.params.id, { url: `/models/${req.params.id}/${req.uploadId}/${main.filename}`, type, name: main.originalname, transform, options });
-  io.emit('project:updated', db.projects.get(req.params.id));
-  res.status(201).json(asset);
+  const { asset, step } = db.steps.add(req.params.id, { url: `/models/${req.params.id}/${req.uploadId}/${main.filename}`, type, name, transform, options }, meta);
+  sendChange(req.params.id, step);
+  res.status(201).json({ ...asset, step: brief(step) });
 });
 app.get('/api/projects/:id/assets', projectOr404, (req, res) => res.json(db.assets.list(req.params.id)));
 app.patch('/api/projects/:id/assets/:aid', projectOr404, (req, res) => {
-  const patch = {};
+  const meta = parseMeta(req.body?.step), patch = {};
   if (req.body?.name !== undefined) patch.name = String(req.body.name).trim().slice(0, 120);
   if (req.body?.transform !== undefined) {
     const placed = isPlaced(db.assets.get(req.params.id, req.params.aid)?.transform);
@@ -402,32 +406,67 @@ app.patch('/api/projects/:id/assets/:aid', projectOr404, (req, res) => {
   if (req.body?.options !== undefined && typeof req.body.options === 'object') patch.options = req.body.options;
   if (req.body?.visible !== undefined) patch.visible = !!req.body.visible;
   if (req.body?.sort !== undefined) patch.sort = Number(req.body.sort) || 0;
-  if (req.body?.ifUnplaced === true && !Object.keys(patch).length) {     // nothing to change, so nobody is told
+  if (req.body?.ifUnplaced === true && !Object.keys(patch).length) {     // nothing to change, so nobody is told and no step is written
     const cur = db.assets.get(req.params.id, req.params.aid);
-    return cur ? res.json(cur) : res.status(404).json({ error: 'asset not found' });
+    return cur ? res.json({ ...cur, step: null }) : res.status(404).json({ error: 'asset not found' });
   }
-  const moved = [];
-  const a = db.assets.update(req.params.id, req.params.aid, patch, moved);
-  if (!a) return res.status(404).json({ error: 'asset not found' });
-  io.emit('project:updated', db.projects.get(req.params.id));
-  sendNotes(req.params.id, moved);                                 // after the asset's own change: a page reads a note's place against the transform it last heard
-  res.json(a);
+  const done = db.steps.change(req.params.id, req.params.aid, patch, meta);
+  if (!done) return res.status(404).json({ error: 'asset not found' });
+  sendChange(req.params.id, done.step, done.moved);
+  res.json({ ...done.asset, step: brief(done.step) });
 });
 app.delete('/api/projects/:id/assets/:aid', projectOr404, async (req, res) => {
-  const gone = db.assets.remove(req.params.id, req.params.aid);
-  if (!gone) return res.status(404).end();
-  const others = db.assets.list(req.params.id).some((a) => a.url === gone.url);
-  if (!others) await removeModel(gone.url);
-  io.emit('project:updated', db.projects.get(req.params.id));
-  sendNotes(req.params.id, db.annotations.onAsset(req.params.id, req.params.aid));   // they stay, now marked with anchor.itemGone
-  res.status(204).end();
+  const purge = req.query.purge === '1';                           // for good, with its file; else it is kept, so that the removal can be taken back
+  const done = db.steps.remove(req.params.id, req.params.aid, parseMeta(req.body?.step), { purge });
+  if (!done) return res.status(404).json({ error: 'asset not found' });
+  if (purge && !db.assets.usesFile(done.asset.url)) await removeModel(done.asset.url);
+  sendChange(req.params.id, done.step, db.annotations.onAsset(req.params.id, req.params.aid));   // the notes stay, now marked with anchor.itemGone
+  res.json({ step: brief(done.step) });
 });
 /** Delete an asset's file: with its upload's folder, or alone when it is from before uploads had folders. */
 async function removeModel(url) {
   const parts = url.split('/').slice(2).map((p) => path.basename(p));   // <project>/[<upload>/]<file>
   await fsp.rm(path.join(MODEL_DIR, ...(parts.length === 3 ? parts.slice(0, 2) : parts)), { recursive: true, force: true }).catch(() => {});
 }
-const sendNotes = (projectId, ids) => { for (const id of ids) io.to(projectId).emit('annotation:updated', db.annotations.get(projectId, id)); };
+const brief = (step) => step && { n: step.n, at: step.at };
+/**
+ * Tell the pages about a change: the project, with the step's number and item for the page that reports when it drew it;
+ * then the notes that moved, came or went, because a page reads a note's place against the transform it last heard; then
+ * the step itself.
+ */
+function sendChange(projectId, step, notes = []) {
+  io.emit('project:updated', db.projects.get(projectId), step ? { n: step.n, item: step.item } : undefined);
+  for (const id of notes) io.to(projectId).emit('annotation:updated', db.annotations.get(projectId, id));
+  if (step) io.to(projectId).emit('step', step);
+}
+
+// steps (server/steps.js): what happened to the room, in order, with a program's own steps between them
+app.get('/api/projects/:id/steps', projectOr404, (req, res) => {
+  const after = Number(req.query.after ?? 0);
+  if (!Number.isInteger(after) || after < 0) return res.status(400).json({ error: 'after must be the number of a step' });
+  res.json(db.steps.list(req.params.id, after));
+});
+app.post('/api/projects/:id/steps', projectOr404, (req, res) => {
+  const step = db.steps.post(req.params.id, req.body);
+  io.to(req.params.id).emit('step', step);
+  res.status(201).json(brief(step));
+});
+app.post('/api/projects/:id/steps/header', projectOr404, (req, res) => res.status(201).json(db.steps.header(req.params.id, req.body)));
+app.post('/api/projects/:id/steps/undo', projectOr404, (req, res) => {
+  const { step, notes } = db.steps.undo(req.params.id, req.body ?? {});
+  sendChange(req.params.id, step, notes);
+  res.status(201).json(step);
+});
+app.post('/api/projects/:id/steps/:n/drawn', projectOr404, (req, res) => {   // from a page: when it first drew this change
+  const t = db.steps.drawn(req.params.id, Number(req.params.n), req.body);
+  if (t === undefined) return res.status(404).json({ error: 'no such change' });
+  res.json({ t });
+});
+app.get('/api/projects/:id/steps.jsonl', projectOr404, (req, res) => {
+  const lines = db.steps.session(req.params.id, req.query.session ? String(req.query.session) : undefined);
+  if (!lines) return res.status(404).json({ error: req.query.session ? 'no header names this session' : 'no header was posted' });
+  res.type('application/x-ndjson').send(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+});
 
 function sanitizeTransform(t) {
   if (!t || typeof t !== 'object' || Object.keys(t).length === 0) return {};   // {} means "not set yet": client auto-fits on first load
@@ -750,7 +789,7 @@ if (process.env.NODE_ENV === 'production') {
 
 // multer and other errors as JSON
 app.use((err, _req, res, _next) => {
-  const code = err.code === 'LIMIT_FILE_SIZE' || err.type === 'entity.too.large' ? 413 : 500;
+  const code = err.code === 'LIMIT_FILE_SIZE' || err.type === 'entity.too.large' ? 413 : err instanceof StepError || err.type === 'entity.parse.failed' ? err.status : 500;
   res.status(code).json({ error: err.message || 'server error' });
 });
 

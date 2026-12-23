@@ -72,7 +72,7 @@ test('a model removed from outside is gone from the scene while the other stays 
   const { project, first, undisturbed } = await withFirst(page, request, 'live-remove');
   const second = await add(request, project.id, 'second.obj', boxObj(), at(LEFT));
   await waitDrawn(page, second.id, middle(LEFT));
-  expect((await request.delete(assetUrl(project, second))).status()).toBe(204);
+  expect((await request.delete(assetUrl(project, second))).status()).toBe(200);
   await waitDrawn(page, second.id, null);
   await undisturbed();
   expect(await page.evaluate(() => [[...window.__glossy.loaded.keys()], window.__glossy.assetsRoot.children.length])).toEqual([[first.id], 1]);

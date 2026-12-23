@@ -8,6 +8,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { audioOf, partOf } from './proposals.js';
 import { carry } from '../shared/transform.js';
+import { createSteps } from './steps.js';
 
 export function openDb(dataDir) {
   const db = new DatabaseSync(path.join(dataDir, 'glossy.db'));
@@ -99,6 +100,21 @@ export function openDb(dataDir) {
       loaded_at   TEXT NOT NULL,
       PRIMARY KEY (project_id, session)
     );
+    CREATE TABLE IF NOT EXISTS steps (   -- what happened to the room, in order (server/steps.js); a row is a step or a header
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      n           INTEGER,                 -- the step's number, from 1 for the project, no gaps; NULL on a header
+      at          TEXT NOT NULL,           -- server clock, ISO
+      t           REAL,                    -- page time in ms; of a change: when a page first drew it
+      kind        TEXT, who TEXT, request TEXT,
+      item        TEXT,                    -- the asset's id
+      before      TEXT, after TEXT,        -- the asset's state: JSON
+      undoes      INTEGER,                 -- on an undo: the step it took back
+      taken       INTEGER,                 -- the undo that took this step back; NULL while it stands
+      knew        TEXT, extra TEXT,        -- as sent: JSON
+      session     TEXT, header TEXT,       -- on a header: the session it names, and the header as sent: JSON
+      UNIQUE (project_id, n)
+    );
   `);
   // columns added after the first release
   const addCols = (table, defs) => {
@@ -131,6 +147,10 @@ export function openDb(dataDir) {
     ['cloud_fallback', 'INTEGER NOT NULL DEFAULT 0'],  // unclear local transcripts may go to the cloud backend, for clips that consented
     ['ui_language', 'TEXT'],        // language of the contributor strings in the page and headset panel: en | tr; NULL = en
   ]);
+  addCols('assets', [
+    ['removed_at', 'TEXT'],         // when the asset was removed: it is kept, and shown nowhere, so that the removal can be taken back
+    ['on_thing', 'TEXT'], ['relation', 'TEXT'],   // what the asset goes with, and how, as the program that placed it says
+  ]);
   addCols('proposals', [
     ['rev', 'INTEGER NOT NULL DEFAULT 1'],       // goes up by one when a load replaces the remark and when a review is stored or reopened
     ['revealed', 'INTEGER NOT NULL DEFAULT 0'],  // 1 once a review was stored: the page then shows the proposal, so a blind remark is no longer blind
@@ -142,7 +162,7 @@ export function openDb(dataDir) {
 
   // every annotation read carries its reply count in one query
   const ANN = `SELECT a.*, (SELECT COUNT(*) FROM annotations r WHERE r.project_id = a.project_id AND r.parent_id = a.id) AS reply_count,
-    (a.asset_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM assets s WHERE s.id = a.asset_id AND s.project_id = a.project_id)) AS item_gone FROM annotations a`;
+    (a.asset_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM assets s WHERE s.id = a.asset_id AND s.project_id = a.project_id AND s.removed_at IS NULL)) AS item_gone FROM annotations a`;
   // migrate single-model projects into the assets table
   for (const r of db.prepare(`SELECT id, model_url, model_type, model_name, transform, created_at FROM projects WHERE model_url IS NOT NULL`).all()) {
     db.prepare(`INSERT INTO assets (id, project_id, url, type, name, transform, options, visible, sort, created_at) VALUES (?, ?, ?, ?, ?, ?, '{}', 1, 0, ?)`)
@@ -180,8 +200,12 @@ export function openDb(dataDir) {
     deleteAnnotation: db.prepare(`DELETE FROM annotations WHERE id = ? AND project_id = ?`),
     countAnnotations: db.prepare(`SELECT COUNT(*) AS n FROM annotations`),
     touchProject: db.prepare(`UPDATE projects SET updated_at = ? WHERE id = ?`),
-    listAssets: db.prepare(`SELECT * FROM assets WHERE project_id = ? ORDER BY sort, created_at`),
-    getAsset: db.prepare(`SELECT * FROM assets WHERE id = ? AND project_id = ?`),
+    listAssets: db.prepare(`SELECT * FROM assets WHERE project_id = ? AND removed_at IS NULL ORDER BY sort, created_at`),
+    getAsset: db.prepare(`SELECT * FROM assets WHERE id = ? AND project_id = ? AND removed_at IS NULL`),
+    getKeptAsset: db.prepare(`SELECT * FROM assets WHERE id = ? AND project_id = ?`),
+    setRemoved: db.prepare(`UPDATE assets SET removed_at = ? WHERE id = ? AND project_id = ?`),
+    setRelation: db.prepare(`UPDATE assets SET on_thing = ?, relation = ? WHERE id = ? AND project_id = ?`),
+    countUrl: db.prepare(`SELECT COUNT(*) AS n FROM assets WHERE url = ?`),
     insertAsset: db.prepare(`INSERT INTO assets (id, project_id, url, type, name, transform, options, visible, sort, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     updateAsset: db.prepare(`UPDATE assets SET name = ?, transform = ?, options = ?, visible = ?, sort = ? WHERE id = ? AND project_id = ?`),
     deleteAsset: db.prepare(`DELETE FROM assets WHERE id = ? AND project_id = ?`),
@@ -215,7 +239,7 @@ export function openDb(dataDir) {
   const assetRow = (r) => r && ({
     id: r.id, project: r.project_id, url: r.url, type: r.type, name: r.name,
     transform: JSON.parse(r.transform || '{}'), options: JSON.parse(r.options || '{}'),
-    visible: !!r.visible, sort: r.sort, createdAt: r.created_at,
+    visible: !!r.visible, sort: r.sort, createdAt: r.created_at, on: r.on_thing, relation: r.relation,
   });
   const projectRow = (r) => r && ({
     id: r.id, name: r.name,
@@ -265,6 +289,14 @@ export function openDb(dataDir) {
     return ids;
   }
 
+  let inTx = false;
+  /** Runs fn in one transaction. Called inside another, fn joins that one. */
+  function tx(fn) {
+    if (inTx) return fn();
+    db.exec('BEGIN IMMEDIATE'); inTx = true;
+    try { const r = fn(); db.exec('COMMIT'); return r; } catch (err) { db.exec('ROLLBACK'); throw err; } finally { inTx = false; }
+  }
+
   const api = {
     projects: {
       list: () => q.listProjects.all().map(projectRow),
@@ -300,17 +332,24 @@ export function openDb(dataDir) {
       update: (projectId, id, patch, moved = []) => {
         const cur = api.assets.get(projectId, id);
         if (!cur) return null;
-        db.exec('BEGIN');
-        try {
+        tx(() => {
           if (patch.transform) moved.push(...carryNotes(projectId, id, cur.transform, patch.transform));
           q.updateAsset.run(patch.name ?? cur.name, JSON.stringify(patch.transform ?? cur.transform), JSON.stringify(patch.options ?? cur.options),
             (patch.visible ?? cur.visible) ? 1 : 0, patch.sort ?? cur.sort, id, projectId);
           q.touchProject.run(now(), projectId);
-          db.exec('COMMIT');
-        } catch (err) { db.exec('ROLLBACK'); throw err; }
+        });
         return api.assets.get(projectId, id);
       },
-      remove: (projectId, id) => { const row = api.assets.get(projectId, id); if (row) q.deleteAsset.run(id, projectId); return row; },
+      /** The asset, also when it was removed and is kept. */
+      getKept: (projectId, id) => assetRow(q.getKeptAsset.get(id, projectId)),
+      relate: (projectId, id, { on, relation }) => { q.setRelation.run(on, relation, id, projectId); return api.assets.get(projectId, id); },
+      /** Takes the asset out of every list and page. Its row and its file are kept, so that bringBack can undo it. */
+      remove: (projectId, id) => { const row = api.assets.get(projectId, id); if (row) q.setRemoved.run(now(), id, projectId); return row; },
+      bringBack: (projectId, id) => { q.setRemoved.run(null, id, projectId); },
+      /** Deletes the asset's row for good. */
+      purge: (projectId, id) => { q.deleteAsset.run(id, projectId); },
+      /** Whether any asset has this file, a removed and kept one too. */
+      usesFile: (url) => q.countUrl.get(url).n > 0,
     },
     annotations: {
       list: (projectId) => q.listAnnotations.all(projectId).map(annotationRow),
@@ -470,5 +509,6 @@ export function openDb(dataDir) {
     },
     close: () => db.close(),
   };
+  api.steps = createSteps({ db, tx, assets: api.assets, notesOn: api.annotations.onAsset, now });
   return api;
 }
