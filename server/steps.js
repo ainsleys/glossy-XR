@@ -142,7 +142,7 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
       return { asset: a, moved, step: kind && write(projectId, kind, meta, { item: id, before: stateOf(cur), after: stateOf(a) }) };
     }),
     /**
-     * Removes an asset: it is kept and marked, so that it can come back. With `purge` its row goes for good, also when it
+     * Removes an asset: it is kept and marked, so that it can come back. With `purge` it is deleted for good, also when it
      * was removed before; then no step is written, because the room does not change. Returns null when there is no such
      * asset, else { asset, step }.
      */

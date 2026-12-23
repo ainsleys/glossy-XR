@@ -297,7 +297,7 @@ test('a database from before steps opens with every row as it was, also a second
     const a = db.assets.create(p, { url: `/models/${p}/a.obj`, type: 'obj', name: 'a.obj', transform: { scale: 1, rotX: 0, rotY: 0, rotZ: 0, x: 1, y: 0, z: 0, pointSize: 0.01 } });
     db.annotations.create(p, { author: 'A', x: 0, y: 1, z: 0, audioUrl: '/audio/a.webm', durationMs: 5, consent: true, assetId: a.id }); db.chat.add(p, { role: 'visitor', text: 'hello' }); db.close();
     let raw = new DatabaseSync(file);
-    raw.exec('DROP TABLE steps; ALTER TABLE assets DROP COLUMN removed_at; ALTER TABLE assets DROP COLUMN on_thing; ALTER TABLE assets DROP COLUMN relation; ALTER TABLE chat DROP COLUMN t0; ALTER TABLE chat DROP COLUMN t1');
+    raw.exec('DROP TABLE steps; ALTER TABLE assets DROP COLUMN removed_at; ALTER TABLE assets DROP COLUMN clearing_at; ALTER TABLE assets DROP COLUMN on_thing; ALTER TABLE assets DROP COLUMN relation; ALTER TABLE chat DROP COLUMN t0; ALTER TABLE chat DROP COLUMN t1');
     const tables = ['projects', 'assets', 'annotations', 'chat'], cols = Object.fromEntries(tables.map((t) => [t, raw.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name).join(', ')]));
     const rows = () => JSON.stringify(tables.map((t) => raw.prepare(`SELECT ${cols[t]} FROM ${t}`).all())), was = rows(); raw.close();
     for (let i = 0; i < 2; i++) { openDb(old).close(); raw = new DatabaseSync(file); assert.equal(rows(), was); raw.close(); }

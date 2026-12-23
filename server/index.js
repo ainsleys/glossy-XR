@@ -372,7 +372,7 @@ app.delete('/api/projects/:id', projectOr404, async (req, res) => {
 app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: 'model', maxCount: 1 }, { name: 'files', maxCount: 50 }]), (req, res) => {
   const main = req.files?.model?.[0];
   const refuse = (error) => {                                      // a refused upload leaves no file
-    if (req.uploadId) modelFiles.remove({ url: `/models/${req.params.id}/${req.uploadId}/x` });
+    if (req.uploadId) modelFiles.dropUpload(req.params.id, req.uploadId);
     res.status(400).json({ error });
   };
   if (!main) return refuse('file is required (' + Object.keys(MODEL_TYPES).join(' ') + ')');
@@ -436,12 +436,15 @@ app.delete('/api/projects/:id/assets/:aid', projectOr404, async (req, res) => {
   const purge = req.query.purge === '1';                           // for good, with its file; else it is kept, so that the removal can be taken back
   const done = db.steps.remove(req.params.id, req.params.aid, parseMeta(req.body?.step), { purge });
   if (!done) return res.status(404).json({ error: 'asset not found' });
-  if (purge) await modelFiles.remove(done.asset);
   sendChange(req.params.id, done.step, db.annotations.onAsset(req.params.id, req.params.aid));   // the notes stay, now marked with anchor.itemGone
+  if (purge) await modelFiles.finish([done.asset]);
   res.json({ step: brief(done.step) });
 });
 /** What was removed is kept for a day (server/steps.js). Looked at now, and then every hour. */
-async function clearOld() { for (const asset of db.steps.clearOld()) await modelFiles.remove(asset); }
+async function clearOld() {
+  try { db.steps.clearOld(); } catch (e) { console.warn(`models: ${e.message}`); }
+  await modelFiles.finish();                                       // also what an earlier run, or a server that was stopped, did not finish
+}
 clearOld();
 setInterval(clearOld, 60 * 60 * 1000).unref();
 const brief = (step) => step && { n: step.n, at: step.at };
@@ -464,7 +467,7 @@ app.get('/api/projects/:id/steps', projectOr404, (req, res) => {
 });
 app.post('/api/projects/:id/steps', projectOr404, async (req, res) => {
   const { step, cleared } = db.steps.post(req.params.id, req.body);
-  for (const asset of cleared) await modelFiles.remove(asset);
+  await modelFiles.finish(cleared);
   io.to(req.params.id).emit('step', step);
   res.status(201).json(brief(step));
 });

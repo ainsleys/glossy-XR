@@ -150,6 +150,7 @@ export function openDb(dataDir) {
   addCols('chat', [['t0', 'REAL'], ['t1', 'REAL']]);   // where the voice of a spoken message began, and its last sound: page time, ms
   addCols('assets', [
     ['removed_at', 'TEXT'],         // when the asset was removed: it is kept, and shown nowhere, so that the removal can be taken back
+    ['clearing_at', 'TEXT'],        // when it was deleted for good: it counts as gone, and the row goes once its files are deleted (server/models.js)
     ['on_thing', 'TEXT'], ['relation', 'TEXT'],   // what the asset goes with, and how, as the program that placed it says
   ]);
   addCols('proposals', [
@@ -203,15 +204,18 @@ export function openDb(dataDir) {
     touchProject: db.prepare(`UPDATE projects SET updated_at = ? WHERE id = ?`),
     listAssets: db.prepare(`SELECT * FROM assets WHERE project_id = ? AND removed_at IS NULL ORDER BY sort, created_at`),
     getAsset: db.prepare(`SELECT * FROM assets WHERE id = ? AND project_id = ? AND removed_at IS NULL`),
-    getKeptAsset: db.prepare(`SELECT * FROM assets WHERE id = ? AND project_id = ?`),
+    getKeptAsset: db.prepare(`SELECT * FROM assets WHERE id = ? AND project_id = ? AND clearing_at IS NULL`),
     setRemoved: db.prepare(`UPDATE assets SET removed_at = ? WHERE id = ? AND project_id = ?`),
     setRelation: db.prepare(`UPDATE assets SET on_thing = ?, relation = ? WHERE id = ? AND project_id = ?`),
     allAssets: db.prepare(`SELECT * FROM assets WHERE project_id = ?`),
     anyRemoved: db.prepare(`SELECT 1 AS yes FROM assets WHERE project_id = ? AND removed_at IS NOT NULL LIMIT 1`),
-    removedBefore: db.prepare(`SELECT * FROM assets WHERE removed_at <= ? AND (?2 IS NULL OR project_id = ?2)`),
+    removedBefore: db.prepare(`SELECT * FROM assets WHERE removed_at <= ? AND clearing_at IS NULL AND (?2 IS NULL OR project_id = ?2)`),
+    markClearing: db.prepare(`UPDATE assets SET removed_at = COALESCE(removed_at, ?1), clearing_at = ?1 WHERE id = ?2 AND project_id = ?3`),
+    listClearing: db.prepare(`SELECT * FROM assets WHERE clearing_at IS NOT NULL`),
+    liveUrls: db.prepare(`SELECT url FROM assets WHERE project_id = ? AND removed_at IS NULL`),
     insertAsset: db.prepare(`INSERT INTO assets (id, project_id, url, type, name, transform, options, visible, sort, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     updateAsset: db.prepare(`UPDATE assets SET name = ?, transform = ?, options = ?, visible = ?, sort = ? WHERE id = ? AND project_id = ?`),
-    deleteAsset: db.prepare(`DELETE FROM assets WHERE id = ? AND project_id = ?`),
+    deleteAsset: db.prepare(`DELETE FROM assets WHERE id = ? AND project_id = ? AND clearing_at IS NOT NULL`),
     countAssets: db.prepare(`SELECT COUNT(*) AS n FROM assets WHERE project_id = ?`),
     insertChat: db.prepare(`INSERT INTO chat (project_id, session, role, text, audio_url, status, created, t0, t1) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     getChat: db.prepare(`SELECT * FROM chat WHERE id = ?`),
@@ -349,13 +353,18 @@ export function openDb(dataDir) {
       /** Takes the asset out of every list and page. Its row and its file are kept, so that bringBack can undo it. */
       remove: (projectId, id) => { const row = api.assets.get(projectId, id); if (row) q.setRemoved.run(now(), id, projectId); return row; },
       bringBack: (projectId, id) => { q.setRemoved.run(null, id, projectId); },
-      /** Deletes the asset's row for good. */
-      purge: (projectId, id) => { q.deleteAsset.run(id, projectId); },
-      /** Every asset of a project, each with `removed`: whether it is only kept. */
-      all: (projectId) => q.allAssets.all(projectId).map((r) => ({ ...assetRow(r), removed: r.removed_at !== null })),
+      /** Marks the asset as deleted for good. It counts as gone; modelFiles.finish deletes its files and then calls forget. */
+      purge: (projectId, id) => { q.markClearing.run(now(), id, projectId); },
+      /** The assets of all projects that are marked, whose files are still to be deleted. */
+      clearing: () => q.listClearing.all().map(assetRow),
+      /** Deletes the row of a marked asset. */
+      forget: (projectId, id) => { q.deleteAsset.run(id, projectId); },
+      liveUrls: (projectId) => q.liveUrls.all(projectId).map((r) => r.url),
+      /** Every asset of a project, each with `removed`: whether it is out of the room, and `clearing`: whether for good. */
+      all: (projectId) => q.allAssets.all(projectId).map((r) => ({ ...assetRow(r), removed: r.removed_at !== null, clearing: r.clearing_at !== null })),
       anyRemoved: (projectId) => !!q.anyRemoved.get(projectId),
-      /** Deletes for good what was removed at `at` or before, of one project or of all. Returns those assets. */
-      clear: (at, projectId = null) => { const rows = q.removedBefore.all(at, projectId); for (const r of rows) q.deleteAsset.run(r.id, r.project_id); return rows.map(assetRow); },
+      /** Marks as deleted for good what was removed at `at` or before, of one project or of all. Returns those assets. */
+      clear: (at, projectId = null) => { const rows = q.removedBefore.all(at, projectId); for (const r of rows) q.markClearing.run(now(), r.id, r.project_id); return rows.map(assetRow); },
     },
     annotations: {
       list: (projectId) => q.listAnnotations.all(projectId).map(annotationRow),
