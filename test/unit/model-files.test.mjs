@@ -89,7 +89,8 @@ test('two assets on one file that are deleted at the same moment leave nothing b
   const counted = files({ rm: async (...x) => { most = Math.max(most, ++now); await new Promise((r) => setTimeout(r, 1)); await fsp.rm(...x); now--; } });
   for (const [i, f] of [...Array(20).keys()].map((i) => [i, i % 2 ? slow : counted])) {
     const pair = [put(`both${i}.obj`), put(`both${i}.obj`)];
-    await Promise.all(pair.map((a) => f.finish([db.steps.remove(p, a.id, meta, { purge: true }).asset])));
+    const marked = pair.map((a) => db.steps.remove(p, a.id, meta, { purge: true }).asset);   // both, before either is finished
+    await Promise.all(marked.map((a) => f.finish([a])));
     assert.equal(fs.existsSync(at(`both${i}.obj`)), false, `pair ${i}`);
   }
   assert.deepEqual([db.assets.all(p), most], [[], 1]);      // one deletion at a time

@@ -466,10 +466,11 @@ test('the message about an end comes before those of steps written while its fil
   const r = await room(), socket = io(base, { transports: ['websocket'] }), got = [];
   try {
     await new Promise((done) => { socket.on('annotation:all', done); socket.on('connect', () => socket.emit('join', { project: r.id })); });
-    for (let i = 0; i < 12; i++) await r.remove((await r.add(i)).id);
-    socket.on('step', (s) => s.n > 24 && got.push(s.n));    // those of the preparation may still be on their way
+    const things = 80;                                      // enough that deleting their files takes longer than the next requests
+    await Promise.all((await Promise.all(Array.from({ length: things }, (_, i) => r.add(i)))).map((a) => r.remove(a.id)));
+    socket.on('step', (s) => s.n > 2 * things && got.push(s.n));    // those of the preparation may still be on their way
     await Promise.all([r.on('POST', '/steps', { kind: 'end' }), ...Array.from({ length: 6 }, () => r.on('POST', '/steps', { kind: 'say' }))]);
     for (let i = 0; i < 50 && got.length < 7; i++) await new Promise((d) => setTimeout(d, 20));
-    assert.deepEqual(got, [25, 26, 27, 28, 29, 30, 31]);
+    assert.deepEqual(got, upTo(7).map((i) => 2 * things + i));
   } finally { socket.close(); }
 });
