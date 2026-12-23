@@ -358,8 +358,9 @@ test('a note that arrives for a removed thing is kept with it, and comes back an
 
 test('a step or a header that is nested too deep is refused with a reason, and one at the limit is kept', async () => {
   const r = await room(), deep = (n) => { let v = 1; for (let i = 0; i < n; i++) v = [v]; return v; };
-  for (const [at, body] of [['/steps', { kind: 'say', x: deep(6000) }], ['/steps', { kind: 'say', x: deep(64) }], ['/steps', { kind: 'say', knew: { x: deep(64) } }], ['/steps/header', { x: deep(6000) }], ['/steps/undo', { knew: { x: deep(6000) } }]]) {
-    const { status, body: b } = await r.on('POST', at, body); assert.equal(status, 400); assert.match(b.error, /at most 64 deep/);
+  const far = `${'['.repeat(6000)}1${']'.repeat(6000)}`;       // as text: writing such a value as JSON fails here too
+  for (const [at, raw] of [['/steps', `{"kind":"say","x":${far}}`], ['/steps', JSON.stringify({ kind: 'say', x: deep(64) })], ['/steps', JSON.stringify({ kind: 'say', knew: { x: deep(64) } })], ['/steps/header', `{"x":${far}}`], ['/steps/undo', `{"knew":{"x":${far}}}`]]) {
+    const { status, body: b } = await r.on('POST', at, undefined, raw); assert.equal(status, 400); assert.match(b.error, /at most 64 deep/);
   }
   assert.equal((await r.on('POST', '/steps', { kind: 'say', x: deep(63) })).status, 201);
   assert.deepEqual((await r.steps())[0].x, deep(63));
