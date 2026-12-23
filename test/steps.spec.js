@@ -163,3 +163,19 @@ test('in the headset, talk mode: a message carries where the voice began and its
   expect(m.t1).toBeLessThan(muted + 300);
   expect(got - m.t1).toBeGreaterThan(2300);                 // the wait is not in it
 });
+
+test('what the person removes at the page is deleted for good with its file; what a program removes can come back', async ({ page, request }) => {
+  const { project, first } = await opened(page, request, 'steps-purge');
+  const second = await add(request, project.id, 'second.obj', boxObj(), at({ x: -1.2 }));
+  await waitDrawn(page, second.id, middle({ x: -1.2 }));
+  await page.evaluate(() => { [...document.querySelectorAll('#assetList li')].find((li) => li.querySelector('.name').textContent === 'first.obj').querySelector('.del').click(); });
+  await waitDrawn(page, first.id, null);
+  await expect.poll(async () => (await request.get(`${API}${first.url}`)).status()).toBe(404);
+  const mine = (await steps(request, project)).at(-1);
+  expect([mine.kind, mine.who, mine.item]).toEqual(['remove', 'her', first.id]);
+  expect((await request.post(url(project, '/steps/undo'), { data: { undoes: mine.n } })).status()).toBe(409);
+  await request.delete(url(project, `/assets/${second.id}`)); await waitDrawn(page, second.id, null);
+  expect((await request.post(url(project, '/steps/undo'), { data: {} })).status()).toBe(201);
+  await waitDrawn(page, second.id, middle({ x: -1.2 }));
+  expect((await request.get(`${API}${second.url}`)).status()).toBe(200);
+});
