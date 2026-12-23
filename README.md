@@ -157,6 +157,10 @@ The earlier ways remain as settings. *Wrist microphone*: a small microphone sits
 
 The card holds the edits a reviewer makes after the fact: a period (typed, or one of the project's existing periods as a chip; the chips above the list also filter), a photograph or scan attached to the clip, consent withdrawn, speech-to-text run again with a chosen language or with detection, and erase (asks twice). An attached photograph is uploaded as an image asset half a metre wide, hung 30 cm above the mark and turned towards the middle of the scene, and the record's `links` point at it; the main page shows it there, and keeps its default walls when the only assets are photographs. *In the scene* on each card opens the viewer standing a metre in front of that clip (`/?project=…&focus=<id>`), with its row marked in the list and its preview in the status. The page joins the project's live channel, so clips recorded in a headset appear while someone reviews.
 
+### Proposals
+
+An offline pipeline can read a recorded session and write a file of proposals: for each remark, the kind of speech and the object it is about ([docs/SCHEMA.md](docs/SCHEMA.md), "Proposals"). Load it with `curl -X POST -H 'content-type: application/json' --data-binary @file.json <server>/api/projects/<id>/proposals`, and the review page shows a second list, one card for each remark, with the sound cut from the session recording. A card is accepted, edited in place or deleted; with a card selected the keys are `A`, `E`, `D` and `Space` to play, and the selection moves to the next card still to review. A remark marked `blind` in the file is judged on an empty form before its proposal is shown. These come first: until the last is judged, the page draws only them, each under the words said just before it, and no notes or plan, and `A`, `E` and `D` do nothing. The project's notes can be folded away, and a name typed above the list is stored with each review. A deleted card offers four reasons (`1` to `4`, or `S` to skip; on a blind remark `S` deletes it without a reason). Remarks the pipeline would not keep are folded under one line. The server keeps each proposal as loaded beside the review: `GET …/proposals/stats` counts them, `GET …/proposals/labels` returns the reviews as JSON lines, and the project export carries both.
+
 ## Time and crowding
 
 Time is a navigation axis. Untick **All periods** in the HUD and the year slider becomes the viewer's position in time: clips whose `period` includes the year stay, clips outside it disappear from the scene, the list and the aim ray, and clips with no period are timeless and always stay. The slider's range comes from the periods present in the project; bands under it show each distinct period in its colour, and the label names the period the year falls in (or says "between periods") and how many clips are in view. Marker colour encodes the period, amber for the project's earliest years through to blue for its latest, grey for timeless clips, desaturated for clips older than 180 days; layers are text in the operator's list, not a colour. (The headset has no time control yet; it follows the HUD's setting.)
@@ -194,12 +198,16 @@ Word timestamps are kept so later work can jump playback to a word, tag a clip b
 
 ## Run it
 
+You need Node 22.13 or newer (for `node:sqlite`), git, and `ffmpeg` on the PATH for transcription.
+
 ```sh
+git clone https://github.com/ainsleys/glossy-XR.git
+cd glossy-XR
 npm install
-npm run dev        # API on :3000, client on http://localhost:5173
+npm run dev        # API on :3000, page on http://localhost:5173
 ```
 
-Node 22.13 or newer (for `node:sqlite`) and `ffmpeg` on the PATH for transcription. Data lives in `data/` (`glossy.db`, `audio/`, `models/`); set `GLOSSY_DATA` to move it. A pre-SQLite `annotations.json` found there is imported once into a project called `default`, and single-model projects from earlier builds migrate into the assets table on first start.
+Then open http://localhost:5173. Data lives in `data/` (`glossy.db`, `audio/`, `models/`); set `GLOSSY_DATA` to move it. A pre-SQLite `annotations.json` found there is imported once into a project called `default`, and single-model projects from earlier builds migrate into the assets table on first start.
 
 **Desktop:** click the canvas to capture the mouse, `W A S D` to walk (floor following and wall collision by default; untick *Walk mode* to fly with `Q`/`E`), `Shift` to run, hold the mouse button to record at the crosshair and release to save, click a marker to play it, `Space` plays the marker under the crosshair, `Delete` twice removes it (the ✕ in the list also asks twice), `K`/`L` start and stop recording from the keyboard. Walking within about a metre of a marker lights it and previews it in the status row (author, period or age, first words); it plays on click. Tick *Autoplay clips on approach* to have clips on the active layer play as you walk up, for guided walks. While recording the status counts seconds and a level bar under it follows the microphone (in the headset the panel shows both); a hint line under the status says what the controls do in the current state. A saved clip announces itself: the status line holds "saved" for two seconds, the marker blooms, and a short chime plays; the first save after the name is set or a headset session begins adds "(the chime means saved)"; if the level never rose during the recording, the status says the microphone heard almost nothing. The list and the scene point at each other: each row carries its marker's colour and says when the clip is from, the row of the marker you aim at or stand near is marked and scrolled into view, a row under the mouse lights its marker, and clicking a name turns the camera to it. An empty project says so in the status instead of showing a count. The VR button appears only where an immersive session is possible.
 
@@ -224,6 +232,7 @@ curl -X POST http://localhost:3000/api/projects/<project-id>/chat -H 'content-ty
 ## Testing
 
 ```sh
+npx playwright install chromium   # once: the browser that the tests drive
 npm test               # unit tests, then the headless end-to-end suite; npm run test:headed to watch the latter
 npm run test:unit      # node --test over test/unit: the pure modules (hand-trace gap filling)
 ```
@@ -260,11 +269,13 @@ The fake microphone loops its WAV and a clip can start anywhere in it, so `node 
 | POST | `/api/projects/:id/annotations/:aid/transcribe` | re-run speech-to-text for one clip (202); optional `{language}` sets the clip's language first |
 | GET | `/api/projects/:id/export`, `/api/export` | JSON export, schema `glossy-xr/project/0.4`: project plus `contributions[]` |
 | GET | `/api/projects/:id/export?format=edm` | the same contributions as Europeana Data Model records, JSON-LD |
+| GET / POST | `/api/projects/:id/proposals` | list with reviews, `?session=`, `?state=`; load a proposals file · `GET …/proposals/files`, `/stats`, `/labels` (JSON lines) |
+| PATCH | `/api/projects/:id/proposals/:pid` | review: `{action, rev, target?, object?, text?, kind?, keep?, asset?, relation?, by?, opened_at?, seconds?, shown_first?, order?}` with `action` `accept`, `edit`, `reject` or `reopen`; `rev` is the counter from the list, and an old one gives 409 · `GET …/:pid/audio` is its stretch of the session recording |
 | POST | `/api/projects/:id/events` | session log batch `{session, events:[{t, at, kind, data}]}` (max 500 per post, data ≤ 4 KB) |
 | GET | `/api/projects/:id/sessions` | sessions seen in the log: start, end, event count, client |
 | GET | `/api/projects/:id/events` | the log, `?session=`, `?after=<id>`, `?format=ndjson` |
 | GET | `/audio/<id>.webm`, `/models/<project>/<file>` | files |
-| Socket.IO | `join {project}` → `annotation:all`; then `annotation:new`, `annotation:updated` (transcript landed), `annotation:deleted`, `project:updated`, `project:created`, `project:deleted` | live sync |
+| Socket.IO | `join {project}` → `annotation:all`; then `annotation:new`, `annotation:updated` (transcript landed), `annotation:deleted`, `proposal:updated`, `proposals:loaded`, `project:updated`, `project:created`, `project:deleted` | live sync |
 
 Validation: anchor must be numeric, author required, consent must be `true`, model extension must be supported. Rejected uploads are deleted from disk.
 

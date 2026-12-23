@@ -1,7 +1,7 @@
 import { io } from 'socket.io-client';
 
 async function json(res) {
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+  if (!res.ok) { const body = await res.json().catch(() => ({})); throw Object.assign(new Error(body.error || res.statusText), { status: res.status, body }); }
   return res.status === 204 ? null : res.json();
 }
 
@@ -65,6 +65,13 @@ export const annotations = {
   },
 };
 
+export const proposals = {
+  list: (project) => fetch(`/api/projects/${project}/proposals`).then(json),
+  files: (project) => fetch(`/api/projects/${project}/proposals/files`).then(json),
+  /** body: { action: accept | edit | reject | reopen, rev, target, object, text, kind, keep, asset, relation, by, opened_at, seconds, shown_first, order }; rev is the counter of the record the page shows, and an error with status 409 has the present record in body.current */
+  review: (project, id, body) => fetch(`/api/projects/${project}/proposals/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(json),
+};
+
 export const chat = {
   list: (project, after = 0) => fetch(`/api/projects/${project}/chat?after=${after}`).then(json),
   send: (project, body) => fetch(`/api/projects/${project}/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(json),
@@ -79,6 +86,8 @@ export function connect(handlers) {
   socket.on('annotation:new', handlers.onNew);
   socket.on('annotation:deleted', handlers.onDeleted);
   socket.on('annotation:updated', handlers.onUpdated);
+  socket.on('proposal:updated', (p) => handlers.onProposal?.(p));
+  socket.on('proposals:loaded', (f) => handlers.onProposalsLoaded?.(f));
   socket.on('project:updated', handlers.onProjectUpdated);
   socket.on('project:created', handlers.onProjectsChanged);
   socket.on('project:deleted', handlers.onProjectsChanged);

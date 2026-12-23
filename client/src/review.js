@@ -6,6 +6,7 @@
 // transcript and viewpoint stay linked: the word under the playhead lights,
 // and the plan shows where the speaker was looking at that moment.
 import { connect, projects as projectsApi, assets as assetsApi, annotations as annotationsApi } from './api.js';
+import { createProposals } from './review-proposals.js';
 import { unclearReason, UNCLEAR_TEXT, langName, cloudBadge } from '../../shared/text.js';
 
 const $ = (id) => document.getElementById(id);
@@ -271,7 +272,7 @@ ui.audio.addEventListener('timeupdate', () => {
   if (card) for (const w of card.querySelectorAll('.text .w')) w.classList.toggle('now', t >= Number(w.dataset.s) && t < Math.max(Number(w.dataset.e), Number(w.dataset.s) + 0.15));
   drawPose();
 });
-ui.audio.addEventListener('play', renderPlayButtons);
+ui.audio.addEventListener('play', () => { proposals.stop(); renderPlayButtons(); });
 ui.audio.addEventListener('pause', () => { renderPlayButtons(); drawPose(); });
 ui.audio.addEventListener('ended', () => { for (const w of ui.clips.querySelectorAll('.w.now')) w.classList.remove('now'); renderPlayButtons(); });
 
@@ -309,6 +310,9 @@ function erase(r) {
 let toastTimer = null;
 function toast(msg) { ui.toast.textContent = msg; ui.toast.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => ui.toast.classList.remove('on'), 2600); }
 
+// the second list of the page (review-proposals.js); hidden while the project has none
+const proposals = createProposals({ els: { main: document.querySelector('main'), page: document.body, bar: $('proposalBar'), section: $('proposals') }, esc, toast, onPlay: () => ui.audio.pause() });
+
 // ---- data -----------------------------------------------------------------------
 function upsert(a) { if (a.project !== project?.id) return; records.set(a.id, a); }
 async function refreshProjects() {
@@ -327,15 +331,18 @@ async function openProject(id) {
   for (const a of await annotationsApi.list(id)) records.set(a.id, a);
   render();
   net.join(id);
+  proposals.open(id);
 }
 const net = connect({
   onAll: (all) => { records = new Map(); all.forEach(upsert); render(); },
   onNew: (a) => { if (a.project === project?.id) { upsert(a); render(); } },
   onDeleted: (d) => { if (records.delete(d.id)) render(); },
   onUpdated: (a) => { if (a.project === project?.id) { upsert(a); render(); } },
+  onProposal: (p) => proposals.updated(p),
+  onProposalsLoaded: (f) => { if (f.project === project?.id) proposals.refresh(); },
   onProjectUpdated: (p) => { if (p.id === project?.id) project = p; refreshProjects(); },
   onProjectsChanged: refreshProjects,
-  onStatus: (s) => { if (s === 'connected' && project) net.join(project.id); },
+  onStatus: (s) => { if (s === 'connected' && project) { net.join(project.id); proposals.refresh(); } },   // what changed while the page was cut off is read again
 });
 ui.project.addEventListener('change', () => openProject(ui.project.value));
 ui.search.addEventListener('input', () => { query = ui.search.value; render(); });
@@ -346,4 +353,4 @@ const first = list.find((p) => p.id === wanted) || list[0];
 if (first) await openProject(first.id);
 else ui.count.textContent = 'no projects yet';
 
-if (import.meta.env.DEV) window.__review = { get records() { return records; }, get selectedId() { return selectedId; }, get project() { return project; }, audio: ui.audio, matches, playClip };
+if (import.meta.env.DEV) window.__review = { get records() { return records; }, get selectedId() { return selectedId; }, get project() { return project; }, audio: ui.audio, matches, playClip, proposals };

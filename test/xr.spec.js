@@ -1232,6 +1232,44 @@ test('the headset panel: with no room, the sign, the hint and the held line go b
   }
 });
 
+// The level bar moves on every frame of a note. When it was part of the panel's picture, the whole picture went to the
+// graphics chip about 28 times a second for as long as a note ran.
+test('in the headset, always recording: while a note runs the panel is sent to the graphics chip only when its text changes, and the level bar follows the microphone', async ({ page, request }) => {
+  await alwaysRecording(page, request, 'xr-panel-uploads');
+  await expect.poll(() => status(page), { timeout: 15_000 }).toMatch(/^talking…/);
+  const seen = await page.evaluate(() => new Promise((done) => {
+    const g = window.__glossy, p = g.xrPanel, gl = g.renderer.getContext(), picture = p.mesh.material.map.image, out = { uploads: 0, texts: 0, bars: [], levels: [], frames: 0 };
+    for (const k of ['texImage2D', 'texSubImage2D']) { const f = gl[k]; gl[k] = function (...a) { if (a.includes(picture)) out.uploads++; return f.apply(this, a); }; }
+    const text = () => p.rows.map((r) => r.l).join('\n'), draw = p.draw, t0 = performance.now();
+    let last = text();
+    p.draw = (...a) => {                                       // the page calls this once a frame
+      draw(...a);
+      if (text() !== last) { last = text(); out.texts++; }
+      out.frames++; out.levels.push(Math.min(1, a[4])); out.bars.push(p.bar.visible ? p.bar.scale.x : 0);
+      if (performance.now() - t0 < 3000) return;
+      p.draw = draw;
+      // where the bar is on the picture, and what the picture holds there and just outside its left end
+      const m = 0.5 / picture.width, x = p.bar.position.x / m + picture.width / 2, y = picture.height / 2 - p.bar.position.y / m, px = (x) => [...picture.getContext('2d').getImageData(Math.round(x), Math.round(y), 1, 1).data];
+      p.bar.geometry.computeBoundingBox(); const b = p.bar.geometry.boundingBox;
+      done({ ...out, left: x + b.min.x / m, right: x + b.max.x / m, inside: px(x + 3), outside: px(x - 3) });
+    };
+  }));
+  expect(seen.frames).toBeGreaterThan(20);
+  expect(seen.texts).toBeGreaterThanOrEqual(2);                // the seconds count up
+  expect(seen.uploads).toBeGreaterThanOrEqual(seen.texts - 1);   // the text is still sent (the last one may be on its way)
+  expect(seen.uploads).toBeLessThanOrEqual(seen.texts + 1);
+  expect(seen.bars).toEqual(seen.levels);                      // the level the page measured, on the same frame
+  expect(new Set(seen.bars.map((b) => b.toFixed(2))).size).toBeGreaterThan(10);   // and it moved
+  expect(seen.left).toBeCloseTo(40, 1); expect(seen.right).toBeCloseTo(1024 - 40, 1);   // a full level fills the track from end to end
+  expect(seen.inside[0]).toBeGreaterThan(seen.outside[0]);     // and the track is drawn behind it
+  // no note, no bar
+  await page.evaluate(() => { for (const t of window.__glossy.recorder.stream.getAudioTracks()) t.enabled = false; });
+  await expect.poll(() => page.evaluate(() => window.__glossy.recorder.isRecording && window.__glossy.session.speaking), { timeout: 15_000 }).toBeFalsy();
+  await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.bar.visible)).toBe(false);
+  // nor in a room that is not silent, where the page goes on measuring a level while it only listens
+  expect(await page.evaluate(() => { const p = window.__glossy.xrPanel; return [false, true].map((recording) => { p.draw('', { current: 'x' }, '', recording, 0.5); return p.bar.visible; }); })).toEqual([false, true]);
+});
+
 // Three hints, each shown when it is useful and gone once the visitor has done the thing (15 Dec 2026). A tip is shown
 // alone in the hint rows.
 async function handsInHeadset(page, request, name, settings) {
@@ -1790,16 +1828,24 @@ test('in the headset, always recording: a steady sign says the page is listening
   // up close to the note: its near label and the sign, both
   await page.evaluate(() => { const g = window.__glossy, [m] = g.markers.values(), at = m.mesh.getWorldPosition(m.mesh.position.clone()); window.__xr.position.set(at.x, at.y + 0.4, at.z + 0.55); });
   await expect.poll(async () => { const d = await drawn(page); return /^near: /.test(d.status) && d.sign === sign; }, { timeout: 10_000 }).toBe(true);
-  // the note plays: the page stops listening, and the sign goes in the same moment, not after the grace time
+  // the note plays: the page stops listening, and the sign goes with the next frame, not after the grace time (3 s).
+  // play() runs here between two frames, and each frame draws the panel once, after it is counted: the first panel drawn
+  // after play() is one frame on, and it has no sign. Read in
+  // the draw itself and counted in frames: the rest of that one frame can take half a second in software, and a poll sees the panel only after it.
   const gone = await page.evaluate(async () => {
     const g = window.__glossy, [m] = g.markers.values(), sleep = (n) => new Promise((r) => setTimeout(r, n));
     while (!m.sound.buffer) await sleep(20);
-    const t0 = performance.now(); g.play(m.record.id);
-    while (g.xrPanel.drawn.sign) { if (performance.now() - t0 > 3000) return null; await sleep(10); }
-    return performance.now() - t0;
+    const before = g.xrPanel.drawn.sign, draw = g.xrPanel.draw, f0 = g.frames, t0 = performance.now();
+    let at = null;                                             // the first panel drawn without the sign
+    g.xrPanel.draw = (...a) => { draw(...a); if (!at && !g.xrPanel.drawn.sign) at = { frames: g.frames - f0, ms: performance.now() - t0 }; };
+    g.play(m.record.id);
+    while (!at && performance.now() - t0 < 6000) await sleep(10);
+    g.xrPanel.draw = draw;
+    return { before, ...at };
   });
-  expect(gone).not.toBeNull();
-  expect(gone).toBeLessThan(500);
+  expect(gone.before).toBe(sign);                              // it was on when the note began
+  expect(gone.frames, JSON.stringify(gone)).toBe(1);
+  expect(gone.ms).toBeLessThan(1500);                          // half the grace time
   await page.evaluate(() => window.__glossy.play(window.__glossy.playingId));   // stop it
   await expect.poll(signShown, { timeout: 10_000 }).toBe(true);
   // the consent box unticked: no sign

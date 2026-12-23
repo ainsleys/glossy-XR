@@ -84,6 +84,9 @@ const describeRecord = (r) => [r.author, whenOf(r), r.layer !== 'default' ? r.la
 // line of sight carries the current question and the status line (recording,
 // saved, the near clip's preview) so a guest in a Quest has the same cues as a
 // desktop user. It is redrawn only when its text changes and hidden when empty.
+// The microphone's level is not text: it moves many times a second while a note runs, and each redraw sends the whole
+// picture to the graphics chip again. So the level is a small plane of its own in front of the picture, and moving it
+// sends nothing.
 // When the head looks down at a table or the floor, the thing looked at is in the lower half of the view and a panel
 // below the line of sight sat on it (16 Dec 2026). So once the head pitches down past PANEL_UP_DEG the panel moves to
 // the same distance above the line of sight, and it comes back below once the head rises past PANEL_DOWN_DEG. The
@@ -96,6 +99,11 @@ const xrPanel = (() => {
   const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.1875), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false }));
   mesh.position.set(0, -PANEL_Y, -0.9); mesh.rotation.x = -PANEL_TILT; mesh.renderOrder = 999; mesh.visible = false;
+  // The level bar, in the picture's own pixels: BAR.left from the side, its top BAR.up above the end of the dark background.
+  const BAR = { left: 40, width: canvas.width - 80, up: 22, high: 6 }, M = 0.5 / canvas.width;   // M: metres in one pixel
+  const bar = new THREE.Mesh(new THREE.PlaneGeometry(BAR.width * M, BAR.high * M).translate(BAR.width * M / 2, 0, 0), new THREE.MeshBasicMaterial({ color: '#ff6b6b', transparent: true, depthTest: false, depthWrite: false }));
+  bar.position.x = (BAR.left - canvas.width / 2) * M; bar.renderOrder = 1000; bar.visible = false; bar.name = 'level-bar';
+  mesh.add(bar);
   let shown = '';
   // above: whether the panel is to be above the line of sight. mix: where it is on its way, 0 below and 1 above.
   let above = false, mix = 0, placedAt = 0;
@@ -126,7 +134,9 @@ const xrPanel = (() => {
   // (signKeep). Only then is the row a pick target (aimSign in capture.js). signHot draws it brighter.
   let signTarget = null;
   function draw(question, { held = '', current = '', sign = '', signKeep = false, signHot = false } = {}, hint = '', recording = false, level = 0) {
-    const key = [question, held, current, sign, signKeep ? 'K' : '', signHot ? 'H' : '', hint, recording ? 'R' : '', recording ? Math.round(level * 10) : ''].join('\n');
+    bar.visible = recording && level > 0;
+    if (bar.visible) bar.scale.x = Math.min(1, level);
+    const key = [question, held, current, sign, signKeep ? 'K' : '', signHot ? 'H' : '', hint, recording ? 'R' : ''].join('\n');
     if (key === shown) return;
     shown = key;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -166,12 +176,15 @@ const xrPanel = (() => {
       }
       y += r.h; ctx.font = r.font; ctx.fillStyle = r.color; ctx.fillText(r.l, 40, y - r.h * 0.22);
     }
-    if (recording) { ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(40, height - 22, W, 6); ctx.fillStyle = '#ff6b6b'; ctx.fillRect(40, height - 22, W * Math.min(1, level), 6); }
+    if (recording) {                                         // the track that the level bar moves on
+      ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(BAR.left, height - BAR.up, BAR.width, BAR.high);
+      bar.position.y = (canvas.height / 2 - (height - BAR.up + BAR.high / 2)) * M;
+    }
     tex.needsUpdate = true; mesh.visible = true;
   }
   // rows: what is drawn, by kind, each kind's rows joined with a space (the text as wrapped back together).
   const byKind = () => Object.fromEntries(['question', 'held', 'status', 'sign', 'hint'].map((k) => [k, drawn.filter((r) => r.kind === k).map((r) => r.l).join(' ')]));
-  return { mesh, draw, place, get above() { return above; }, height: canvas.height, get signTarget() { return signTarget && { ...signTarget }; }, get text() { return shown; }, get rows() { return drawn.map((r) => ({ ...r })); }, get drawn() { return byKind(); }, get held() { return panelHeld && { ...panelHeld }; } };
+  return { mesh, bar, draw, place, get above() { return above; }, height: canvas.height, get signTarget() { return signTarget && { ...signTarget }; }, get text() { return shown; }, get rows() { return drawn.map((r) => ({ ...r })); }, get drawn() { return byKind(); }, get held() { return panelHeld && { ...panelHeld }; } };
 })();
 // The chat panel: a second board in the headset, above the status panel,
 // carrying the conversation with the laptop. A pinch on it starts a
