@@ -51,7 +51,7 @@ test('other ways to write the same steps are read the same', () => {
 test('a port that the README names must be the one its sentence is about', () => {
   const said = (from, to) => { const r = README.replace(from, to); assert.notEqual(r, README); return wrongPort(readSteps(r).ports, { page: '5173', server: '3000' }); };
   const add = (sentence) => said('Node 22.13', `${sentence} Node 22.13`);
-  for (const right of ['Then open http://localhost:5173.', 'Then open http://localhost:5173/?project=1.', 'Run `adb reverse tcp:5173 tcp:5173`, or open https://<your-ip>:5173.', 'Try `curl http://localhost:3000/api/projects`.', 'With the server on `:3000`:', 'It listens on port 3000.']) assert.equal(add(right), null, right);
+  for (const right of ['Then open http://localhost:5173.', 'Then open http://localhost:5173/?project=1.', 'Run `adb reverse tcp:5173 tcp:5173`, or open https://<your-ip>:5173.', 'Try `curl http://localhost:3000/api/projects`.', 'With the server on `:3000`:', 'API on http://localhost:3000, page on http://localhost:5173.', 'It listens on port 3000.']) assert.equal(add(right), null, right);
   assert.match(add('Then open http://localhost:5174.'), /says "http:\/\/localhost:5174" for the page; the page is on port 5173 and the server on 3000/);
   assert.match(add('Then open http://localhost:3000.'), /"http:\/\/localhost:3000" for the page/);
   assert.match(add('Then open http://localhost.'), /"http:\/\/localhost" for the page/);

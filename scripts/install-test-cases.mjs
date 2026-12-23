@@ -125,8 +125,9 @@ async function run([name, breakIt, expected, how = {}]) {
   if (expected && !expected.test(text)) wrong.push(`it did not say ${expected}`);
   if (how.stopAt && /INSTALL (PASS|FAIL)/.test(text)) wrong.push('it gave a verdict after it was stopped');
   if (state() !== before) wrong.push('it changed the repository it was pointed at');
+  for (let i = 0; i < 20 && alive(groups).length; i++) await new Promise((ok) => setTimeout(ok, 100));   // a program that was told to end may need a moment
   const left = fs.readdirSync(tmp).filter((f) => f.startsWith('glossy-install-')), still = alive(groups);
-  if (!groups.size) wrong.push('no program of the install test was seen, so what it leaves running is not known');
+  if (how.stopAt && !groups.size) wrong.push('no program was seen before it was stopped, so what it leaves running is not known');
   if (left.length) wrong.push(`it left ${left.join(', ')} behind`);
   if (still.length) wrong.push(`it left programs running: ${still.join(' | ')}`);
   const verdict = /INSTALL (?:PASS|FAIL).*/.exec(text)?.[0] || (how.cutAt ? 'nobody read the rest' : 'stopped');

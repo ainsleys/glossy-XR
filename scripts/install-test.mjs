@@ -64,7 +64,8 @@ export function cloneOf(command) {
 /** Every local address and port that a text names, and whose it must be: the page's, the server's, or one of the two when the words do not say. */
 function portsIn(text, whose = null) {
   const found = [], take = (of) => (m, port = '') => { found.push({ text: m.replace(/[.:;`]+$/, ''), port, of: whose || of(m) }); return ' '; };
-  text.replace(/https?:\/\/(?:localhost|127\.0\.0\.1|<[^>\s]+>)(?::(\d+))?[^\s`'",)]*/g, take((m) => (/\/\/[^/]+\/api\b/.test(m) ? 'server' : 'page')))
+  text.replace(/\b(?:API|server) (?:on|at) `?https?:\/\/[^\s:/]+:(\d+)[^\s`'",)]*/gi, take(() => 'server'))
+    .replace(/https?:\/\/(?:localhost|127\.0\.0\.1|<[^>\s]+>)(?::(\d+))?[^\s`'",)]*/g, take((m) => (/\/\/[^/]+\/api\b/.test(m) ? 'server' : 'page')))
     .replace(/\b(?:API|server) (?:on|at) (?:port )?`?:?(\d{2,5})\b/gi, take(() => 'server'))
     .replace(/(?:(?<!\d):|\bport )(\d{4,5})\b/gi, take(() => null));
   return found;
