@@ -228,17 +228,27 @@ let project = null;               // current project record
 let selectedId = null;            // asset whose transform the panel edits
 const selected = () => loaded.get(selectedId) || null;
 
-async function showAssets(p) {
-  for (const e of loaded.values()) {
-    e.model?.object.traverse((o) => o.geometry?.boundsTree && o.geometry.disposeBoundsTree());
-    assetsRoot.remove(e.group); e.model?.dispose();
-  }
-  loaded.clear();
-  const list = p.assets || [];
-  const isScene = (a) => !['image', 'video'].includes(a.type) || a.options?.mode === 'sphere';   // a photo linked to a clip hangs in the default room; it does not replace it
+const isScene = (a) => !['image', 'video'].includes(a.type) || a.options?.mode === 'sphere';   // a photo linked to a clip hangs in the default room; it does not replace it
+const hasTransform = (a) => Object.keys(a.transform || {}).length > 0;   // {} means "not placed yet"
+
+/** Take one model out of the scene and free what it holds. */
+function unloadAsset(e) {
+  e.model?.object.traverse((o) => o.geometry?.boundsTree && o.geometry.disposeBoundsTree());
+  assetsRoot.remove(e.group); e.model?.dispose();
+}
+/** What follows from the list alone: the default room or the grid, and which asset the panel edits. */
+function applyAssetList(list) {
   room.visible = !list.some(isScene);
   floorGrid.visible = !room.visible;
   selectedId = list.some((a) => a.id === selectedId) ? selectedId : (list[0]?.id ?? null);
+}
+
+/** Open a project's assets: everything that was shown goes, everything in the list is loaded. */
+async function showAssets(p) {
+  for (const e of loaded.values()) unloadAsset(e);
+  loaded.clear();
+  const list = p.assets || [];
+  applyAssetList(list);
   renderAssets();
   await Promise.all(list.map((a, i) => loadAsset(a, i)));
   frameAll();
@@ -248,32 +258,94 @@ async function showAssets(p) {
   if (focusId && markers.has(focusId)) { focusMarker(focusId); focusId = null; }   // the clip picked on the review page wins over framing
 }
 
+/**
+ * Bring the open project's models in line with a changed list, in place. Only a new model is loaded, only a missing one
+ * is removed, and one whose file or options changed is loaded again; every other model stays in the scene as it is.
+ * The view is framed only when the first scene model arrives in a project that had none.
+ */
+function updateAssets(p) {
+  const list = p.assets || [], ids = new Set(list.map((a) => a.id));
+  const hadScene = [...loaded.values()].some((e) => isScene(e.asset));
+  for (const [id, e] of loaded) if (!ids.has(id)) { loaded.delete(id); unloadAsset(e); }
+  applyAssetList(list);
+  const source = (a) => JSON.stringify([a.url, a.options || {}]);
+  const loads = [];
+  list.forEach((a, i) => {
+    const e = loaded.get(a.id);
+    if (!e || source(a) !== source(e.asset)) {
+      if (e) unloadAsset(e);
+      loads.push(loadAsset(a, i));
+      return;
+    }
+    e.asset = a;
+    if (changedElsewhere(e, 'visible', a.visible)) e.group.visible = a.visible !== false;
+    if (changedElsewhere(e, 'transform', a.transform) && hasTransform(a)) { e.transform = { ...DEFAULT_TRANSFORM, ...a.transform }; applyTransform(e); }
+  });
+  const settle = () => { assetsRoot.updateMatrixWorld(true); updateFullDistance(); renderAssets(); };
+  settle();
+  if (loads.length) Promise.all(loads).then(() => {
+    if (project?.id !== p.id) return;                       // another project was opened meanwhile
+    if (!hadScene && list.some(isScene)) frameAll();
+    settle();
+  });
+}
+
+// The server sends every stored change to every page, also to the page that made it. A page must not apply its own
+// change when it comes back, because the person may have moved the model further since. So each entry keeps the value
+// last heard from the server (`known`) and the values this page has sent and not yet heard back (`sent`). A value that is
+// neither came from somewhere else and is applied. It also empties `sent`: if a value of this page's was stored after
+// it, that value comes next and is applied like any other, so the page ends on what the server holds.
+const storedKey = {
+  transform: (t) => (Object.keys(t || {}).length ? Object.keys(DEFAULT_TRANSFORM).map((k) => t[k] ?? DEFAULT_TRANSFORM[k]).join() : ''),
+  visible: (v) => String(v !== false),
+};
+function changedElsewhere(e, field, value) {
+  const key = storedKey[field](value), sent = e.sent[field];
+  if (key === e.known[field]) return false;
+  e.known[field] = key;
+  const i = sent.indexOf(key);
+  sent.splice(0, i < 0 ? sent.length : i + 1);
+  return i < 0;
+}
+/** Store one field of an asset, noting it as this page's own change. */
+async function saveAsset(e, field, value) {
+  const key = storedKey[field](value), sent = e.sent[field];
+  sent.push(key);
+  try { await assetsApi.update(project.id, e.asset.id, { [field]: value }); }
+  catch (err) { const i = sent.indexOf(key); if (i >= 0) sent.splice(i, 1); throw err; }
+}
+
 async function loadAsset(asset, index = loaded.size) {
   const group = new THREE.Group();
   group.name = asset.name;
   assetsRoot.add(group);
-  const entry = { asset, group, model: null, transform: { ...DEFAULT_TRANSFORM, ...asset.transform }, error: null, progress: 0 };
+  const entry = { asset, group, model: null, transform: { ...DEFAULT_TRANSFORM, ...asset.transform }, error: null, progress: 0,
+    known: { transform: storedKey.transform(asset.transform), visible: storedKey.visible(asset.visible) }, sent: { transform: [], visible: [] } };
   loaded.set(asset.id, entry);
+  const gone = () => loaded.get(asset.id) !== entry;         // removed, or replaced, while it was loading
   group.visible = asset.visible !== false;
   try {
-    entry.model = await loadModel({
+    const model = await loadModel({
       url: asset.url, type: asset.type, options: asset.options || {}, renderer, scene, camera, pointSize: entry.transform.pointSize,
       onProgress: (e) => { if (e.lengthComputable) { entry.progress = e.loaded / e.total; renderAssets(); } },
     });
+    if (gone()) { model.dispose(); return; }
+    entry.model = model;
     group.add(entry.model.object);
     if (entry.model.kind === 'mesh' && entry.model.imageMode !== 'sphere') {
       entry.model.object.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position && !o.geometry.boundsTree) o.geometry.computeBoundsTree(); });
     }
     applyTransform(entry);
-    if (!asset.transform || Object.keys(asset.transform).length === 0) {
+    if (!hasTransform(entry.asset)) {                       // entry.asset, not asset: a position may have arrived while the file loaded
       autoFit(entry, index);                                // first time this asset is shown
-      entry.asset = await assetsApi.update(project.id, asset.id, { transform: entry.transform });
+      await saveAsset(entry, 'transform', entry.transform);
     }
   } catch (e) {
+    if (gone()) return;
     console.error(e);
     entry.error = e.message;
   }
-  renderAssets();
+  if (!gone()) renderAssets();
 }
 
 function applyTransform(entry) {
@@ -377,7 +449,7 @@ hud.resetFit.addEventListener('click', () => { const e = selected(); if (!e) ret
 hud.autoFit.addEventListener('click', () => { const e = selected(); if (!e) return; autoFit(e, [...loaded.keys()].indexOf(e.asset.id)); frameAll(); });
 hud.saveTransform.addEventListener('click', async () => {
   const e = selected(); if (!e || !project) return;
-  e.asset = await assetsApi.update(project.id, e.asset.id, { transform: e.transform });
+  await saveAsset(e, 'transform', e.transform);
   setStatus('transform saved');
 });
 
@@ -394,11 +466,11 @@ function renderAssets() {
     li.querySelector('.name').addEventListener('click', () => { selectedId = a.id; renderAssets(); });
     li.querySelector('.vis').addEventListener('change', async (ev) => {
       if (e.group) e.group.visible = ev.target.checked;
-      e.asset = await assetsApi.update(project.id, a.id, { visible: ev.target.checked });
+      await saveAsset(e, 'visible', ev.target.checked);
       renderAssets();
     });
     li.querySelector('.del').addEventListener('click', async () => {
-      await assetsApi.remove(project.id, a.id);            // server broadcasts project:updated → reload
+      await assetsApi.remove(project.id, a.id);            // the server sends project:updated and the page takes it out
       setStatus('removed ' + a.name);
     });
     ul.appendChild(li);
@@ -423,7 +495,7 @@ hud.assetFile.addEventListener('change', async () => {
     if (/\.(png|jpe?g|webp|avif|mp4|webm|mov)$/i.test(main.name) && $('as360').checked) extra.mode = 'sphere';
     const asset = await assetsApi.upload(project.id, main, files.filter((f) => f !== main), (p) => { hud.uploadProgress.value = p; }, extra);
     setStatus('uploaded ' + main.name);
-    selectedId = asset.id;                                  // project:updated will reload the asset list
+    selectedId = asset.id;                                  // project:updated loads it
   } catch (e) { setStatus('upload failed: ' + e.message); }
   hud.uploadProgress.hidden = true; hud.assetFile.value = '';
 });
@@ -799,16 +871,13 @@ const net = connect({
     renderList();
     if (hoverId === a.id) { forgetHover(); updateHover(); }
   },
-  onProjectUpdated: async (p) => {
+  onProjectUpdated: (p) => {
     refreshProjectList();
     if (p.id !== project?.id) return;
-    const key = (x) => JSON.stringify((x.assets || []).map((a) => [a.id, a.url, a.visible, a.options]));
-    const changed = key(p) !== key(project);
     const settingsChanged = p.language !== project.language || p.uiLanguage !== project.uiLanguage || !!p.cloudFallback !== !!project.cloudFallback || JSON.stringify(p.script) !== JSON.stringify(project.script);
     project = p;
     if (settingsChanged) projectToHud();
-    if (changed) await showAssets(p);
-    else { for (const a of p.assets || []) { const e = loaded.get(a.id); if (e) e.asset = a; } renderAssets(); }
+    updateAssets(p);
   },
   onProjectsChanged: refreshProjectList,
   onStatus: (s) => { say('status.' + s); if (s === 'connected' && project) net.join(project.id); },
