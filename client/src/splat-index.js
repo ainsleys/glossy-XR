@@ -5,11 +5,13 @@
 //
 // So the centres are sorted once into cells of a grid, and each cell keeps a ball that holds all of its centres. A ray
 // passes over a cell whose ball lies outside the cone, behind the ray, or farther than the best centre so far. What is
-// passed over cannot hold the answer, so the result is the one a search through every centre gives.
+// passed over cannot hold the answer, so the result is the one a search through every centre gives, or another centre at
+// exactly the same distance.
 
 const CENTRES_PER_CELL = 48;      // aimed at on average, over the cells that hold any
 
-/** `xyz`: Float32Array of n centres, three numbers each. It is reordered in place. A centre that is not a number is left out. */
+/** `xyz`: Float32Array of n centres, three numbers each. It is reordered in place. A centre that is not a finite number is
+ *  left out, and what stands in `xyz` past the centres that are kept means nothing. */
 export function splatIndex(xyz, n) {
   let kept = 0;
   for (let i = 0; i < n; i++) {

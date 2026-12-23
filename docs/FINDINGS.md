@@ -59,7 +59,7 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 | A note played from across the room is very quiet. A note at 3.5 m plays at about 13% of its level at 0.6 m. | Emulated headset run | Medium |
 | There is no way to go to the next note on one object. Each note in a bunch must be aimed at in turn. | Emulated headset run | Medium |
 | Nothing shows how much of a playing note is left. | Emulated headset run | Low |
-| A captured room of 2,000,000 Gaussian splats draws slowly: 49 frames a second in the emulated headset on a fast laptop, where 60 is the most. Rooms of 301,000 and 500,000 splats reached 60 there. A headset is much slower than that laptop, and no frame rate of a splat scene has been read from one. | Emulated headset runs on the graphics chip, 23 Dec 2026 | High |
+| A captured room of 2,000,000 Gaussian splats draws slowly: 49 frames a second in the emulated headset on a fast laptop, where 60 is the most. Rooms of 301,000 and 500,000 splats reached 60 there. A headset is much slower than that laptop. No splat scene has been seen in one yet, so neither the frame rate there nor the picture is known. | Emulated headset runs on the graphics chip, 23 Dec 2026 | High |
 
 ## How a note is shown
 
