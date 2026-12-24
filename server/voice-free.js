@@ -238,8 +238,8 @@ export function createVoiceFree({ notes, others = [], assets = [], pastTies = []
   const group = (g) => { const kept = only(g, OF_GROUP, { names: orNull, period: orNull }); return { ...kept, name: groupText(kept.name), names: groupTexts(plain(kept.names)), ...('period' in kept ? { period: groupTexts(only(kept.period, OF_PERIOD)) } : {}), ...('description' in kept ? { description: groupText(kept.description) } : {}) }; };
   /** The two lists of ids that a note or a state of an asset has. */
   const groupIds = (o) => Object.fromEntries(['timeLayers', 'perspectives'].filter((k) => idList(o[k])).map((k) => [k, o[k] && o[k].map(ident)]));
-  /** A point of a note without the id of a thing that this file leaves out: it only says that the thing is gone. */
-  const pointOf = ({ assetId, ...p }) => (goneThings.has(assetId) ? { ...p, itemGone: true } : { ...p, ...(assetId === undefined ? {} : { assetId }) });
+  /** A point of a note without the id and the name of a thing that this file leaves out: it only says that the thing is gone. A mesh without a name of its own is called after the thing's file, so the name goes with the id. */
+  const pointOf = ({ assetId, objectId, ...p }) => (goneThings.has(assetId) ? { ...p, itemGone: true } : { ...(objectId === undefined ? {} : { objectId }), ...p, ...(assetId === undefined ? {} : { assetId }) });
   const givenIds = new Set(notes.filter((n) => n.consent).map((n) => n.id));
   const asset = (a) => ({ ...a, noteId: givenIds.has(a.noteId) ? a.noteId : null, name: thingName(a.name, a.id, true), url: address(a.url, a.project, a.id), on: text(a.on), relation: text(a.relation), options: options(a.options) });
   const state = (s, id, ofRoom) => (isObject(s) ? { ...walk(only(s, OF_STATE, { pos: numbers(3), rot: numbers(3), timeLayers: idList, perspectives: idList })), ...groupIds(s), ...(typeof s.name === 'string' ? { name: thingName(s.name, id, ofRoom) } : {}) } : still ? null : walk(s));
@@ -265,7 +265,7 @@ export function createVoiceFree({ notes, others = [], assets = [], pastTies = []
     }),
     /** A note as a record, for the native export and for EDM. A withdrawn one keeps `consent: false`; the caller leaves it out. */
     note: (n) => {
-      const { audioUrl, levels, ...rest } = n, { original, ...place } = n.anchor, at = (a) => ({ ...pointOf(a), ...(a.objectId ? { objectId: text(a.objectId) } : {}) });
+      const { audioUrl, levels, ...rest } = n, { original, ...place } = n.anchor, at = (a) => { const p = pointOf(a); return { ...p, ...(p.objectId ? { objectId: text(p.objectId) } : {}) }; };
       // With `still` the place stays without `original`, which is where the head pointed before the words moved the note.
       if (still) for (const k of OF_NOTE) delete rest[k];
       return {

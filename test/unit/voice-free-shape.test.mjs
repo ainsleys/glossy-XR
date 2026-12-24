@@ -285,7 +285,7 @@ test('nothing that stays points by id at a thing that went with a withdrawn note
   await r.on('POST', '/steps/header', { session: 's1' });
   const shelf = await r.asset('shelf.obj', at(66.125, { noteId: note.id })), lamp = await r.asset('lamp.obj', at(55.125));
   const near = [{ objectId: 'jug', assetId: shelf.id, angle: 5, x: 1, y: 2, z: 3 }, { objectId: 'bulb', assetId: lamp.id, angle: 9, x: 4, y: 5, z: 6 }];
-  const on = await r.note('Ann Other', { objectId: 'jug', assetId: shelf.id, nearObjects: near }), beside = await r.note('Ann Other', { objectId: 'bulb', assetId: lamp.id });
+  const on = await r.note('Ann Other', { objectId: 'zzshelf', assetId: shelf.id, nearObjects: near }), beside = await r.note('Ann Other', { objectId: 'bulb', assetId: lamp.id });
   const reply = await r.note('Ann Other', { parent: on.id, assetId: shelf.id });
   // everything else that can name a thing by its id (a link of a note that stays would keep the thing in the file): what a thing goes with, a program's step, a remark, the log
   await r.on('PATCH', `/annotations/${on.id}`, { links: [{ kind: 'url', asset: lamp.id, url: lamp.url, title: 'the lamp' }] });
@@ -296,17 +296,19 @@ test('nothing that stays points by id at a thing that went with a withdrawn note
   const nothing = async (when) => { for (const query of [FREE, STILL]) {
     for (const file of FILES.filter((f) => !f.startsWith('/traces'))) { const t = await r.text(file, query), i = t.indexOf(shelf.id); assert.equal(i, -1, `${when}: ${file} ${query} points at the shelf: …${t.slice(Math.max(0, i - 90), i + 60)}`); }
     const notes = (await r.get('/export', query)).contributions, graph = (await r.get('/export?format=edm', query))['@graph'];
-    for (const [id, want] of [[on.id, { x: 1.5, y: 2.5, z: 3.5, objectId: 'jug', itemGone: true }], [reply.id, { x: 1.5, y: 2.5, z: 3.5, itemGone: true }]]) {
+    for (const [id, want] of [[on.id, { x: 1.5, y: 2.5, z: 3.5, itemGone: true }], [reply.id, { x: 1.5, y: 2.5, z: 3.5, itemGone: true }]]) {
       assert.deepEqual(notes.find((n) => n.id === id).anchor, want, when); assert.deepEqual(graph.find((n) => n['@id'].endsWith(`/annotations/${id}`))['glossy:anchor'], want, when);
     }
+    for (const t of [notes, graph]) assert.ok(!JSON.stringify(t).includes('zzshelf'), when);
+    assert.deepEqual([on, beside].map((n) => graph.find((g) => g['@id'].endsWith(`/annotations/${n.id}`))['dcterms:spatial']), ['room', 'room, on bulb'], when);
     assert.deepEqual(notes.find((n) => n.id === beside.id).anchor.assetId, lamp.id); assert.deepEqual(notes.find((n) => n.id === on.id).links.map((l) => l.asset), [lamp.id]);
   } };
   await nothing('withdrawn'); await r.on('DELETE', `/assets/${shelf.id}?purge=1`); await nothing('and deleted for good');
   assert.equal((await r.get('/export')).contributions.find((n) => n.id === on.id).anchor.assetId, shelf.id);          // the full form has it
   // the place before the words moved a note, and the near objects, which only the record has
   const vf = createVoiceFree({ sessionOf: () => 's', notes: [{ id: 'gone-note', project: 'p', author: 'A', createdAt: '1', consent: false, anchor: {} }], assets: [{ id: 'a-shelf', project: 'p', name: 's', url: '/models/p/s.obj', noteId: 'gone-note' }] });
-  const n = vf.note({ id: 'n', project: 'p', author: 'B', createdAt: '2', consent: true, links: [], anchor: { x: 1, y: 1, z: 1, assetId: 'a-lamp', original: { x: 2, y: 2, z: 2, assetId: 'a-shelf' } }, nearObjects: [{ objectId: 'jug', assetId: 'a-shelf', x: 3 }, { objectId: 'bulb', assetId: 'a-lamp', x: 4 }, { objectId: 'wall', x: 5 }] });
-  assert.deepEqual([n.anchor, n.nearObjects], [{ x: 1, y: 1, z: 1, assetId: 'a-lamp', original: { x: 2, y: 2, z: 2, itemGone: true } }, [{ objectId: 'jug', x: 3, itemGone: true }, { objectId: 'bulb', assetId: 'a-lamp', x: 4 }, { objectId: 'wall', x: 5 }]]);
+  const n = vf.note({ id: 'n', project: 'p', author: 'B', createdAt: '2', consent: true, links: [], anchor: { x: 1, y: 1, z: 1, assetId: 'a-lamp', original: { x: 2, y: 2, z: 2, objectId: 'jug', assetId: 'a-shelf' } }, nearObjects: [{ objectId: 'jug', assetId: 'a-shelf', x: 3 }, { objectId: 'bulb', assetId: 'a-lamp', x: 4 }, { objectId: 'wall', x: 5 }] });
+  assert.deepEqual([n.anchor, n.nearObjects], [{ x: 1, y: 1, z: 1, assetId: 'a-lamp', original: { x: 2, y: 2, z: 2, itemGone: true } }, [{ x: 3, itemGone: true }, { objectId: 'bulb', assetId: 'a-lamp', x: 4 }, { objectId: 'wall', x: 5 }]]);
 });
 
 test('a header cannot say which form a file is', async () => {
