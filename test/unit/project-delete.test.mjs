@@ -248,6 +248,38 @@ test('a sound that is being cut, spoken or transcribed when the project is delet
   assert.equal((await send('GET', `/api/projects/${other}/annotations`))[0].id, note.id);
 });
 
+test('a list, an export or a review that waits for the length of a recording when the project is deleted gives nothing of it out', async () => {
+  const mark = 'zebrawaits', stays = 'zebrastays', other = await newProject(stays), socket = connect(), said = [];
+  socket.on('proposal:updated', (p) => said.push(p));
+  const review = (rev) => ['PATCH', '/proposals/r1', { action: 'accept', rev, target: 'object', object: 'lamp', kind: 'note', keep: true, by: mark }];
+  let n = 0;
+  for (const [what, ask] of Object.entries({
+    'the export': () => ['GET', '/export'], 'the export without the voice': () => ['GET', '/export?voice=0'], 'the list of proposals': () => ['GET', '/proposals'],
+    'a review': review, 'a review of an old record': (rev) => review(rev - 1), 'the export of all projects': () => null, 'the export of all projects without the voice': () => null,
+  })) {
+    const id = await newProject(`${mark} project`), p = `/api/projects/${id}`, session = `wait-${n++}`;   // a length is read once for each recording, so each has its own
+    const joined = once(socket, 'annotation:all'); socket.emit('join', { project: id }); await joined;
+    await send('POST', `${p}/session-audio/${session}?part=0&seq=0`, Buffer.from(`${mark} recording`));
+    hold('probe');
+    try {
+      await send('POST', `${p}/proposals`, { schema: 'glossy-xr/proposals/0', project: id, session, audio: { file: `${session}-0.webm`, t0: 0 }, remarks: [{ ...remark('r1', 5000), text: mark }] });
+      const db = new DatabaseSync(path.join(dir, 'glossy.db'), { readOnly: true, timeout: 5000 }), { rev } = db.prepare('SELECT rev FROM proposals WHERE project_id = ?').get(id); db.close();   // the list would wait
+      const [method, at, body] = ask(rev) ?? ['GET', null], url = at ? p + at : what.endsWith('voice') ? '/api/export?voice=0' : '/api/export';
+      let answered = false;
+      const asked = fetch(base + url, { method, ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) }).then(async (r) => { answered = true; return { status: r.status, file: r.headers.get('content-disposition'), text: await r.text() }; });
+      await reached('probe');
+      assert.equal((await fetch(base + p, { method: 'DELETE' })).status, 204); assert.equal(answered, false, what);
+      release('probe');
+      const { status, file, text } = await asked;
+      assert.ok(!text.includes(mark) && !text.includes(id), `${what} gave out the deleted project: ${status}`);
+      if (at) assert.deepEqual([status, file, JSON.parse(text)], [404, null, { error: 'project not found' }], what);
+      else { assert.equal(status, 200, what); assert.ok(text.includes(other), what); }                      // the others are still in it
+    } finally { release('probe'); }
+  }
+  const last = once(socket, 'project:updated'); await send('PATCH', `/api/projects/${other}`, { name: stays }); await last;
+  assert.deepEqual(said, []); socket.close();
+});
+
 test('erasing a note while its project is deleted tells the pages nothing about a project or a note that is gone', async () => {
   const socket = connect(), said = [];
   for (const kind of ['project:updated', 'annotation:updated']) socket.on(kind, (p) => said.push([kind, p]));

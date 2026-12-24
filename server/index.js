@@ -398,6 +398,9 @@ function voiceFreeOf(req, ...projectIds) {
 const voiceFreeHead = (req, what, projectId) => ({ form: formOf(req).name, schema: `glossy-xr/${what}/${formOf(req).name}/${['project', 'all'].includes(what) ? '0.2' : '0.1'}`, exportedAt: new Date().toISOString(), ...(projectId ? { project: projectId } : {}) });
 const jsonLines = (list) => list.map((l) => JSON.stringify(l) + '\n').join('');
 
+/** After a wait: whether the project was deleted meanwhile. The answer is then 404, given here, and whatever was read before the wait is not sent. */
+const goneMeanwhile = (req, res) => !db.projects.get(req.params.id) && !!res.status(404).json({ error: 'project not found' });
+
 app.get('/api/health', (_req, res) => res.json({ ok: true, projects: db.projects.list().length, transcription: transcriber.info() }));
 app.get('/api/model-types', (_req, res) => res.json(MODEL_TYPES));
 
@@ -814,7 +817,10 @@ app.post('/api/projects/:id/proposals', projectOr404, (req, res) => {
   io.to(req.params.id).emit('proposals:loaded', { project: req.params.id, session: req.body.session });   // one message for the file; a page reads the list again
   res.status(201).json(Object.fromEntries(Object.entries(ids).map(([k, v]) => [k, v.length])));   // added, replaced, kept, removed, strays
 });
-app.get('/api/projects/:id/proposals', projectOr404, async (req, res) => res.json(await listProposals(req.params.id, { session: req.query.session, state: req.query.state })));
+app.get('/api/projects/:id/proposals', projectOr404, async (req, res) => {
+  const list = await listProposals(req.params.id, { session: req.query.session, state: req.query.state });
+  if (!goneMeanwhile(req, res)) res.json(list);
+});
 app.get('/api/projects/:id/proposals/stats', projectOr404, (req, res) => res.json(statsOf(db.proposals.list(req.params.id))));
 app.get('/api/projects/:id/proposals/files', projectOr404, (req, res) => res.json(db.proposals.files(req.params.id)));   // what each file says once: its objects, the stretches left out, what made it
 app.get('/api/projects/:id/proposals/labels', projectOr404, (req, res) => {
@@ -834,10 +840,14 @@ app.patch('/api/projects/:id/proposals/:pid', projectOr404, async (req, res) => 
   const cur = db.proposals.get(req.params.id, req.params.pid);
   if (!cur) return res.status(404).json({ error: 'proposal not found' });
   if (typeof req.body?.rev !== 'number') return res.status(400).json({ error: 'rev is missing: send the rev of the proposal as you read it' });
-  if (req.body.rev !== cur.rev) return res.status(409).json({ error: 'the proposal changed or was reviewed elsewhere', current: await withClip(cur) });
+  if (req.body.rev !== cur.rev) {
+    const current = await withClip(cur);
+    return goneMeanwhile(req, res) || res.status(409).json({ error: 'the proposal changed or was reviewed elsewhere', current });
+  }
   const { error, ...next } = reviewOf(cur, req.body, db.proposals.objects(req.params.id, cur.session));
   if (error) return res.status(400).json({ error });
   const p = await withClip(db.proposals.setReview(req.params.id, cur.id, next));
+  if (goneMeanwhile(req, res)) return;
   io.to(req.params.id).emit('proposal:updated', p);
   res.json(p);
 });
@@ -951,13 +961,16 @@ app.get('/api/projects/:id/export', projectOr404, async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="${name}.edm.jsonld"`);
     return res.type('application/ld+json').send(JSON.stringify(doc, null, 2));
   }
+  const doc = await exportProject(req.project, vf);
+  if (goneMeanwhile(req, res)) return;
   res.setHeader('Content-Disposition', `attachment; filename="${name}.json"`);
-  res.json({ ...(vf ? voiceFreeHead(req, 'project') : { exportedAt: new Date().toISOString(), schema: 'glossy-xr/project/0.5' }), ...await exportProject(req.project, vf) });
+  res.json({ ...(vf ? voiceFreeHead(req, 'project') : { exportedAt: new Date().toISOString(), schema: 'glossy-xr/project/0.5' }), ...doc });
 });
 app.get('/api/export', async (req, res) => {
   const projects = db.projects.list(), vf = voiceFreeOf(req, ...projects.map((p) => p.id));
+  const docs = (await Promise.all(projects.map((p) => exportProject(p, vf)))).filter((_doc, i) => db.projects.get(projects[i].id));   // without those deleted meanwhile
   res.setHeader('Content-Disposition', `attachment; filename="glossy-all${vf ? `.${formOf(req).name}` : ''}.json"`);
-  res.json({ ...(vf ? voiceFreeHead(req, 'all') : { exportedAt: new Date().toISOString(), schema: 'glossy-xr/all/0.5' }), projects: await Promise.all(projects.map((p) => exportProject(p, vf))) });
+  res.json({ ...(vf ? voiceFreeHead(req, 'all') : { exportedAt: new Date().toISOString(), schema: 'glossy-xr/all/0.5' }), projects: docs });
 });
 
 // Optional extensions: any server/ext-*.js beside this file (none in this repository) may add routes. A measurement
