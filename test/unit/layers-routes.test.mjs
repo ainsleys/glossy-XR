@@ -161,6 +161,7 @@ test('an asset that arrives, and any change, with a label that cannot be used is
     assert.equal(up.status, 400, said); assert.match(up.body.error, /timeLayers|perspectives/);
     for (const at of [`/annotations/${n.id}`, `/assets/${a.id}`]) assert.equal((await r.on('PATCH', at, { ...bad, period: { from: '1900' }, name: 'changed' })).status, 400, `${at} ${said}`);
   }
+  for (let i = 0; i < 40 && folders() > was; i++) await new Promise((d) => setTimeout(d, 50));   // the folder of a refused upload goes just after the answer
   assert.equal(folders(), was);
   const [note] = await r.notes(), assets = await r.assets();
   assert.deepEqual([values(note), note.period, assets.length, values(assets[0]), assets[0].name], [[[l], null], null, 1, [[l], null], 'a.obj']);
