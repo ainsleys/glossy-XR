@@ -195,7 +195,7 @@ test('without movement a place in a step is the room\'s own, whatever kind of st
   await r.on('PATCH', `/assets/${chair.id}`, { transform: { x: 4, y: 5, z: 6, rotY: 30, scale: 2 } });
   const marked = { name: 'chair.obj', pos: M, rot: M, scale: M[0], visible: true }, bare = { name: 'chair.obj', visible: true }, real = { name: 'chair.obj', on: null, relation: null, pos: [4, 5, 6], rot: [0, 30, 0], scale: 2, visible: true };
   const kinds = ['heard', 'say', 'ask', 'confirm', 'end', 'a-kind-of-its-own'];
-  for (const kind of kinds) await r.on('POST', '/steps', { kind, before: marked, after: marked, state: [marked, { ...marked, pos: [4, 5, 6] }, real] });
+  for (const kind of kinds) await r.on('POST', '/steps', { kind, before: marked, after: marked, state: [marked, { ...marked, pos: [4, 5, 6] }, { ...real, gaze: M, height: M[0] }] });
   await r.on('POST', '/steps', { kind: 'end' });
   const steps = (await r.get('/steps', STILL)).steps, mine = steps.slice(2, -1);
   assert.deepEqual(mine.map((s) => [s.kind, s.before, s.after, s.state]), kinds.map((kind) => [kind, null, null, [bare, bare, real]]));
@@ -215,6 +215,11 @@ test('the place of a withdrawn note\'s photograph stays out after the photograph
     assert.deepEqual(steps.filter((s) => s.kind === 'end').map((s) => s.state.map((x) => [x.name, x.pos])), Array(3).fill([[`${shelf.id}.png`, [5, 1, 1]]]), `${when} ${query}`);
   } };
   await clean('before'); await r.on('DELETE', `/assets/${photo.id}?purge=1`); await clean('after');
+  // two photographs in one place: the one that stays keeps its line, and the other is known by its name
+  const q = await room(), gone = await q.note('Wil Drawn'), there = { mode: 'plane', transform: { x: 9, y: 1, z: 1 } }, one = await q.asset('one.png', there, 'x'), two = await q.asset('two.png', there, 'x');
+  await q.on('PATCH', `/annotations/${gone.id}`, { links: [{ kind: 'image', asset: one.id, url: one.url }] }); await q.on('POST', '/steps', { kind: 'end' });
+  await q.on('PATCH', `/annotations/${gone.id}`, { consent: false }); await q.on('DELETE', `/assets/${one.id}?purge=1`);
+  for (const query of [FREE, STILL]) assert.deepEqual((await q.get('/steps', query)).steps.find((s) => s.kind === 'end').state.map((x) => x.name), [`${two.id}.png`]);
 });
 
 test('a header cannot say which form a file is', async () => {
@@ -240,7 +245,7 @@ test('a recording is found by every ending of a sound or a video, and by the nam
 });
 
 test('an address of one of the server\'s recordings goes from words too, and a joint\'s name is read', async () => {
-  const r = await room(), who = 'Kwibert Zaal', first = await r.note(who), file = path.basename(first.audioUrl), typed = `hear ${first.audioUrl}, ${file}. and s1-0.webm of ${who}, or song.mp3`, left = `hear (recording) (recording) and (recording) of ${who}, or song.mp3`;
+  const r = await room(), who = 'Kwibert Zaal', first = await r.note(who), file = path.basename(first.audioUrl), typed = `hear ${first.audioUrl}, ${file}. and s1-0.webm or /audio/erased-one of ${who}, or song.mp3`, left = `hear (recording) (recording) and (recording) or (recording) of ${who}, or song.mp3`;
   const hands = { joints: ['wrist', who], rate: 20, frames: [{ t: 0, l: [1, 1, 1, 2, 2, 2], r: null }] };
   await r.note(who, { prompt: typed, hands }); await r.on('POST', '/chat', { text: typed }); await r.on('PATCH', '', { script: { questions: [{ id: 'q1', text: typed }] } });
   await r.remarks('s1', [{ id: 'r1', text: typed }]); const [p] = await r.get('/proposals'); await r.on('PATCH', '/proposals/r1', { action: 'edit', rev: p.rev, text: `${typed} again` });
