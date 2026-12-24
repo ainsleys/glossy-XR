@@ -2656,10 +2656,12 @@ test('in the headset, talk mode: a reply whose sound never ends is stopped 2 s p
 
 // A recorder's stop event comes a little after stop(). Until 24 Dec 2026 a pinch in that gap began a second recorder, which
 // the end of the first note left running with no owner, and the first note lost its sound.
-test('in the headset with hands: a pinch while the note before is still stopping starts nothing; that note keeps its sound, and the next pinch works', async ({ page, request }) => {
+test('in the headset with hands: a pinch held while the note before is still stopping begins its note after that; both keep their sound, and the late one ends at its release', async ({ page, request }) => {
   await page.addInitScript(() => {                             // the recorder's stop event comes 400 ms late
     const d = Object.getOwnPropertyDescriptor(MediaRecorder.prototype, 'onstop');
     Object.defineProperty(MediaRecorder.prototype, 'onstop', { ...d, set(f) { d.set.call(this, f && ((e) => setTimeout(() => f.call(this, e), 400))); } });
+    const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (c) => { await new Promise((r) => setTimeout(r, window.__micMs || 0)); return get(c); };   // and the microphone opens as late as the test says
   });
   const project = await openProject(page, request, 'xr-stop-gap');
   try {
@@ -2683,20 +2685,31 @@ test('in the headset with hands: a pinch while the note before is still stopping
     }));
     await expect.poll(async () => (await listAnnotations(request, project.id)).length, { timeout: 10_000 }).toBe(1);
     await page.waitForTimeout(1000);
-    expect(await recording()).toBe(false);                     // the second pinch is still held
+    expect(await recording()).toBe(true);                      // the second pinch is still held, and its note runs
+    await hold(false);
+    await expect.poll(async () => (await listAnnotations(request, project.id)).length, { timeout: 10_000 }).toBe(2);
+    expect(await recording()).toBe(false);
     await page.evaluate(() => window.__glossy.log.flush());
     const ev = await (await request.get(`${API}/api/projects/${project.id}/events`)).json();
-    expect(ev.filter((e) => e.kind === 'record:blocked').map((e) => e.data.reason)).toEqual(['still stopping']);
-    const [note] = await listAnnotations(request, project.id);
-    const heard = await page.evaluate(async (url) => (await new AudioContext().decodeAudioData(await (await fetch(url)).arrayBuffer())).duration, note.audioUrl);
-    expect(heard).toBeGreaterThan(1.2);                        // the stored sound, decoded
-    await hold(false);
-    await aimDown(-Math.PI / 7); await frames(page, 5);        // beside the new mark, which a pinch would play
+    expect(ev.filter((e) => e.kind === 'record:blocked').map((e) => [e.data.reason, e.data.held])).toEqual([['still stopping', true]]);
+    expect(ev.filter((e) => e.kind === 'record:late-start')).toHaveLength(1);
+    const heard = await page.evaluate(async (urls) => Promise.all(urls.map(async (url) => (await new AudioContext().decodeAudioData(await (await fetch(url)).arrayBuffer())).duration)), (await listAnnotations(request, project.id)).map((n) => n.audioUrl));
+    expect(Math.max(...heard)).toBeGreaterThan(1.2); expect(Math.min(...heard)).toBeGreaterThan(0.7);   // the stored sounds, decoded
+    // three pinches on the chat panel while the microphone is still opening leave nothing recording
+    await page.evaluate(async () => {                          // toggle is what a pinch on the panel calls
+      const g = window.__glossy, wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      g.recorder.release(); window.__micMs = 600;
+      g.chat.toggle(); await wait(100); g.chat.toggle(); await wait(100); g.chat.toggle();
+    });
+    await page.waitForTimeout(1500);
+    expect(await recording()).toBe(false);
+    expect(await page.evaluate(() => window.__glossy.chat.listening)).toBe(false);
+    await aimDown(-Math.PI / 7); await frames(page, 5);        // beside the new marks, which a pinch would play
     await hold(true);
     await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^recording/);
     await page.waitForTimeout(800);
     await hold(false);
-    await expect.poll(async () => (await listAnnotations(request, project.id)).length, { timeout: 10_000 }).toBe(2);
+    await expect.poll(async () => (await listAnnotations(request, project.id)).length, { timeout: 10_000 }).toBe(3);
   } finally {
     await page.goto('about:blank');
     await request.delete(`${API}/api/projects/${project.id}`);

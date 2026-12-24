@@ -94,6 +94,7 @@ export class VoiceRecorder {
         this.chunks = [];
         this.lastStop = { durationMs, bytes: blob.size };   // what the last stop found, for a caller that gets null: too short, or empty
         resolve(durationMs < 300 || !blob.size ? null : { blob, durationMs });
+        setTimeout(() => this.onstopped?.(), 0);                // after everything that waited for this clip has run
       };
       const guard = setTimeout(done, 2000);                     // a recorder on a dead track may never report stop
       rec.onstop = done;
