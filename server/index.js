@@ -33,6 +33,7 @@ import { parseMeta, StepError } from './steps.js';
 import { createModelFiles, gatherGltf } from './models.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
+import { createVoiceFree, namesInAddresses, FORM } from './voice-free.js';
 import { checkProposals, reviewOf, statsOf, labelOf, createCutter } from './proposals.js';
 import { fillGaps } from '../shared/hands-fill.js';
 
@@ -307,6 +308,26 @@ const projectOr404 = (req, res, next) => {
   next();
 };
 
+// `?voice=0` asks for the voice-free form (server/voice-free.js). An address that has none refuses, so that nobody takes the full form for it.
+const VOICE_FREE_AT = /^\/(export|projects\/[^/]+\/(export|events|sessions|chat|steps|steps\.jsonl|traces(\/[^/]+)?|proposals\/labels))\/?$/i;
+app.use('/api', (req, res, next) => {
+  if (req.query.voice === undefined) return next();
+  if (req.query.voice !== '0') return res.status(400).json({ error: 'voice must be 0, for the form without the voice, or be left out' });
+  if (req.method !== 'GET' || !VOICE_FREE_AT.test(req.path)) return res.status(400).json({ error: 'this address has no voice-free form' });
+  next();
+});
+/** The voice-free form for one project or for several in one file; null when the request does not ask for it. */
+function voiceFreeOf(req, ...projectIds) {
+  if (req.query.voice !== '0') return null;
+  const notes = projectIds.flatMap((id) => db.annotations.list(id));
+  const reviewers = projectIds.flatMap((id) => db.proposals.list(id).flatMap((p) => [p.blindReview?.by, p.review?.by]));
+  const inAddresses = projectIds.flatMap((id) => namesInAddresses(db.events.sessions(id)));
+  return createVoiceFree({ notes, others: [...reviewers, ...inAddresses], sessionOf: (n) => db.events.sessionOfNote(n.project, n.id) });
+}
+/** What a voice-free file says at its head: the first keys of a JSON file, the first line of JSON lines. */
+const voiceFreeHead = (what, projectId) => ({ form: FORM, schema: `glossy-xr/${what}/voice-free/0.1`, exportedAt: new Date().toISOString(), ...(projectId ? { project: projectId } : {}) });
+const jsonLines = (list) => list.map((l) => JSON.stringify(l) + '\n').join('');
+
 app.get('/api/health', (_req, res) => res.json({ ok: true, projects: db.projects.list().length, transcription: transcriber.info() }));
 app.get('/api/model-types', (_req, res) => res.json(MODEL_TYPES));
 
@@ -463,7 +484,8 @@ function sendChange(projectId, step, notes = []) {
 app.get('/api/projects/:id/steps', projectOr404, (req, res) => {
   const given = req.query.after ?? '0', after = Number(given);
   if (typeof given !== 'string' || !/^\d{1,15}$/.test(given)) return res.status(400).json({ error: 'after must be the number of a step' });
-  res.json(db.steps.list(req.params.id, after));
+  const { steps, last } = db.steps.list(req.params.id, after), vf = voiceFreeOf(req, req.params.id);
+  res.json(vf ? { ...voiceFreeHead('steps', req.params.id), steps: steps.map(vf.step), last } : { steps, last });
 });
 app.post('/api/projects/:id/steps', projectOr404, async (req, res) => {
   const { step, cleared } = db.steps.post(req.params.id, req.body);
@@ -485,7 +507,8 @@ app.post('/api/projects/:id/steps/:n/drawn', projectOr404, (req, res) => {   // 
 app.get('/api/projects/:id/steps.jsonl', projectOr404, (req, res) => {
   const lines = db.steps.session(req.params.id, req.query.session ? String(req.query.session) : undefined);
   if (!lines) return res.status(404).json({ error: req.query.session ? 'no header names this session' : 'no header was posted' });
-  res.type('application/x-ndjson').send(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  const vf = voiceFreeOf(req, req.params.id);
+  res.type('application/x-ndjson').send(jsonLines(vf ? lines.map((l, i) => ({ ...(i ? {} : { form: FORM }), ...vf.step(l) })) : lines));   // the first line is the session's header
 });
 
 function sanitizeTransform(t) {
@@ -674,7 +697,9 @@ app.get('/api/projects/:id/proposals', projectOr404, async (req, res) => res.jso
 app.get('/api/projects/:id/proposals/stats', projectOr404, (req, res) => res.json(statsOf(db.proposals.list(req.params.id))));
 app.get('/api/projects/:id/proposals/files', projectOr404, (req, res) => res.json(db.proposals.files(req.params.id)));   // what each file says once: its objects, the stretches left out, what made it
 app.get('/api/projects/:id/proposals/labels', projectOr404, (req, res) => {
-  res.type('application/x-ndjson').send(db.proposals.list(req.params.id).filter((p) => p.review || p.blindReview).map((p) => JSON.stringify(labelOf(p)) + '\n').join(''));
+  const list = db.proposals.list(req.params.id), vf = voiceFreeOf(req, req.params.id), open = vf ? vf.openProposals(list) : list;
+  const labels = open.filter((p) => p.review || p.blindReview).map(labelOf);
+  res.type('application/x-ndjson').send(jsonLines(vf ? [{ ...voiceFreeHead('labels', req.params.id), proposalsWithheld: list.length - open.length }, ...labels.map(vf.label)] : labels));
 });
 app.get('/api/projects/:id/proposals/:pid/audio', projectOr404, async (req, res) => {
   const p = db.proposals.get(req.params.id, req.params.pid);
@@ -715,7 +740,10 @@ async function speakRow(projectId, row) {
     io.to(projectId).emit('chat', db.chat.setAudio(row.id, { audioUrl: `/audio/${file}` }));
   } catch (e) { console.warn(`speech: chat ${row.id}: ${e.message}`); }
 }
-app.get('/api/projects/:id/chat', projectOr404, (req, res) => res.json(db.chat.list(req.params.id, { after: Number(req.query.after) || 0, limit: Math.min(500, Number(req.query.limit) || 100) })));
+app.get('/api/projects/:id/chat', projectOr404, (req, res) => {
+  const messages = db.chat.list(req.params.id, { after: Number(req.query.after) || 0, limit: Math.min(500, Number(req.query.limit) || 100) }), vf = voiceFreeOf(req, req.params.id);
+  res.json(vf ? { ...voiceFreeHead('chat', req.params.id), messages: messages.map(vf.message) } : messages);
+});
 app.post('/api/projects/:id/chat', projectOr404, (req, res) => {
   const text = String(req.body?.text || '').trim().slice(0, 2000);
   if (!text) return res.status(400).json({ error: 'text is required' });
@@ -754,14 +782,18 @@ app.post('/api/projects/:id/control', projectOr404, (req, res) => {
   io.to(req.params.id).emit('control', msg);
   res.status(202).json({ sent: n });
 });
-app.get('/api/projects/:id/sessions', projectOr404, (req, res) => res.json(db.events.sessions(req.params.id)));
+app.get('/api/projects/:id/sessions', projectOr404, (req, res) => {
+  const sessions = db.events.sessions(req.params.id), vf = voiceFreeOf(req, req.params.id);
+  res.json(vf ? { ...voiceFreeHead('sessions', req.params.id), sessions: sessions.map(vf.session) } : sessions);
+});
 app.get('/api/projects/:id/events', projectOr404, (req, res) => {
-  const events = db.events.list(req.params.id, { session: req.query.session ? String(req.query.session) : null, after: Number(req.query.after) || 0, limit: Math.min(50000, Number(req.query.limit) || 20000) });
+  const vf = voiceFreeOf(req, req.params.id), stored = db.events.list(req.params.id, { session: req.query.session ? String(req.query.session) : null, after: Number(req.query.after) || 0, limit: Math.min(50000, Number(req.query.limit) || 20000) });
+  const events = vf ? vf.events(stored) : stored, head = vf && voiceFreeHead('events', req.params.id);
   if (req.query.format === 'ndjson') {
-    res.setHeader('Content-Disposition', `attachment; filename="glossy-${req.params.id}-events.ndjson"`);
-    return res.type('application/x-ndjson').send(events.map((e) => JSON.stringify(e)).join('\n') + (events.length ? '\n' : ''));
+    res.setHeader('Content-Disposition', `attachment; filename="glossy-${req.params.id}-events${vf ? '.voice-free' : ''}.ndjson"`);
+    return res.type('application/x-ndjson').send(jsonLines(vf ? [head, ...events] : events));
   }
-  res.json(events);
+  res.json(vf ? { ...head, events } : events);
 });
 
 // Export. Every contribution carries attribution (author), timestamp
@@ -770,33 +802,38 @@ app.get('/api/projects/:id/events', projectOr404, (req, res) => {
 // timestamps, the author's viewpoint over the clip with its source (headset
 // pose or desktop camera), the loudness of its voiced part (levels), parent
 // (for replies), prompt, mode and links (photos or documents a reviewer
-// attached to the clip).
-async function exportProject(p) {
-  const annotations = db.annotations.list(p.id);
+// attached to the clip). The voice-free form (`vf`) has no recording, no loudness and no withdrawn note, and codes for names.
+async function exportProject(p, vf) {
+  const annotations = db.annotations.list(p.id), given = vf ? annotations.filter((a) => a.consent).map(vf.note) : annotations;
+  const proposals = await listProposals(p.id), open = vf ? vf.openProposals(proposals) : proposals;
   return {
-    project: p,
-    contributions: annotations.map((a) => ({
+    ...(vf ? { withheldForConsent: annotations.length - given.length, proposalsWithheld: proposals.length - open.length } : {}),
+    project: vf ? vf.project(p) : p,
+    contributions: given.map((a) => ({
       id: a.id, attribution: a.author, timestamp: a.createdAt, anchor: a.anchor, period: a.period,
       parent: a.parent, mode: a.mode, prompt: a.prompt, layer: a.layer, consent: a.consent, cloudConsent: a.cloudConsent,
-      audio: a.audioUrl, durationMs: a.durationMs, language: a.transcription?.language || a.language || null,
-      transcript: a.transcript, words: a.transcription?.words || [], pose: a.pose, poseSource: a.poseSource, hands: a.hands || null, levels: a.levels, links: a.links || [],
+      ...(vf ? {} : { audio: a.audioUrl }), durationMs: a.durationMs, language: a.transcription?.language || a.language || null,
+      transcript: a.transcript, words: a.transcription?.words || [], pose: a.pose, poseSource: a.poseSource, hands: a.hands || null, ...(vf ? {} : { levels: a.levels }), links: a.links || [],
     })),
-    proposals: await listProposals(p.id),
+    proposals: vf ? open.map(vf.proposal) : open,
   };
 }
 app.get('/api/projects/:id/export', projectOr404, async (req, res) => {
+  const vf = voiceFreeOf(req, req.params.id), name = `glossy-${req.params.id}${vf ? '.voice-free' : ''}`;
   if (req.query.format === 'edm') {                            // the same contributions as EDM records in JSON-LD (server/edm.js)
     const base = process.env.GLOSSY_BASE_URL || `${req.protocol}://${req.get('host')}`;
-    const doc = toEdm(req.project, db.annotations.list(req.params.id), { base, provider: process.env.GLOSSY_PROVIDER || 'Glossy XR', rights: process.env.GLOSSY_RIGHTS || 'http://creativecommons.org/licenses/by/4.0/' });
-    res.setHeader('Content-Disposition', `attachment; filename="glossy-${req.params.id}.edm.jsonld"`);
+    const notes = db.annotations.list(req.params.id);
+    const doc = toEdm(vf ? vf.project(req.project) : req.project, vf ? notes.map(vf.note) : notes, { voiceFree: !!vf, base, provider: process.env.GLOSSY_PROVIDER || 'Glossy XR', rights: process.env.GLOSSY_RIGHTS || 'http://creativecommons.org/licenses/by/4.0/' });
+    res.setHeader('Content-Disposition', `attachment; filename="${name}.edm.jsonld"`);
     return res.type('application/ld+json').send(JSON.stringify(doc, null, 2));
   }
-  res.setHeader('Content-Disposition', `attachment; filename="glossy-${req.params.id}.json"`);
-  res.json({ exportedAt: new Date().toISOString(), schema: 'glossy-xr/project/0.4', ...await exportProject(req.project) });
+  res.setHeader('Content-Disposition', `attachment; filename="${name}.json"`);
+  res.json({ ...(vf ? voiceFreeHead('project') : { exportedAt: new Date().toISOString(), schema: 'glossy-xr/project/0.4' }), ...await exportProject(req.project, vf) });
 });
-app.get('/api/export', async (_req, res) => {
-  res.setHeader('Content-Disposition', 'attachment; filename="glossy-all.json"');
-  res.json({ exportedAt: new Date().toISOString(), schema: 'glossy-xr/all/0.4', projects: await Promise.all(db.projects.list().map(exportProject)) });
+app.get('/api/export', async (req, res) => {
+  const projects = db.projects.list(), vf = voiceFreeOf(req, ...projects.map((p) => p.id));
+  res.setHeader('Content-Disposition', `attachment; filename="glossy-all${vf ? '.voice-free' : ''}.json"`);
+  res.json({ ...(vf ? voiceFreeHead('all') : { exportedAt: new Date().toISOString(), schema: 'glossy-xr/all/0.4' }), projects: await Promise.all(projects.map((p) => exportProject(p, vf))) });
 });
 
 // Optional extensions: any server/ext-*.js beside this file (none in this repository) may add routes. A measurement

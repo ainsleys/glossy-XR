@@ -31,8 +31,12 @@
 // anchor, the layer, the mode, the question, a pointer to the full native
 // record with pose trace and word timings). Clips whose author withdrew
 // consent are left out; the project node says how many.
+//
+// With `voiceFree` the records hold the words and not the recording: no audio web resource and no edm:isShownBy, and the
+// provenance is on the contribution. The caller passes records whose names are codes already (server/voice-free.js).
 
 import path from 'node:path';
+import { FORM } from './voice-free.js';
 
 const CONTEXT = {
   dc: 'http://purl.org/dc/elements/1.1/',
@@ -65,12 +69,12 @@ const audioFormat = (audioUrl) => AUDIO_TYPES[path.extname(audioUrl || '').toLow
 const isoDuration = (ms) => `PT${(Math.round(ms) / 1000).toFixed(ms % 1000 ? 1 : 0)}S`;
 const firstWords = (text, n = 8) => { const w = text.trim().split(/\s+/); return w.slice(0, n).join(' ') + (w.length > n ? ' …' : ''); };
 
-export function toEdm(project, annotations, { base, provider, rights }) {
+export function toEdm(project, annotations, { base, provider, rights, voiceFree = false }) {
   const pid = project.id;
   const abs = (p) => (/^https?:\/\//.test(p) ? p : base + p);
   const choOf = (id) => abs(`/api/projects/${pid}/annotations/${id}`);
   const projectCho = abs(`/api/projects/${pid}`);
-  const nativeRecord = abs(`/api/projects/${pid}/export`);
+  const nativeRecord = abs(`/api/projects/${pid}/export${voiceFree ? '?voice=0' : ''}`);
   const included = annotations.filter((a) => a.consent !== false);
   const ids = new Set(included.map((a) => a.id));
   const graph = [];
@@ -93,6 +97,7 @@ export function toEdm(project, annotations, { base, provider, rights }) {
   const assets = project.assets || [];
   graph.push({
     '@id': projectCho, '@type': 'edm:ProvidedCHO',
+    ...(voiceFree ? { 'glossy:form': FORM } : {}),
     'dc:title': project.name,
     'dc:type': 'place with voice annotations',
     'edm:type': '3D',
@@ -117,7 +122,7 @@ export function toEdm(project, annotations, { base, provider, rights }) {
 
   // one record per contribution
   for (const a of included) {
-    const cho = choOf(a.id), audio = abs(a.audioUrl);
+    const cho = choOf(a.id), audio = voiceFree ? null : abs(a.audioUrl);
     const tr = a.transcription || {};
     const lang = tr.language || a.language || null;
     const text = tr.unclear ? '' : (a.transcript || '');
@@ -128,7 +133,7 @@ export function toEdm(project, annotations, { base, provider, rights }) {
       'dc:creator': a.author,
       'dcterms:created': a.createdAt,
       'dc:type': a.parent ? 'reply to a voice annotation' : a.mode === 'interview' ? 'interview answer' : 'voice annotation',
-      'edm:type': 'SOUND',
+      'edm:type': voiceFree ? 'TEXT' : 'SOUND',
       'dcterms:isPartOf': projectCho,
       'dcterms:spatial': [project.name, a.anchor?.objectId ? `on ${a.anchor.objectId}` : ''].filter(Boolean).join(', '),
       'glossy:anchor': { x: a.anchor?.x, y: a.anchor?.y, z: a.anchor?.z, ...(a.anchor?.objectId ? { objectId: a.anchor.objectId } : {}), ...(a.anchor?.assetId ? { assetId: a.anchor.assetId } : {}), ...(a.anchor?.itemGone ? { itemGone: true } : {}) },
@@ -150,7 +155,8 @@ export function toEdm(project, annotations, { base, provider, rights }) {
       a.hands?.filled && (a.hands.filled.l || a.hands.filled.r) ? `${a.hands.filled.l + a.hands.filled.r} of the gesture frames were reconstructed across ${a.hands.filled.gaps} tracking gap${a.hands.filled.gaps === 1 ? '' : 's'} of up to ${a.hands.filled.maxGapMs} ms by kinematic interpolation and are flagged as such in the native record.` : '',
       tr.status === 'done' && tr.model ? `Transcribed by ${tr.model} (${tr.backend})${tr.cloud && !tr.cloud.error ? ` after the ${tr.cloud.from} transcription was rejected as ${tr.cloud.reason}` : ''}${lang ? `, language ${lang} ${tr.detected ? 'detected' : 'set by the project'}` : ''}${tr.unclear ? '; the transcript was rejected as unclear' : ''}${tr.cloud?.error ? '; a cloud transcription was attempted and failed' : ''}.` : tr.status === 'failed' ? 'Transcription failed.' : 'Not transcribed.',
     ].filter(Boolean).join(' ');
-    graph.push({
+    if (voiceFree) node['dcterms:provenance'] = `${provenance} The recording is not in this file.`;
+    else graph.push({
       '@id': audio, '@type': 'edm:WebResource',
       'dc:format': audioFormat(a.audioUrl),
       'ebucore:duration': isoDuration(a.durationMs || 0),
@@ -168,7 +174,7 @@ export function toEdm(project, annotations, { base, provider, rights }) {
       'edm:dataProvider': provider, 'edm:provider': provider,
       'edm:rights': rights,
       'edm:ugc': 'true',
-      'edm:isShownBy': audio,
+      ...(voiceFree ? {} : { 'edm:isShownBy': audio }),
       'edm:isShownAt': abs(`/?project=${pid}&focus=${a.id}`),
       ...(photos.length ? { 'edm:hasView': photos.map((l) => abs(l.url)) } : {}),
     });

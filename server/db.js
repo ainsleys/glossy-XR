@@ -229,6 +229,7 @@ export function openDb(dataDir) {
              (SELECT data FROM events s WHERE s.project_id = e.project_id AND s.session = e.session AND s.kind = 'session:start' ORDER BY id LIMIT 1) AS start_data
       FROM events e WHERE project_id = ? GROUP BY session ORDER BY started DESC`),
     sessionStart: db.prepare(`SELECT at FROM events WHERE project_id = ? AND session = ? ORDER BY id LIMIT 1`),
+    savedIn: db.prepare(`SELECT session FROM events WHERE project_id = ? AND kind = 'record:saved' AND json_extract(data, '$.id') = ? ORDER BY id LIMIT 1`),
     listProposals: db.prepare(`SELECT * FROM proposals WHERE project_id = ? ORDER BY session, t0, t1, id`),
     getProposal: db.prepare(`SELECT * FROM proposals WHERE project_id = ? AND id = ?`),
     // the counter of a new remark starts at the time of day, so a remark removed and loaded again never repeats one a page still holds
@@ -449,6 +450,8 @@ export function openDb(dataDir) {
         return events.length;
       },
       list: (projectId, { session = null, after = 0, limit = 20000 } = {}) => q.listEvents.all(projectId, session, session, after, limit).map((r) => ({ id: r.id, session: r.session, t: r.t, at: r.at, received: r.received, kind: r.kind, data: safeJson(r.data, null) })),
+      /** The session whose page says that it saved this note; undefined when none does. */
+      sessionOfNote: (projectId, id) => q.savedIn.get(projectId, id)?.session,
       sessions: (projectId) => q.listSessions.all(projectId).map((r) => ({ session: r.session, started: r.started, ended: r.ended, events: Number(r.n), ...(safeJson(r.start_data, {}) || {}) })),
     },
     // Proposals from the offline pipeline, each beside its review (server/proposals.js checks the file and makes the reviews).
