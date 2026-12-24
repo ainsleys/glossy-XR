@@ -122,6 +122,8 @@ function live(door, transport, headers = {}) {
   });
 }
 
+const POLL = '/socket.io/?EIO=4&transport=polling';
+
 /** Every read, every write and both transports of the live connection are refused, and nothing is given away or changed. */
 async function getsNothing(door, headers) {
   const at = await stored();
@@ -133,7 +135,8 @@ async function getsNothing(door, headers) {
   }
   for (const [method, url, type, body] of writes()) assert.equal((await ask(door, method, url, { ...headers, ...type }, body)).status, 403, `${method} ${url}`);
   assert.deepEqual(await stored(), at, 'something stored changed');
-  for (const transport of ['websocket', 'polling']) {
+  assert.equal((await ask(door, 'GET', POLL, headers)).status, 403, 'the polling handshake');
+  for (const transport of headers.host && !headers.origin ? ['websocket'] : ['websocket', 'polling']) {   // the socket client cannot set Host for polling
     const it = await live(door, transport, headers);
     await ask(doors['the API port'], 'POST', `/api/projects/${projectId}/control`, JSON_TYPE, '{"action":"say","args":{"text":"live"}}');   // a live message while it might listen
     await new Promise((r) => setTimeout(r, 100));
@@ -148,6 +151,7 @@ async function works(door, headers) {
   assert.equal(list.status, 200, list.text);
   assert.ok(list.text.includes(SECRET));
   for (const url of ['/audio/a.webm', `/models/${projectId}/m.obj`]) assert.ok((await ask(door, 'GET', url, headers)).text.includes(SECRET), url);
+  assert.equal((await ask(door, 'GET', POLL, headers)).status, 200, 'the polling handshake');
   for (const transport of ['websocket', 'polling']) {
     const it = await live(door, transport, headers);
     assert.equal(it.error, undefined, transport);
@@ -194,18 +198,15 @@ for (const name of ['the API port', 'the page server', 'the page server over HTT
   });
 }
 
-// The page server rewrites Host, so only the API port sees it; over plain http the page server refuses such a name itself.
-test('a GET under a made-up name is refused without an Origin, which a browser leaves out there', async () => {
-  for (const name of ['the API port', 'the page server']) {
-    for (const url of reads()) {
-      const r = await ask(doors[name], 'GET', url, { host: 'made-up.example:3000' });
-      assert.equal(r.status, 403, `${name} ${url}`);
-      assert.ok(!r.text.includes(SECRET), `${name} ${url}`);
-    }
-  }
-  const api = doors['the API port'], get = async (host) => (await ask(api, 'GET', reads()[0], { host })).status;
-  for (const host of [...OWN_HOSTS, new URL(NAMED).host, '192.0.2.7', '[::1]']) assert.equal(await get(`${host}:3000`), 200, host);
-});
+for (const name of ['the API port', 'the page server', 'the page server over HTTPS']) {
+  test(`${name}: a made-up name is refused without an Origin, which a browser leaves out of a GET there`, async () => {
+    const { port } = new URL(doors[name]);
+    await getsNothing(doors[name], { host: `made-up.example:${port}` });
+    // over plain http the page server answers for these two names itself (server.allowedHosts)
+    const names = name === 'the page server' ? [] : [os.hostname().toLowerCase(), new URL(NAMED).host];
+    for (const host of ['localhost', '127.0.0.1', '[::1]', '192.0.2.7', ...(lan ? [lan] : []), ...names]) await works(doors[name], { host: `${host}:${port}` });
+  });
+}
 
 for (const name of ['the API port', 'the page server', 'the page server over HTTPS']) {
   test(`${name}: the live connection never answers as a script, which a page of any website can include and read`, async () => {

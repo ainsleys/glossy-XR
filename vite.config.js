@@ -20,10 +20,10 @@ export default defineConfig({
     port,
     strictPort: true,
     proxy: {
-      '/api': { target: api, changeOrigin: true },
-      '/audio': { target: api, changeOrigin: true },
-      '/models': { target: api, changeOrigin: true },
-      '/socket.io': { target: api, ws: true, changeOrigin: true },
+      '/api': { target: api, changeOrigin: false },
+      '/audio': { target: api, changeOrigin: false },
+      '/models': { target: api, changeOrigin: false },
+      '/socket.io': { target: api, ws: true, changeOrigin: false },
     },
   },
   build: {

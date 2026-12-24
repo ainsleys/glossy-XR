@@ -3,8 +3,8 @@
 //
 // An origin is the server's own when its host is this machine: localhost, one of the machine's addresses, or one of its
 // names, with any port and either scheme. The page server (Vite) and this server are two ports of one machine, and the
-// page server hands on the browser's Origin header unchanged while it rewrites Host, so the two headers cannot simply be
-// compared. Any other origin has to be named in GLOSSY_ORIGINS. A name is never looked up: anyone can make a name of
+// page server hands on the browser's Origin and Host unchanged (changeOrigin: false in vite.config.js), so a name shows
+// here behind it too. Any other origin has to be named in GLOSSY_ORIGINS. A name is never looked up: anyone can make a name of
 // theirs resolve to this machine.
 import os from 'node:os';
 import net from 'node:net';
