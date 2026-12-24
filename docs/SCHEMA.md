@@ -517,11 +517,15 @@ EDM has no place for the scene coordinates, the layer, the recording mode, the i
 | `edm:isShownAt` | `{"@type": "@id"}` | Identifier. |
 | `edm:hasView` | `{"@type": "@id"}` | Identifier. |
 | `edm:isRelatedTo` | `{"@type": "@id"}` | Identifier. |
+| `edm:isNextInSequence` | `{"@type": "@id"}` | Identifier (the time layer before). |
 | `edm:rights` | `{"@type": "@id"}` | Identifier (the licence URI). |
-| `dcterms:temporal` | `{"@type": "@id"}` | Identifier (a TimeSpan). |
+| `dc:subject` | `{"@type": "@id"}` | Identifier (a perspective). |
+| `dcterms:temporal` | `{"@type": "@id"}` | Identifier (a TimeSpan: a time layer or a period). |
 | `dcterms:isPartOf` | `{"@type": "@id"}` | Identifier. |
 | `dcterms:hasPart` | `{"@type": "@id"}` | Identifier. |
 | `glossy:replyTo` | `{"@type": "@id"}` | Identifier. |
+| `glossy:timeLayer` | `{"@type": "@id"}` | Identifier (a time layer). |
+| `glossy:perspective` | `{"@type": "@id"}` | Identifier (a perspective). |
 | `glossy:nativeRecord` | `{"@type": "@id"}` | Identifier. |
 
 ## Session trace
@@ -653,9 +657,9 @@ The names this document describes, checked against the code by `test/unit/schema
   ],
   "context": [
     "dc", "dcterms", "edm", "ore", "skos", "ebucore", "glossy",
-    "edm:aggregatedCHO", "edm:isShownBy", "edm:isShownAt", "edm:hasView", "edm:isRelatedTo", "edm:rights",
+    "edm:aggregatedCHO", "edm:isShownBy", "edm:isShownAt", "edm:hasView", "edm:isRelatedTo", "edm:isNextInSequence", "edm:rights", "dc:subject",
     "dcterms:temporal", "dcterms:isPartOf", "dcterms:hasPart",
-    "glossy:replyTo", "glossy:nativeRecord"
+    "glossy:replyTo", "glossy:timeLayer", "glossy:perspective", "glossy:nativeRecord"
   ],
   "project": [
     "id", "name", "createdAt", "updatedAt", "language", "uiLanguage", "script", "script.questions", "cloudFallback", "assets", "timeLayers", "perspectives", "annotationCount"

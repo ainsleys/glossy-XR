@@ -11,7 +11,9 @@
 //   edm:ProvidedCHO  the contribution itself: who said it (dc:creator), when
 //                    (dcterms:created), where in the place (dcterms:spatial
 //                    and the scene anchor), the time it talks about
-//                    (dcterms:temporal -> edm:TimeSpan), what was said
+//                    (dcterms:temporal -> edm:TimeSpan) and the time layers it
+//                    belongs to (the same property, before it), its
+//                    perspectives (dc:subject -> skos:Concept), what was said
 //                    (dc:description, language-tagged), what question it
 //                    answers, what it replies to (edm:isRelatedTo).
 //   edm:WebResource  the audio file with its technical data and paradata
@@ -26,6 +28,11 @@
 //
 // The project is a ProvidedCHO of its own (edm:type 3D) with dcterms:hasPart
 // to every contribution and the scene assets as its web resources.
+//
+// A time layer of the project is an edm:TimeSpan and a perspective a
+// skos:Concept, each at its lasting address on the server. A model or a
+// photograph names them under `glossy:`, because EDM lists no such property on
+// a web resource.
 //
 // What EDM has no place for stays under the `glossy:` namespace (the scene
 // anchor, the layer, the mode, the question, a pointer to the full native
@@ -50,11 +57,15 @@ const CONTEXT = {
   'edm:isShownAt': { '@type': '@id' },
   'edm:hasView': { '@type': '@id' },
   'edm:isRelatedTo': { '@type': '@id' },
+  'edm:isNextInSequence': { '@type': '@id' },
   'edm:rights': { '@type': '@id' },
+  'dc:subject': { '@type': '@id' },
   'dcterms:temporal': { '@type': '@id' },
   'dcterms:isPartOf': { '@type': '@id' },
   'dcterms:hasPart': { '@type': '@id' },
   'glossy:replyTo': { '@type': '@id' },
+  'glossy:timeLayer': { '@type': '@id' },
+  'glossy:perspective': { '@type': '@id' },
   'glossy:nativeRecord': { '@type': '@id' },
 };
 
@@ -67,6 +78,24 @@ const AUDIO_TYPES = { '.webm': 'audio/webm', '.ogg': 'audio/ogg', '.m4a': 'audio
 const audioFormat = (audioUrl) => AUDIO_TYPES[path.extname(audioUrl || '').toLowerCase()] || 'application/octet-stream';
 const isoDuration = (ms) => `PT${(Math.round(ms) / 1000).toFixed(ms % 1000 ? 1 : 0)}S`;
 const firstWords = (text, n = 8) => { const w = text.trim().split(/\s+/); return w.slice(0, n).join(' ') + (w.length > n ? ' …' : ''); };
+
+/** One value as itself, several as a list, none as nothing. */
+const oneOrMany = (list) => (list.length > 1 ? list : list[0]);
+/** A year or a date, year first (1950, 1950-06, 1950-06-30), that the calendar has. */
+function isDate(s) {
+  const m = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/.exec(s ?? '');
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2] ?? 1), Number(m[3] ?? 1)], at = new Date(Date.UTC(2000, mo - 1, d));
+  at.setUTCFullYear(y, mo - 1, d);
+  return at.getUTCMonth() === mo - 1 && at.getUTCDate() === d;
+}
+/** What a TimeSpan says of a period: edm:begin and edm:end for a year or a date, and a note for any other text. `label`: the period's label, when the span's name is another. */
+function spanTimes(period, label) {
+  const { from, to } = period || {}, notes = [label, from && !isDate(from) && `from: ${from}`, to && !isDate(to) && `to: ${to}`].filter(Boolean);
+  return { ...(isDate(from) ? { 'edm:begin': from } : {}), ...(isDate(to) ? { 'edm:end': to } : {}), ...(notes.length ? { 'skos:note': oneOrMany(notes) } : {}) };
+}
+/** skos:prefLabel: the name, which says no language of its own, and the names by language. */
+const labels = (g) => oneOrMany([...(Object.values(g.names || {}).includes(g.name) ? [] : [g.name]), ...Object.entries(g.names || {}).map(([code, name]) => ({ '@value': name, '@language': code }))]);
 
 export function toEdm(project, annotations, { base, provider, rights, form = null, nativeQuery = '' }) {
   const pid = project.id;
@@ -85,12 +114,17 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
     const key = JSON.stringify([period.from || '', period.to || '', period.label || '']);
     if (!spans.has(key)) {
       const node = { '@id': abs(`/api/projects/${pid}/export#timespan-${spans.size + 1}`), '@type': 'edm:TimeSpan', 'skos:prefLabel': period.label || [period.from, period.to].filter(Boolean).join('–') };
-      if (period.from) node['edm:begin'] = String(period.from);
-      if (period.to) node['edm:end'] = String(period.to);
-      spans.set(key, node);
+      spans.set(key, Object.assign(node, spanTimes(period)));
     }
     return spans.get(key)['@id'];
   };
+
+  // the project's time layers and perspectives, also the ones that nothing uses, so that the sequence is whole
+  const layerAt = (id) => abs(`/api/projects/${pid}/time-layers/${id}`), perspectiveAt = (id) => abs(`/api/projects/${pid}/perspectives/${id}`);
+  const layers = (project.timeLayers || []).map((l, i, all) => ({ '@id': layerAt(l.id), '@type': 'edm:TimeSpan', 'skos:prefLabel': labels(l), ...spanTimes(l.period, l.period?.label), ...(i ? { 'edm:isNextInSequence': layerAt(all[i - 1].id) } : {}) }));
+  const perspectives = (project.perspectives || []).map((p) => ({ '@id': perspectiveAt(p.id), '@type': 'skos:Concept', 'skos:prefLabel': labels(p), ...(p.description ? { 'skos:note': p.description } : {}) }));
+  /** An empty list says that the thing always belongs; without a list nobody has said. A property without a value would be lost, so the first is said outright. */
+  const always = (x) => ({ ...(x.timeLayers?.length === 0 ? { 'glossy:everyTimeLayer': true } : {}), ...(x.perspectives?.length === 0 ? { 'glossy:everyPerspective': true } : {}) });
 
   // the place: the project with its scene assets
   const assets = project.assets || [];
@@ -107,7 +141,8 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
     'glossy:withheldForConsent': annotations.length - included.length,
     'glossy:nativeRecord': nativeRecord,
   });
-  for (const as of assets) graph.push({ '@id': abs(as.url), '@type': 'edm:WebResource', 'dc:title': as.name, 'dc:format': as.type, 'edm:type': assetKind(as.type), 'dcterms:created': as.createdAt, 'edm:rights': rights });
+  for (const as of assets) graph.push({ '@id': abs(as.url), '@type': 'edm:WebResource', 'dc:title': as.name, 'dc:format': as.type, 'edm:type': assetKind(as.type), 'dcterms:created': as.createdAt, 'edm:rights': rights,
+    ...(as.timeLayers?.length ? { 'glossy:timeLayer': oneOrMany(as.timeLayers.map(layerAt)) } : {}), ...(as.perspectives?.length ? { 'glossy:perspective': oneOrMany(as.perspectives.map(perspectiveAt)) } : {}), ...always(as) });
   const scene = assets.find((as) => assetKind(as.type) === '3D') || assets[0];
   graph.push({
     '@id': projectCho + '#aggregation', '@type': 'ore:Aggregation',
@@ -145,7 +180,10 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
     if (lang) node['dc:language'] = lang;
     if (a.prompt) node['glossy:prompt'] = a.prompt;
     const ts = spanFor(a.period);
-    if (ts) node['dcterms:temporal'] = ts;
+    const times = [...(a.timeLayers || []).map(layerAt), ...(ts ? [ts] : [])];
+    if (times.length) node['dcterms:temporal'] = oneOrMany(times);
+    if (a.perspectives?.length) node['dc:subject'] = oneOrMany(a.perspectives.map(perspectiveAt));
+    Object.assign(node, always(a));
     if (a.parent && ids.has(a.parent)) { node['edm:isRelatedTo'] = choOf(a.parent); node['glossy:replyTo'] = choOf(a.parent); }
     graph.push(node);
 
@@ -178,6 +216,6 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
       ...(photos.length ? { 'edm:hasView': photos.map((l) => abs(l.url)) } : {}),
     });
   }
-  graph.push(...spans.values());
+  graph.push(...layers, ...spans.values(), ...perspectives);
   return { '@context': CONTEXT, '@graph': graph };
 }

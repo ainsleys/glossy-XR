@@ -9,6 +9,7 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { openDb } from '../../server/db.js';
+import { toEdm } from '../../server/edm.js';
 import { createVoiceFree } from '../../server/voice-free.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -65,4 +66,49 @@ test('without movement a key that is not on the list goes, at every depth of a l
   const g = { id: 'a', name: 'Morning', names: { tr: 'Sabah', x: { ray: [1] } }, sort: 0, gaze: [1] }, layer = { ...g, period: { from: '1950', ray: [1] } }, view = { ...g, description: 'd' };
   const p = createVoiceFree({ notes: [], still: true }).project({ name: 'x', script: null, assets: [], timeLayers: [layer], perspectives: [view] }), want = { id: 'a', name: 'Morning', names: { tr: 'Sabah' }, sort: 0 };
   assert.deepEqual([p.timeLayers, p.perspectives], [[{ ...want, period: { from: '1950' } }], [{ ...want, description: 'd' }]]);
+});
+
+// ---- EDM ------------------------------------------------------------------------
+const layerAt = (l) => `${base}/api/projects/${pid}/time-layers/${l.id}`, viewAt = (v) => `${base}/api/projects/${pid}/perspectives/${v.id}`;
+const node = (graph, id, type) => graph.find((n) => n['@id'] === id && (!type || n['@type'] === type));
+
+test('EDM: a time layer is a TimeSpan and a perspective a Concept, at an address that answers, with a label for each language and the layers in sequence', async () => {
+  for (const edm of edms) {
+    const graph = edm['@graph'], [morning, noon, evening] = layers;
+    assert.deepEqual(layers.map((l) => node(graph, layerAt(l))), [
+      { '@id': layerAt(morning), '@type': 'edm:TimeSpan', 'skos:prefLabel': ['Morning', { '@value': 'Sabah', '@language': 'tr' }, { '@value': 'Ada', '@language': 'ada' }], 'edm:begin': '1950', 'edm:end': '1959-12-31', 'skos:note': 'the fifties of Ada' },
+      { '@id': layerAt(noon), '@type': 'edm:TimeSpan', 'skos:prefLabel': 'Ada', 'edm:isNextInSequence': layerAt(morning) },
+      { '@id': layerAt(evening), '@type': 'edm:TimeSpan', 'skos:prefLabel': 'Evening', 'edm:end': '1960', 'skos:note': 'from: after the war', 'edm:isNextInSequence': layerAt(noon) }]);
+    assert.deepEqual(views.map((v) => node(graph, viewAt(v))), [
+      { '@id': viewAt(views[0]), '@type': 'skos:Concept', 'skos:prefLabel': ['Ada', { '@value': 'Kitchen', '@language': 'ada' }], 'skos:note': 'who cooked for Ada' }, { '@id': viewAt(views[1]), '@type': 'skos:Concept', 'skos:prefLabel': 'Stable' }]);
+    for (const k of ['edm:isNextInSequence', 'dc:subject', 'dcterms:temporal', 'glossy:timeLayer', 'glossy:perspective']) assert.deepEqual(edm['@context'][k], { '@type': '@id' }, k);
+  }
+  assert.deepEqual([(await (await fetch(layerAt(layers[0]))).json()), (await (await fetch(viewAt(views[0]))).json())], [layers[0], views[0]]);
+});
+
+test('EDM: a note names its layers and then its own period, and its perspectives; a model and a photograph name theirs under glossy:; always and nobody-has-said stay two', () => {
+  for (const { '@graph': graph } of edms) {
+    const cho = (id) => node(graph, `${base}/api/projects/${pid}/annotations/${id}`), web = (name) => node(graph, `${base}/models/${pid}/${name}`), keys = ['dcterms:temporal', 'dc:subject', 'glossy:timeLayer', 'glossy:perspective', 'glossy:everyTimeLayer', 'glossy:everyPerspective'];
+    const said = (n) => Object.fromEntries(keys.filter((k) => k in n).map((k) => [k, n[k]]));
+    const [first, second, span, ...more] = cho(ids.some)['dcterms:temporal'];
+    assert.deepEqual([first, second, more], [layerAt(layers[0]), layerAt(layers[2]), []]); assert.equal(node(graph, span)['edm:begin'], '1955');
+    assert.deepEqual(cho(ids.some)['dc:subject'], [viewAt(views[1]), viewAt(views[0])]);
+    assert.deepEqual(said(cho(ids.one)), { 'dcterms:temporal': layerAt(layers[1]), 'dc:subject': viewAt(views[0]) });
+    assert.deepEqual([said(cho(ids.always)), said(cho(ids.unsaid))], [{ 'glossy:everyTimeLayer': true, 'glossy:everyPerspective': true }, {}]);
+    assert.deepEqual(said(web('some.obj')), { 'glossy:timeLayer': [layerAt(layers[0]), layerAt(layers[2])], 'glossy:perspective': [viewAt(views[1]), viewAt(views[0])] });
+    assert.deepEqual([said(web('always.obj')), said(web('unsaid.obj'))], [{ 'glossy:everyTimeLayer': true, 'glossy:everyPerspective': true }, {}]);
+    assert.equal(cho(ids.gone), undefined); assert.ok(!JSON.stringify(graph).includes(ids.gone));           // withdrawn
+  }
+});
+
+test('EDM: begin and end are a year or a date with the year first, and any other text of a period is a note', () => {
+  const project = { id: 'p', name: 'x', createdAt: '', updatedAt: '', assets: [] }, a = { id: 'a', author: 'A', consent: true, createdAt: '', durationMs: 1, audioUrl: '/audio/a.webm', anchor: {} };
+  const of = (period) => { const g = toEdm(project, [{ ...a, period }], { base: 'http://h', provider: 'x', rights: 'y' })['@graph']; const { '@id': _, '@type': __, ...rest } = g.find((n) => n['@type'] === 'edm:TimeSpan'); return rest; };
+  assert.deepEqual(of({ from: '1950', to: '1951-02-28' }), { 'skos:prefLabel': '1950–1951-02-28', 'edm:begin': '1950', 'edm:end': '1951-02-28' });
+  assert.deepEqual(of({ from: '1950-06', to: '0099', label: 'long' }), { 'skos:prefLabel': 'long', 'edm:begin': '1950-06', 'edm:end': '0099' });
+  assert.deepEqual(of({ from: '2000-02-29' }), { 'skos:prefLabel': '2000-02-29', 'edm:begin': '2000-02-29' });
+  for (const text of ['always', '1950s', '12.06.1950', '06/1950', '1950-13', '1950-02-30', '1951-02-29', '1950-00', '950', '1950 ', 'c. 1950']) {
+    assert.deepEqual(of({ from: text, label: 'l' }), { 'skos:prefLabel': 'l', 'skos:note': `from: ${text}` }); assert.deepEqual(of({ to: text, label: 'l' }), { 'skos:prefLabel': 'l', 'skos:note': `to: ${text}` });
+  }
+  assert.deepEqual(of({ from: 'spring', to: 'autumn' })['skos:note'], ['from: spring', 'to: autumn']);
 });
