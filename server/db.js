@@ -11,8 +11,9 @@ import { carry } from '../shared/transform.js';
 import { createSteps } from './steps.js';
 
 /**
- * Opens the store in `dataDir`, creates what is missing and brings an older database up to date. With `readOnly` nothing is
- * written: a missing database, or one from before a column that the queries below read, is an error.
+ * Opens the store in `dataDir`, creates what is missing and brings an older database up to date. With `readOnly` the
+ * database file is not changed: a missing database, or one from before a column that the queries below read, is an error.
+ * SQLite still puts its helper files `glossy.db-shm` and `glossy.db-wal` beside a closed database, so the folder must be writable.
  */
 export function openDb(dataDir, { readOnly = false } = {}) {
   const db = new DatabaseSync(path.join(dataDir, 'glossy.db'), { readOnly });
