@@ -179,12 +179,17 @@ test('the wasm files of the page and of the packages still load', async () => {
   assert.match(init.type, /javascript/);
 });
 
-test('the page server does not start when the data folder is inside a folder it hands out', async () => {
+test('the page server does not start when the data folder is inside a folder that is handed out', async () => {
   const kept = process.env.GLOSSY_DATA;
   try {
-    for (const inside of ['client/public/data', 'shared/data', 'node_modules/data']) {
+    fs.symlinkSync(path.join(dir, 'client'), path.join(dir, 'link'), 'junction');
+    for (const inside of ['client/public/data', 'shared/data', 'node_modules/data', 'client', 'link/new', 'link/new/deeper', 'dist', 'dist/data']) {
       process.env.GLOSSY_DATA = path.join(dir, inside);
       await assert.rejects(async () => { await (await start()).close(); }, /GLOSSY_DATA is inside/, inside);
+    }
+    for (const beside of ['client-data', 'dist-data', 'new/deeper']) {
+      process.env.GLOSSY_DATA = path.join(dir, beside);
+      await (await start()).close();
     }
   } finally { process.env.GLOSSY_DATA = kept; }
 });

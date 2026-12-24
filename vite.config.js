@@ -28,11 +28,15 @@ const packages = path.join(here, 'node_modules');
 const served = [path.join(here, 'client'), path.join(here, 'shared'), packages, real(packages)];
 
 // A data folder inside one of those would be handed out, and one inside
-// client/public would be copied into the build, so neither starts.
-const data = real(path.resolve(process.env.GLOSSY_DATA || path.join(here, 'data')));
+// client/public would be copied into the build, so neither starts. The same for
+// dist/, which vite preview and the production server hand out whole, and which
+// a build empties. The data folder may not exist yet: then the nearest folder
+// above it that does exist says where it will be.
+const place = (p) => (fs.existsSync(p) || p === path.dirname(p) ? real(p) : path.join(place(path.dirname(p)), path.basename(p)));
+const data = path.resolve(process.env.GLOSSY_DATA || path.join(here, 'data'));
 const under = (p) => `${p}${path.sep}`.toLowerCase();   // some file systems ignore letter case
-const holder = served.find((dir) => [dir, real(dir)].some((d) => under(data).startsWith(under(d))));
-if (holder) throw new Error(`GLOSSY_DATA is inside ${path.basename(holder)}/, which the page server hands out to anyone who opens the page. Name another folder.`);
+const holder = [...served, path.join(here, 'dist')].find((dir) => under(place(data)).startsWith(under(place(dir))));
+if (holder) throw new Error(`GLOSSY_DATA is inside ${path.basename(holder)}/, which is handed out to anyone who opens the page. Name another folder.`);
 
 // Two things a Vite server does on request that no visitor of the page has
 // business with. /__open-in-editor?file= starts an editor on this machine with
