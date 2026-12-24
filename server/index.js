@@ -182,12 +182,22 @@ function parseLevels(v) {
 
 /**
  * A note's stage: a free label (draft, review), `default` when it is empty. It was called `layer` before, and a request may
- * still say that. undefined when the request has neither; one that says two different things is refused.
+ * still say that. undefined when a change has neither; one that says two different things is refused.
  */
 function stageOf(body) {
   const [stage, layer] = [body?.stage, body?.layer].map((v) => (v === undefined ? undefined : String(v ?? '').trim().slice(0, 120) || 'default'));
   if (stage !== undefined && layer !== undefined && stage !== layer) throw new Error('stage and layer are two names of one field: send one of them');
   return stage ?? layer;
+}
+
+/** The stage of a note that arrives. A recording is not lost for a label: what cannot be read counts as empty, and of two different words `stage` is taken. `say` is told about both. */
+function stageOfNew(body, say) {
+  const [stage, layer] = ['stage', 'layer'].map((k) => {
+    if (body[k] !== undefined && typeof body[k] !== 'string') say(`${k}: it is no text`);
+    return typeof body[k] === 'string' ? body[k].trim().slice(0, 120) : '';
+  });
+  if (stage && layer && stage !== layer) say(`stage and layer differ: ${JSON.stringify(stage)} is taken, ${JSON.stringify(layer)} is not`);
+  return stage || layer || 'default';
 }
 
 function validateAnnotation(body, projectId) {
@@ -197,8 +207,7 @@ function validateAnnotation(body, projectId) {
   if ([x, y, z].some(Number.isNaN)) errors.push('anchor x/y/z must be numbers');
   const author = String(body.author || '').trim().slice(0, 120);
   if (!author) errors.push('author is required');
-  let stage = 'default';
-  try { stage = stageOf(body) ?? 'default'; } catch (e) { errors.push(e.message); }
+  const stage = stageOfNew(body, (why) => console.warn(`annotation in project ${projectId}: ${why}`));
   const objectId = body.objectId ? String(body.objectId).slice(0, 200) : undefined;
   const onAsset = (id) => (typeof id === 'string' && id && db.assets.getKept(projectId, id) ? id : null);   // the asset a point lies on, when the project has it; also a removed one, which may come back with its notes
   const assetId = onAsset(body.assetId);

@@ -13,7 +13,7 @@ import { openDb } from '../../server/db.js';
 import { annotations as pageApi } from '../../client/src/api.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'), WORDS = ['default', 'final', '1950s, the mill', 'x'.repeat(120)];
-let dir, server, base, pid;
+let dir, server, base, pid, logged = '';
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-stage-'));
   const db = openDb(dir); pid = db.projects.create({ name: 'stage' }).id;
@@ -21,7 +21,8 @@ before(async () => {
   const raw = new DatabaseSync(path.join(dir, 'glossy.db')); WORDS.forEach((w, i) => raw.prepare('UPDATE annotations SET layer = ? WHERE id = ?').run(w, `old${i}`)); raw.close();   // as an earlier version stored them
   const port = await new Promise((resolve, reject) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }).on('error', reject); });
   base = `http://127.0.0.1:${port}/api`;
-  server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'server/index.js')], { env: { ...process.env, PORT: String(port), GLOSSY_DATA: dir, GLOSSY_TRANSCRIBE: 'none', NODE_ENV: 'test' }, stdio: 'ignore' });
+  server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'server/index.js')], { env: { ...process.env, PORT: String(port), GLOSSY_DATA: dir, GLOSSY_TRANSCRIBE: 'none', NODE_ENV: 'test' }, stdio: ['ignore', 'ignore', 'pipe'] });
+  server.stderr.on('data', (d) => { logged += d; });
   let up = false;
   for (let i = 0; i < 100 && !up && server.exitCode === null; i++) { up = await fetch(`${base}/health`).then((r) => r.ok, () => false); if (!up) await new Promise((r) => setTimeout(r, 100)); }
   assert.ok(up, 'the server answers');
@@ -44,16 +45,23 @@ test('the words stored under the older name are the stage in the record and in b
   assert.equal((await get('/events?voice=0')).schema, 'glossy-xr/events/voice-free/0.1');                      // nothing was renamed there
 });
 
-test('a request may say stage or layer; the same twice is taken, and two different ones are refused', async () => {
+test('a request may say stage or layer, or both alike; a change that says two different things is refused', async () => {
   for (const [sent, want] of [[{}, 'default'], [{ stage: 'draft' }, 'draft'], [{ layer: 'review' }, 'review'], [{ stage: 'my own' , layer: ' my own ' }, 'my own'], [{ stage: '' }, 'default']]) {
     const made = await make(sent); assert.deepEqual([made.status, made.body.stage], [201, want], JSON.stringify(sent));
     const changed = await patch('old1', sent); assert.deepEqual([changed.status, changed.body.stage], [200, 'stage' in sent || 'layer' in sent ? want : 'final'], JSON.stringify(sent));
     await patch('old1', { stage: 'final' });
   }
-  const sounds = () => fs.readdirSync(path.join(dir, 'audio')).length, was = [(await get('/annotations')).length, sounds()];
-  const made = await make({ stage: 'draft', layer: 'final' }), changed = await patch('old1', { stage: 'draft', layer: 'review', language: 'tr' });
-  assert.deepEqual([made.status, changed.status], [400, 400]); for (const r of [made, changed]) assert.match(r.body.error, /stage and layer are two names of one field/);
-  assert.deepEqual([(await get('/annotations')).length, sounds()], was); const one = (await get('/annotations')).find((x) => x.id === 'old1'); assert.deepEqual([one.stage, one.language], ['final', null]);
+  const changed = await patch('old1', { stage: 'draft', layer: 'review', language: 'tr' });
+  assert.equal(changed.status, 400); assert.match(changed.body.error, /stage and layer are two names of one field/);
+  const one = (await get('/annotations')).find((x) => x.id === 'old1'); assert.deepEqual([one.stage, one.language], ['final', null]);
+});
+
+test('a new note is never lost for the form of its stage: the recording is kept, one word is taken, and the server says what it left', async () => {
+  for (const [sent, want, said] of [[{ stage: 'draft', layer: 'final' }, 'draft', /stage and layer differ: "draft" is taken, "final" is not/], [{ stage: '', layer: 'draft' }, 'draft'], [{ stage: ' ', layer: '' }, 'default'], [{ 'stage[a]': 'x' }, 'default', /stage: it is no text/], [{ 'stage[a]': 'x', layer: 'review' }, 'review', /stage: it is no text/], [{ stage: 'draft', 'layer[a]': 'x' }, 'draft', /layer: it is no text/], [{ stage: 'y'.repeat(500) }, 'y'.repeat(120)]]) {
+    logged = ''; const { status, body } = await make(sent), what = JSON.stringify(sent).slice(0, 60);
+    assert.equal(status, 201, what); assert.equal(body.stage, want, what); assert.ok(fs.existsSync(path.join(dir, body.audioUrl)));
+    if (said) { for (let i = 0; i < 20 && !said.test(logged); i++) await new Promise((d) => setTimeout(d, 25)); assert.match(logged, said); }
+  }
 });
 
 test('the page sends a new note\'s stage under the new name', async () => {
