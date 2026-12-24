@@ -62,7 +62,7 @@ before(async () => {
 
 after(async () => {
   for (const s of sockets) s.close();
-  server?.kill();
+  if (server && server.exitCode === null) { const gone = new Promise((r) => server.once('exit', r)); server.kill(); await gone; }
   for (const v of pageServers) await v.close();
   fs.rmSync(dir, { recursive: true, force: true });
 });
