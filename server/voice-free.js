@@ -244,9 +244,9 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
     /** A step. One about the photograph of a withdrawn note keeps its number and its time, and tells nothing else. */
     step: (s) => {
       if (gonePhotos.has(s.item)) return { n: s.n, t: s.t, at: s.at, kind: s.kind, who: who(s.who), request: null, item: null, before: null, after: null, ...('undoes' in s ? { undoes: s.undoes } : {}), ...(still ? {} : { knew: {} }) };
-      const ofRoom = BY_ROOM.has(s.kind);
+      const ofRoom = BY_ROOM.has(s.kind), told = (x) => (still && !ofRoom ? null : state(x, s.item, ofRoom));   // a place in a program's own step may be anybody's: without movement only the server's word on the room stays
       const states = Array.isArray(s.state) ? { state: s.state.filter((x) => !photoNames.has(x?.name)).map((x) => state(x, undefined, false)) } : {};
-      return { ...walk(only(s, OF_STEP)), kind: STEP_KINDS.has(s.kind) ? s.kind : text(s.kind), who: who(s.who), before: state(s.before, s.item, ofRoom), after: state(s.after, s.item, ofRoom), ...states };
+      return { ...walk(only(s, OF_STEP)), kind: STEP_KINDS.has(s.kind) ? s.kind : text(s.kind), who: who(s.who), before: told(s.before), after: told(s.after), ...states };
     },
     /** The header of a session of steps. What it says of its own form goes: only the server says that. */
     header: ({ form, ...h }) => walk(only(h, ['session'])),

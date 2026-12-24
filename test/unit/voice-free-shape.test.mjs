@@ -152,6 +152,7 @@ test('nothing goes out unread: options, lists where an object belongs, and value
   await r.on('PATCH', `/assets/${a.id}`, { options: { mode: 'sphere', note: `made by ${who}`, audio: '/audio/optrecording.webm', level: 0.829, gaze: [MARK] } });
   await r.log('s1', [['session:start', { ua: 'b', viewport: { head: [MARK] }, started: `${who}`, form: 'full' }], ['stats', [[MARK]]], ['setting', [MARK, who]], ['stats', { fps: [MARK] }], ['record:end', MARK], ['error', `by ${who}`], [who, { x: MARK }]]);
   await r.on('POST', '/steps', { kind: 'heard', before: { pos: { head: [MARK] }, on: { gaze: MARK }, visible: [MARK] }, after: { pos: [MARK, 1], rot: [1, 2, MARK, 4] }, state: [{ pos: { head: MARK } }, [MARK], MARK], text: { ray: MARK }, closes: [MARK] });
+  await r.on('POST', '/steps', { kind: 'say', after: { name: 'somebody', pos: [MARK, 1, 2] } });          // a place, but whose
   await r.on('POST', '/steps', { kind: who, knew: { type: who, state: '/audio/typed.webm', kind: who, action: '/audio/typed.webm', [who]: 1, text: 'see /audio/typed.webm' } });
   await r.remarks('s1', [{ id: 'r1', words: [{ w: 'a', t: 1, t1: { ray: [MARK] } }], blind: true }], { made_by: [{ ray: [MARK], by: who }] });
   await r.on('PATCH', '', { script: { questions: [{ id: 'q1', text: 'What was here?', askedBy: who, at: { ray: MARK } }], notes: [{ ray: MARK }] } });
@@ -165,7 +166,7 @@ test('nothing goes out unread: options, lists where an object belongs, and value
   }
   for (const query of [FREE, STILL]) assert.deepEqual((await r.get('/export', query)).project.assets[0].options, { mode: 'sphere' });
   const { events } = await r.get('/events', STILL); assert.deepEqual(events.map((e) => e.data), [{ ua: 'b' }, null, null, {}, null, null]);
-  const { steps } = await r.get('/steps', STILL), mine = steps.find((s) => s.kind === 'heard'); assert.deepEqual([mine.before, mine.after, mine.state], [{}, {}, [{}, null, null]]);
+  const { steps } = await r.get('/steps', STILL), mine = steps.find((s) => s.kind === 'heard'); assert.deepEqual([mine.before, mine.after, mine.state], [null, null, [{}, null, null]]);
   const doc = await r.get('/export', STILL); assert.deepEqual([doc.proposals[0].words, doc.proposals[0].madeBy], [[{ w: 'a', t: 1 }], null]);
   assert.equal((await r.get('/sessions', FREE)).sessions[0].started, '2030-01-01T08:00:00.000Z');   // what the server says of a session stands
   assert.equal(doc.contributions[0].id, note.id); assert.deepEqual(doc.project.script.questions, [{ id: 'q1', text: 'What was here?', askedBy: 'P1' }]);

@@ -423,7 +423,7 @@ A contribution in the voice-free form has every field of the table under "Native
 | A session's trace | 400, the list of traces too. |
 | The session log: `input:*` (swipes, held thumbs, selections, hands coming and going), `move`, `pinch`, `record:start-unseen` | The events are left out, and so is any kind that is not on the list. |
 | The session log: the other events | Listed keys with single values only. Gone are `thumb` and `hands` in `stats`, `hands` and `about` (where the head rested) in `record:end`, `placementMs`, the arguments of `control`, and the numbers in `setting`, such as the waiting times of the thumb. |
-| Steps: `knew`, any other key of a program's own, the header | Left out; the header keeps `session`. The place, turn and size of the room's things stay, and so does `t`, the time at which a page drew a change: it tells what the page did, not the wearer. |
+| Steps: `knew`, any other key of a program's own, the header | Left out; the header keeps `session`. `before` and `after` of a program's own step are null, because the server cannot tell whose place they give. The place, turn and size of the room's things stay, and so does `t`, the time at which a page drew a change: it tells what the page did, not the wearer. |
 | Proposals: keys that this document does not name | Left out. Of `madeBy` only texts and yes-or-no values stay. |
 | The project's script | Texts and yes-or-no values stay. |
 | The chat, the labels, the list of sessions | They hold no movement. Nothing changes. |

@@ -199,7 +199,7 @@ test('without movement the log, the steps, the chat and the labels keep what was
   assert.deepEqual(of(MOVED), [['setting', { recordMode: 'pinch' }], ['control', { action: 'say' }], ['record:start', { source: 'pinch' }], ['record:end', { reason: 'release', durationMs: 1200 }], ['stats', { fps: 72 }]]);
   assert.deepEqual(of(SESSION), free('events').events.filter((e) => e.session === SESSION).map((e) => [e.kind, e.data]));
   const steps = still('steps').steps;
-  assert.deepEqual(steps, free('steps').steps.map(({ knew, ...s }) => (s.kind === 'heard' ? { ...s, before: {} } : s))); assert.deepEqual(steps[4].before.pos, [3, 0, 0]);
+  assert.deepEqual(steps, free('steps').steps.map(({ knew, ...s }) => (s.kind === 'heard' ? { ...s, before: null } : s))); assert.deepEqual(steps[4].before.pos, [3, 0, 0]);
   assert.deepEqual(lines(files.session.still.text), [{ form: 'voice-and-movement-free', session: SESSION }, ...steps.slice(0, 11)]);
   assert.deepEqual(still('chat').messages, free('chat').messages); assert.deepEqual(lines(files.labels.still.text).slice(1), lines(files.labels.free.text).slice(1)); assert.deepEqual(still('sessions').sessions, free('sessions').sessions);
 });
