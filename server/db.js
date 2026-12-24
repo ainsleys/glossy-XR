@@ -152,7 +152,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
   `);
   // Deleted text is overwritten in the file, not only taken out of the tables. A setting of this connection: it writes nothing.
   // Its cost, on a database of 315 MB: 0.2 ms more for each stored transcript or erased note, nothing measurable for a new note or for events.
-  db.exec('PRAGMA secure_delete = ON');
+  change('PRAGMA secure_delete = ON');
   // columns added after the first release
   const addCols = (table, defs) => {
     const have = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);

@@ -369,6 +369,14 @@ test('the report leaves the database file as it is: an older one is refused, and
   assert.match(s.run('--data', empty).stderr, /glossy\.db is an empty file\n$/);
 });
 
+test('a read-only open only sets how long to wait: nothing is created, upgraded or set for writing', () => {
+  const s = store(), exec = DatabaseSync.prototype.exec, ran = [];
+  s.db.close();
+  DatabaseSync.prototype.exec = function (sql) { ran.push(sql); return exec.call(this, sql); };
+  try { const db = openDb(s.dir, { readOnly: true }); db.projects.list(); db.close(); } finally { DatabaseSync.prototype.exec = exec; }
+  assert.deepEqual(ran, ['PRAGMA busy_timeout = 5000']);
+});
+
 test('beside a closed database only the two helper files of SQLite appear, and a file that cannot be read and a folder that cannot be written are named', { skip: process.getuid?.() === 0 && 'root may write anywhere' }, () => {
   const s = store(), file = path.join(s.dir, 'glossy.db');
   s.load('2026-01-05T10:00', 5, [[2, 'Ada']]);
