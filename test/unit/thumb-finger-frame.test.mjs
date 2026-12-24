@@ -1,12 +1,13 @@
 // The thumb in the index finger's frame (thumbInFingerFrame), over traces of thumb strokes.
 // The traces are made up by test/fixtures/make-thumb-traces.mjs: no person and no headset made them. They show that the
 // arithmetic finds the strokes the script put there. They prove nothing about a real headset or a real hand.
-// With GLOSSY_TEST_TRACES set, the last tests run over recorded traces kept outside the repository (README, "Testing").
+// With GLOSSY_TEST_TRACES set, the last test runs over a recorded trace kept outside the repository (README, "Testing").
 // Run: node --test test/unit/thumb-finger-frame.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { slidesTrace, joystickTrace } from '../fixtures/make-thumb-traces.mjs';
+import { thumbInFingerFrame } from '../../shared/thumb-joystick.js';
 import { framesOf, within, recorded, noRecording } from '../fixtures/read-traces.mjs';
 
 const made = slidesTrace(), frames = framesOf(made.text);
@@ -34,8 +35,8 @@ const speeds = (s) => {
 };
 
 // What holds for a trace of these four blocks, whoever or whatever made it.
-function everyFrameReads(name, s) {
-  assert.ok(s.length > 350, `${name}: ${s.length} frames`);
+function everyFrameReads(name, s, least) {
+  assert.ok(s.length > least, `${name}: ${s.length} frames`);
   const seen = s.filter((x) => Number.isFinite(x.along)).length;
   assert.equal(seen, s.length, `${name}: thumb visible in ${seen}/${s.length} frames`);
   const near = s.filter((x) => x.off <= 0.10).length;
@@ -71,8 +72,25 @@ test('the thumb is read where the script put it, in every frame, however the han
   }
 });
 
+test('the same hand mirrored, as a right hand, reads the same along and off, and across the other way round', () => {
+  const lines = made.text.trim().split('\n'), mirrored = lines.map((line, i) => { const f = JSON.parse(line); if (i && f.l) f.l = f.l.map((x, k) => (k % 3 ? x : -x)); return JSON.stringify(f); });
+  const right = framesOf(mirrored.join('\n'), false);
+  for (const [i, f] of frames.entries()) {
+    if (!f.seen) continue;
+    const g = right[i], wrong = Math.max(Math.abs(g.along - f.along), Math.abs(g.off - f.off), Math.abs(g.across + f.across));
+    assert.ok(wrong < 1e-9, `frame ${i}: ${JSON.stringify(g)} against ${JSON.stringify(f)}`);
+  }
+});
+
+test('off is the distance from the finger, across and above together', () => {
+  // a flat left hand, the finger along -z: the thumb 30 mm across it and 40 mm above is 50 mm off
+  const hand = { wrist: [0, 0, 0], indexMeta: [0.02, 0, -0.04], pinkyMeta: [-0.02, 0, -0.04], indexProx: [0.02, 0, -0.1], indexTip: [0.02, 0, -0.18] };
+  const { along, across, off } = thumbInFingerFrame({ ...hand, thumbTip: [0.05, 0.04, -0.15] });
+  assert.deepEqual([along, across, off].map((x) => Math.round(x * 1000)), [50, -30, 50]);
+});
+
 test('every frame of the made-up blocks gives a reading, with the thumb within 10 cm of the finger', () => {
-  for (const name of Object.keys(made.blocks)) everyFrameReads(name, series(name));
+  for (const name of Object.keys(made.blocks)) everyFrameReads(name, series(name), 450);
 });
 
 test('the made-up strokes can be counted, and have the length the script gave them', () => {
@@ -90,7 +108,7 @@ test('across the finger, made-up strokes half hidden by the finger read smaller 
 
 test('recorded slides: every frame reads, the strokes can be counted, slow out and fast back, across away larger than toward', { skip: noRecording }, () => {
   const r = recorded('slides'), block = (name) => within(r.frames, r.blocks[name]);
-  for (const name of Object.keys(r.blocks)) everyFrameReads(name, block(name));
+  for (const name of Object.keys(r.blocks)) everyFrameReads(name, block(name), 400);
   for (const name of ['tip', 'knuckle']) {
     const xs = block(name).map((x) => x.along), [least, most] = r.strokes[name], n = strokes(xs, 0.015);
     assert.ok(span(xs) > 0.06 && span(xs) < 0.12, `${name} block spans ${span(xs)} m`);

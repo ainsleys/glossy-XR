@@ -4,7 +4,7 @@
 // With GLOSSY_TEST_TRACES set, the last test runs over a recorded trace kept outside the repository (README, "Testing").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ThumbJoystick } from '../../shared/thumb-joystick.js';
+import { ThumbJoystick, EXC_M } from '../../shared/thumb-joystick.js';
 import { joystickTrace } from '../fixtures/make-thumb-traces.mjs';
 import { framesOf, within, recorded, noRecording } from '../fixtures/read-traces.mjs';
 
@@ -39,6 +39,29 @@ test('each made-up stroke is reported once and in its own direction; the way bac
 });
 test('a reader that is not told of a lost hand starts over by itself after the gap', () => {
   assert.deepEqual(excursions(within(frames, made.blocks.forward), { tell: false }), made.blocks.forward.fires);
+});
+/** Samples fed by hand: `ms` at one place (in mm), a frame every 50 ms. Returns the reader's reports. */
+function feeder() {
+  const joy = new ThumbJoystick(); let t = 0;
+  return { stay(ms, along, across = 0, off = 40) { const out = []; for (const end = t + ms; t < end;) { t += 50; const e = joy.sample(t, along / 1000, across / 1000, off / 1000); if (e) out.push(e); } return out; }, skip(ms) { t += ms; } };
+}
+const dirs = (events) => events.map((e) => e.dir);
+test('a report gives the size of the move, at least the threshold', () => {
+  const f = feeder(); f.stay(1000, 50);
+  const [e] = f.stay(100, 10);
+  assert.equal(e.dir, 'knuckle'); assert.ok(e.size >= EXC_M && Math.abs(e.size - 0.04) < 1e-9, `size ${e.size}`);
+});
+test('the rest is kept over a short gap in the samples, and over a sample too far from the finger', () => {
+  const gap = feeder(); gap.stay(1000, 50); gap.skip(600);
+  assert.deepEqual(dirs(gap.stay(50, 10)), ['knuckle'], 'after 0.65 s without a sample');
+  const far = feeder(); far.stay(1000, 50);
+  assert.deepEqual(far.stay(100, 50, 0, 150), [], 'too far to read');
+  assert.deepEqual(dirs(far.stay(50, 10)), ['knuckle'], 'after two samples 150 mm off');
+});
+test('a thumb that dwells where a stroke took it rests there, and the very next move counts', () => {
+  const f = feeder(); f.stay(1000, 50);
+  assert.deepEqual(dirs(f.stay(450, 10)), ['knuckle']);              // still for 350 ms at the last of these samples, not before
+  assert.deepEqual(dirs(f.stay(50, 50)), ['tip']);
 });
 test('one direction dominates each made-up block, left and right are opposite ends of the finger, and a quick flick goes across it', () => {
   const c = all({ frames, blocks: made.blocks });

@@ -3,7 +3,8 @@
 //   { "slides":   { "file": "<name>.ndjson.gz", "blocks": { "tip": [from, to], "knuckle": …, "acrossAway": …, "acrossToward": … },
 //                   "strokes": { "tip": [least, most], "knuckle": [least, most] } },
 //     "joystick": { "file": "<name>.ndjson.gz", "blocks": { "forward": [from, to], "flick": …, "left": …, "right": … } } }
-// with the blocks in seconds. A recording of a hand belongs to the person who made it, so none is stored here.
+// with the blocks in seconds. With the variable set and no such index, or a file it names missing, the recorded tests fail
+// and name the path; they are skipped only when the variable is not set. A recording of a hand belongs to the person who made it, so none is stored here.
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -12,12 +13,12 @@ import { JOINTS } from './make-thumb-traces.mjs';
 
 const at = (l, name) => { const i = 3 * JOINTS.indexOf(name); return [l[i], l[i + 1], l[i + 2]]; };
 
-/** The frames of a trace, each with the thumb in the finger's frame: { t, seen, along, across, off }, NaN when the hand is lost. */
-export function framesOf(text) {
+/** The frames of a trace, each with the thumb in the finger's frame: { t, seen, along, across, off }, NaN when the hand is lost. `left`: a left hand. */
+export function framesOf(text, left = true) {
   return text.trim().split('\n').slice(1).map((line) => {
     const { t, l } = JSON.parse(line);
     if (!l) return { t, seen: false, along: NaN, across: NaN, off: NaN };
-    return { t, seen: true, ...thumbInFingerFrame({ wrist: at(l, 'wrist'), indexMeta: at(l, 'index-finger-metacarpal'), indexProx: at(l, 'index-finger-phalanx-proximal'), indexTip: at(l, 'index-finger-tip'), pinkyMeta: at(l, 'pinky-finger-metacarpal'), thumbTip: at(l, 'thumb-tip') }, true) };
+    return { t, seen: true, ...thumbInFingerFrame({ wrist: at(l, 'wrist'), indexMeta: at(l, 'index-finger-metacarpal'), indexProx: at(l, 'index-finger-phalanx-proximal'), indexTip: at(l, 'index-finger-tip'), pinkyMeta: at(l, 'pinky-finger-metacarpal'), thumbTip: at(l, 'thumb-tip') }, left) };
   });
 }
 /** The frames of one block, `from` and `to` in ms. */
