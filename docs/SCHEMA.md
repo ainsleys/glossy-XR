@@ -553,17 +553,29 @@ Three environment variables configure it:
 | Node | `@id` | Properties |
 |---|---|---|
 | `edm:ProvidedCHO`, the project | `/api/projects/<id>` | `dc:title` (project name), `dc:type` `place with voice annotations`, `edm:type` `3D`, `dcterms:created`, `dcterms:modified`, `dcterms:hasPart` (every included contribution), `glossy:contributions` (how many are included), `glossy:withheldForConsent`, `glossy:nativeRecord` (the native export). |
-| `edm:WebResource`, each asset | the asset's URL | `dc:title` (asset name), `dc:format` (the asset `type`, e.g. `gltf`), `dc:type` (`IMAGE`, `VIDEO`, else `3D`), `dcterms:created`, `edm:rights`, and `glossy:timeLayer` and `glossy:perspective` when it belongs to any. |
+| `edm:WebResource`, each asset | the asset's URL | `dc:title` (asset name), `dc:format` (the asset `type`, e.g. `gltf`), `dc:type` (what it is, in one of the words below), `dcterms:created`, `edm:rights`, and `glossy:timeLayer` and `glossy:perspective` when it belongs to any. |
 | `ore:Aggregation`, the project | `/api/projects/<id>#aggregation` | `edm:aggregatedCHO`, `edm:dataProvider`, `edm:provider`, `edm:rights`, `edm:isShownAt` (the main page, `/?project=<id>`), `edm:isShownBy` (the first 3D asset, else the first asset; absent with no assets), `edm:hasView` (the other assets, when there is more than one). |
 | `edm:ProvidedCHO`, each contribution | `/api/projects/<id>/annotations/<aid>` | `dc:title` (`Answer to “<prompt>”`, else the first eight words of the transcript, else `Voice annotation by <author>`), `dc:creator` (author), `dcterms:created`, `dc:type` (`reply to a voice annotation`, `interview answer` or `voice annotation`), `edm:type` `SOUND`, `dcterms:isPartOf` (the project), `dcterms:spatial` (project name and `on <objectId>`), `dc:description` (the transcript, tagged with its language; absent when empty or rejected as unclear), `dc:language` (when a language is known), `dcterms:temporal` (the time layers in the note's list, then the period's TimeSpan), `dc:subject` (its perspectives), `edm:isRelatedTo` and `glossy:replyTo` (the parent, when it is included), and the `glossy:` properties below. |
 | `edm:WebResource`, each recording | the audio URL | `dc:format` `audio/webm`, `audio/ogg` or `audio/mp4` by the stored file's extension, else `application/octet-stream`, `ebucore:duration` (milliseconds, a number) and `dcterms:extent` (the same as an ISO 8601 duration, `PT1.2S`), both absent when the length is not known, `dcterms:created`, `dc:creator`, `edm:rights`, `dcterms:provenance`: a sentence of paradata saying whether the clip was recorded in a headset or on a desktop, whether a hand trace exists and how many of its frames were reconstructed, and which model and backend transcribed it (with "after the local transcription was rejected as <reason>" when the cloud fallback produced the text, or "a cloud transcription was attempted and failed"), whether the language was detected or set, or that transcription failed or was not done. |
-| `edm:WebResource`, each linked file | the link's `url` | For every link that has a `url` (photographs, documents and pages alike): `dc:title` (title, else the URL), `dc:type` `IMAGE` for a link of kind `image`, `edm:rights`. |
+| `edm:WebResource`, each linked file | the link's `url` | For every link that has a `url` (photographs, documents and pages alike): `dc:title` (title, else the URL), `dc:type` `photograph` for a link of kind `image`, `edm:rights`. |
 | `ore:Aggregation`, each contribution | `/api/projects/<id>/annotations/<aid>#aggregation` | `edm:aggregatedCHO`, `edm:dataProvider`, `edm:provider`, `edm:rights`, `edm:ugc` `"true"` (a string), `edm:isShownBy` (the audio), `edm:isShownAt` (the clip in the scene, `/?project=<id>&focus=<aid>`), `edm:hasView` (the linked files, when any). |
 | `edm:TimeSpan`, one per distinct period | `/api/projects/<id>/export#timespan-<hash>`, 16 hex characters made from the text of `from`, `to` and `label`: the same period has the same address in every export of the project, also after other notes came or went | `skos:prefLabel` (the label, else `from–to`), `edm:begin` and `edm:end` (`from` and `to`, when they are a year or a date), `skos:note` (any other text, as below). |
 | `edm:TimeSpan`, one per time layer | `/api/projects/<id>/time-layers/<layerId>` | `skos:prefLabel` (the name, and each of `names` tagged with its language), `edm:begin` and `edm:end` as above, `skos:note` (the period's label, and any text that is no year or date), `glossy:sort`. |
 | `skos:Concept`, one per perspective | `/api/projects/<id>/perspectives/<perspectiveId>` | `skos:prefLabel` as for a layer, `skos:note` (the description, when there is one), `glossy:sort`. |
 
 A property with one value has the value itself, and one with several has a list.
+
+**What a file is.** `dc:type` on a web resource is a word, and not one of the values of `edm:type`, because EDM asks that the two differ.
+
+| `dc:type` | The asset |
+|---|---|
+| `3D model` | `gltf`, `obj` |
+| `point cloud` | `pcd` |
+| `Gaussian splat` | `splat` |
+| `3D model, point cloud or Gaussian splat` | `ply`: the file can hold any of them, and only the page looks inside |
+| `photograph` | `image`, and a linked file of kind `image` |
+| `panorama` | `image` with `options.mode` `sphere` |
+| `video`, `panorama video` | `video`, and with `options.mode` `sphere` |
 
 **Begin and end.** `edm:begin` and `edm:end` are written only for a year or a date with the year first, in digits: `1950`, `1950-06`, `1950-06-30`. Any other text, such as `after the war`, `1950s` or `30.06.1950`, goes into `skos:note` as `from: <text>` or `to: <text>`.
 

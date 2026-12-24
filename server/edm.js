@@ -74,6 +74,10 @@ const CONTEXT = {
 
 const IMAGE = /^(png|jpe?g|webp|gif)$/i, VIDEO = /^(mp4|webm|mov)$/i;
 const assetKind = (type) => (type === 'image' || IMAGE.test(type || '') ? 'IMAGE' : type === 'video' || VIDEO.test(type || '') ? 'VIDEO' : '3D');   // asset types are glb, ply, splat, image, video …
+// What a file is, in words, for dc:type. A .ply can hold any of three things and only the page looks inside; a picture that was
+// not marked as a panorama counts as a photograph.
+const KIND_WORDS = { gltf: '3D model', obj: '3D model', ply: '3D model, point cloud or Gaussian splat', pcd: 'point cloud', splat: 'Gaussian splat' };
+const kindWord = (as) => ({ IMAGE: as.options?.mode === 'sphere' ? 'panorama' : 'photograph', VIDEO: as.options?.mode === 'sphere' ? 'panorama video' : 'video' }[assetKind(as.type)] || KIND_WORDS[as.type] || '3D model');
 // A clip's media type from the stored file's extension, the inverse of the
 // naming in audioUpload's filename in server/index.js; anything else (rows
 // imported from the old JSON store, say) is application/octet-stream.
@@ -144,7 +148,7 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
     'glossy:withheldForConsent': annotations.length - included.length,
     'glossy:nativeRecord': nativeRecord,
   });
-  for (const as of assets) graph.push({ '@id': abs(as.url), '@type': 'edm:WebResource', 'dc:title': as.name, 'dc:format': as.type, 'dc:type': assetKind(as.type), 'dcterms:created': as.createdAt, 'edm:rights': rights,
+  for (const as of assets) graph.push({ '@id': abs(as.url), '@type': 'edm:WebResource', 'dc:title': as.name, 'dc:format': as.type, 'dc:type': kindWord(as), 'dcterms:created': as.createdAt, 'edm:rights': rights,
     ...(as.timeLayers?.length ? { 'glossy:timeLayer': oneOrMany(as.timeLayers.map(layerAt)) } : {}), ...(as.perspectives?.length ? { 'glossy:perspective': oneOrMany(as.perspectives.map(perspectiveAt)) } : {}), ...always(as) });
   const scene = assets.find((as) => assetKind(as.type) === '3D') || assets[0];
   graph.push({
@@ -205,7 +209,7 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
       'edm:rights': rights,
       'dcterms:provenance': provenance,
     });
-    for (const l of photos) graph.push({ '@id': abs(l.url), '@type': 'edm:WebResource', 'dc:title': l.title || l.url, ...(l.kind === 'image' ? { 'dc:type': 'IMAGE' } : {}), 'edm:rights': rights });
+    for (const l of photos) graph.push({ '@id': abs(l.url), '@type': 'edm:WebResource', 'dc:title': l.title || l.url, ...(l.kind === 'image' ? { 'dc:type': 'photograph' } : {}), 'edm:rights': rights });
 
     graph.push({
       '@id': cho + '#aggregation', '@type': 'ore:Aggregation',

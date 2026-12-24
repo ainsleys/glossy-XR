@@ -27,10 +27,12 @@ test('the length of a recording is a number of milliseconds, and an ISO duration
   assert.deepEqual([of('a'), of('b'), of('c')], [[1200, 'PT1.2S'], [61000, 'PT61S'], [undefined, undefined]]);
 });
 
-test('the kind of a model, a photograph or a linked picture is dc:type; edm:type is only on the things themselves', () => {
-  const file = (name, type) => ({ id: name, url: `/models/p1/${name}`, name, type, createdAt: '' });
-  const graph = graphOf([note('a', { links: [{ kind: 'image', url: '/models/p1/loom.png' }, { kind: 'url', url: 'http://x/' }] })], { ...project, assets: [file('room.glb', 'gltf'), file('wall.jpg', 'image'), file('film.mp4', 'video')] });
-  assert.deepEqual(graph.filter((n) => n['@type'] === 'edm:WebResource').map((n) => [n['@id'].split('/').pop(), n['dc:type']]), [['room.glb', '3D'], ['wall.jpg', 'IMAGE'], ['film.mp4', 'VIDEO'], ['a.webm', undefined], ['loom.png', 'IMAGE'], ['', undefined]]);
+test('dc:type says in words what a file is, never in a word of edm:type, and edm:type is only on the things themselves', () => {
+  const file = (name, type, mode) => ({ id: name, url: `/models/p1/${name}`, name, type, createdAt: '', options: mode ? { mode } : {} });
+  const graph = graphOf([note('a', { links: [{ kind: 'image', url: '/models/p1/loom.png' }, { kind: 'url', url: 'http://x/' }] })], { ...project, assets: [file('room.glb', 'gltf'), file('pot.obj', 'obj'), file('scan.ply', 'ply'), file('dots.pcd', 'pcd'), file('room.spz', 'splat'), file('wall.jpg', 'image', 'plane'), file('old.jpg', 'image'), file('sky.jpg', 'image', 'sphere'), file('film.mp4', 'video'), file('round.mp4', 'video', 'sphere')] });
+  const kinds = graph.filter((n) => n['@type'] === 'edm:WebResource').map((n) => [n['@id'].split('/').pop(), n['dc:type']]);
+  assert.deepEqual(kinds, [['room.glb', '3D model'], ['pot.obj', '3D model'], ['scan.ply', '3D model, point cloud or Gaussian splat'], ['dots.pcd', 'point cloud'], ['room.spz', 'Gaussian splat'], ['wall.jpg', 'photograph'], ['old.jpg', 'photograph'], ['sky.jpg', 'panorama'], ['film.mp4', 'video'], ['round.mp4', 'panorama video'], ['a.webm', undefined], ['loom.png', 'photograph'], ['', undefined]]);
+  for (const [, kind] of kinds) assert.ok(!['3D', 'IMAGE', 'VIDEO', 'SOUND', 'TEXT'].includes(kind));
   assert.deepEqual(graph.filter((n) => 'edm:type' in n).map((n) => [n['@type'], n['edm:type']]), [['edm:ProvidedCHO', '3D'], ['edm:ProvidedCHO', 'SOUND']]);
 });
 
