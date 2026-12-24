@@ -180,6 +180,8 @@ function parseLevels(v) {
   return { mean: r3(o.mean), peak: r3(o.peak), floor: o.floor === null || o.floor === undefined ? null : r3(o.floor) };
 }
 
+/** The length of a clip as whole milliseconds; null when none was sent that makes sense. */
+const wholeMs = (v) => { const ms = typeof v === 'string' ? Math.round(Number(v)) : 0; return Number.isSafeInteger(ms) && ms > 0 ? ms : null; };
 /**
  * A note's stage: a free label (draft, review), `default` when it is empty. It was called `layer` before, and a request may
  * still say that. undefined when a change has neither; one that says two different things is refused.
@@ -594,7 +596,7 @@ app.post('/api/projects/:id/annotations', projectOr404, audioUpload.single('audi
   const record = db.annotations.create(req.params.id, {
     id: path.parse(req.file.filename).name,
     author: v.author, x: v.x, y: v.y, z: v.z, objectId: v.objectId, stage: v.stage,
-    audioUrl: `/audio/${req.file.filename}`, durationMs: Number(req.body.durationMs) || null, consent: true,
+    audioUrl: `/audio/${req.file.filename}`, durationMs: wholeMs(req.body.durationMs), consent: true,
     cloudConsent: v.cloudConsent && req.project.cloudFallback === true,   // a project switched on later never applies to this clip
     transcriptStatus: transcriber.enabled ? 'pending' : 'skipped',
     parent: v.parent, period: v.period, pose: v.pose, poseSource: v.poseSource, hands: v.hands, levels: v.levels, nearObjects: v.nearObjects, anchorBy: v.anchorBy, objectSize: v.objectSize, objectBackground: v.objectBackground, assetId: v.assetId, timeLayers: v.timeLayers, perspectives: v.perspectives, prompt: v.prompt, mode: v.mode, language: v.language,

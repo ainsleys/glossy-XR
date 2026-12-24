@@ -83,7 +83,7 @@ const kindWord = (as) => ({ IMAGE: as.options?.mode === 'sphere' ? 'panorama' : 
 // imported from the old JSON store, say) is application/octet-stream.
 const AUDIO_TYPES = { '.webm': 'audio/webm', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' };
 const audioFormat = (audioUrl) => AUDIO_TYPES[path.extname(audioUrl || '').toLowerCase()] || 'application/octet-stream';
-const isoDuration = (ms) => `PT${(Math.round(ms) / 1000).toFixed(ms % 1000 ? 1 : 0)}S`;
+const isoDuration = (ms) => `PT${(ms / 1000).toFixed(3).replace(/\.?0+$/, '')}S`;   // exact for whole milliseconds
 const firstWords = (text, n = 8) => { const w = text.trim().split(/\s+/); return w.slice(0, n).join(' ') + (w.length > n ? ' …' : ''); };
 
 /** One value as itself, several as a list, none as nothing. */
@@ -204,7 +204,7 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
     else graph.push({
       '@id': audio, '@type': 'edm:WebResource',
       'dc:format': audioFormat(a.audioUrl),
-      ...(a.durationMs ? { 'ebucore:duration': a.durationMs, 'dcterms:extent': isoDuration(a.durationMs) } : {}),   // milliseconds as a number, and as an ISO 8601 duration
+      ...(a.durationMs ? { 'ebucore:duration': Math.round(a.durationMs), 'dcterms:extent': isoDuration(Math.round(a.durationMs)) } : {}),   // milliseconds as a number, and as an ISO 8601 duration
       'dcterms:created': a.createdAt,
       'dc:creator': a.author,
       'edm:rights': rights,

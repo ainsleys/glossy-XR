@@ -22,9 +22,10 @@ const note = (id, more = {}) => ({ id, audioUrl: `/audio/${id}.webm`, author: 'A
 const graphOf = (notes, p = project) => toEdm(p, notes, { base: 'http://h', provider: 'test', rights: 'http://r' })['@graph'];
 
 test('the length of a recording is a number of milliseconds, and an ISO duration as its extent; an unknown length is not given as zero', () => {
-  const graph = graphOf([note('a', { durationMs: 1200 }), note('b', { durationMs: 61000 }), note('c', { durationMs: null })]);
+  const graph = graphOf([note('a', { durationMs: 1200 }), note('b', { durationMs: 61000 }), note('c', { durationMs: null }), note('d', { durationMs: 1250 }), note('e', { durationMs: 1001 }), note('f', { durationMs: 1234.5 }), note('g', { durationMs: 7 }), note('h', { durationMs: 100000 })]);
   const of = (id) => { const n = graph.find((x) => x['@id'] === `http://h/audio/${id}.webm`); return [n['ebucore:duration'], n['dcterms:extent']]; };
   assert.deepEqual([of('a'), of('b'), of('c')], [[1200, 'PT1.2S'], [61000, 'PT61S'], [undefined, undefined]]);
+  assert.deepEqual(['d', 'e', 'f', 'g', 'h'].map(of), [[1250, 'PT1.25S'], [1001, 'PT1.001S'], [1235, 'PT1.235S'], [7, 'PT0.007S'], [100000, 'PT100S']]);
 });
 
 test('dc:type says in words what a file is, never in a word of edm:type, and edm:type is only on the things themselves', () => {

@@ -209,3 +209,8 @@ test('the reduced exports do not name a withdrawn note as the note of a photogra
   const ties = async (query) => (await r.on('GET', `/export${query}`)).body.project.assets.map((a) => a.noteId);
   assert.deepEqual([await ties(''), await ties('?voice=0'), await ties('?voice=0&movement=0')], [[n.id, stays.id], [null, stays.id], [null, stays.id]]);
 });
+
+test('the length of a new note is kept in whole milliseconds, and one that makes no sense is null', async () => {
+  const r = await room();
+  for (const [sent, want] of [['1234.5', 1235], ['900', 900], ['', null], ['soon', null], ['-5', null], ['1e999', null], ['0', null]]) assert.equal((await r.note({ durationMs: sent })).body.durationMs, want, sent);
+});
