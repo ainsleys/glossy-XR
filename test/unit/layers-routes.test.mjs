@@ -204,11 +204,12 @@ test('a photograph is tied to its note at the upload or later, loses the tie whe
   await r.on('POST', '/steps/undo', {}); assert.equal(await tie(kept.id), null);        // it comes back, and its note does not
 });
 
-test('the reduced exports do not name a withdrawn note as the note of a photograph', async () => {
-  const r = await room(), n = (await r.note()).body, stays = (await r.note()).body; await r.upload({ noteId: n.id }); await r.upload({ noteId: stays.id });
+test('the reduced exports leave out an asset of a withdrawn note, and do not name that note where another note keeps the asset', async () => {
+  const r = await room(), n = (await r.note()).body, stays = (await r.note()).body, shared = (await r.upload({ noteId: n.id })).body; await r.upload({ noteId: stays.id }); await r.upload({ noteId: n.id });
+  await r.on('PATCH', `/annotations/${stays.id}`, { links: [{ kind: 'url', asset: shared.id, url: shared.url }] });
   await r.on('PATCH', `/annotations/${n.id}`, { consent: false });
   const ties = async (query) => (await r.on('GET', `/export${query}`)).body.project.assets.map((a) => a.noteId);
-  assert.deepEqual([await ties(''), await ties('?voice=0'), await ties('?voice=0&movement=0')], [[n.id, stays.id], [null, stays.id], [null, stays.id]]);
+  assert.deepEqual([await ties(''), await ties('?voice=0'), await ties('?voice=0&movement=0')], [[n.id, stays.id, n.id], [null, stays.id], [null, stays.id]]);
 });
 
 test('the length of a new note is kept in whole milliseconds, and one that makes no sense is null', async () => {

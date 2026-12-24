@@ -244,6 +244,19 @@ test('a photograph with the noteId of a withdrawn note goes with its place, also
   assert.equal((await there()).length, 4);                                       // the full form has them all
 });
 
+test('a video or a model with the noteId of a withdrawn note goes like an image does; one that the note only links to stays, and so does another thing of the same name', async () => {
+  const r = await room(), note = await r.note('Wil Drawn'), at = (x, more) => ({ transform: { x, y: 1, z: 1 }, ...more }), link = (a) => ({ kind: 'url', asset: a.id, url: a.url, title: 'x' });
+  await r.on('POST', '/steps/header', { session: 's1' });
+  const film = await r.asset('film.webm', at(77.125, { noteId: note.id }), 'x'), jug = await r.asset('jug.obj', at(66.125, { noteId: note.id })), other = await r.asset('jug.obj', at(55.125)), linked = await r.asset('shelf.obj', at(44.125));
+  await r.on('PATCH', `/annotations/${note.id}`, { links: [link(film), link(linked)] }); await r.on('POST', '/steps', { kind: 'end' });
+  await r.on('PATCH', `/annotations/${note.id}`, { consent: false });
+  for (const query of [FREE, STILL]) {
+    assert.deepEqual((await r.get('/export', query)).project.assets.map((a) => a.id), [other.id, linked.id], query);
+    for (const file of FILES.filter((f) => !f.startsWith('/traces'))) { const t = await r.text(file, query); for (const gone of [film.id, 'film.webm', '77.125', jug.id, '66.125']) assert.ok(!t.includes(gone), `${file} ${query} holds ${gone}`); }
+    assert.deepEqual((await r.get('/steps', query)).steps.find((s) => s.kind === 'end').state.map((x) => [x.name, x.pos[0]]), [['jug.obj', 55.125], ['shelf.obj', 44.125]], query);
+  }
+});
+
 test('a header cannot say which form a file is', async () => {
   const r = await room();
   for (const form of ['voice-free', 'everything']) await r.on('POST', '/steps/header', { form, session: 's', wearer: 'Real Person', n: 1, at: 'x', kind: 'end' });
