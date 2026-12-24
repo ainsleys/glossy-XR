@@ -228,7 +228,7 @@ async function beginRecording(source, opts = {}) {
   const held = !opts.voice && (source !== camera || opts.via === 'mouse' || !!opts.parent);   // a reply is held with R
   if (recorder.stopping || (msgOpening && held)) {
     log('record:blocked', { reason: 'still stopping', held });
-    if (held) waiting = { source, opts: { ...opts, author: hud.author.value.trim() }, project: project?.id, at: performance.now() };
+    if (held) waiting = { source, opts: { ...opts, author: hud.author.value.trim() }, project: project?.id, session: renderer.xr.getSession(), at: performance.now() };
     return;
   }
   const via = opts.voice ? 'voice' : opts.parent ? 'reply' : source === camera ? (opts.via || 'key') : handsPresent() ? 'pinch' : 'trigger';
@@ -261,13 +261,24 @@ async function beginRecording(source, opts = {}) {
   if (releasedEarly) endRecording();  // the first press on a cold mic: honour the release that already happened
 }
 
-// A press held while the clip before was still stopping: { source, opts, project, at }. A release forgets it (releaseRecording).
+// A press held while the clip before was still stopping: { source, opts, project, session, at }. Its note may begin only if
+// the same hold has been there without a break until the stop is done. The page is told when a hold ends, and forgets the
+// press then, so a press that is still here has been held all the time:
+//   a hand's pinch or a controller's trigger: its release (releaseRecording), its input source going away, also when it comes
+//     back (`disconnected` in main.js), another headset session (`session`, and sessionstart and sessionend in main.js);
+//   the mouse button: let go anywhere, the pointer lock lost, or the window without focus (main.js);
+//   R for a reply: its key let go, or the window without focus (main.js). The mouse and R share a source, so the end of one
+//     forgets the other too: nothing starts, which is the safe side.
+// A microphone that is refused forgets it as well (beginMessage).
 let waiting = null;
+/** What held the waiting press ended or can no longer be known to hold. With no source: whatever waits. */
+function forgetWaiting(source) { if (!source || waiting?.source === source) waiting = null; }
 /** The recorder has stopped, and whoever stopped it is done: a press that is still held begins its note now, as any other press does. */
 function startWaiting() {
   if (!waiting || recorder.stopping) return;
-  const { source, opts, project: pressedIn, at } = waiting; waiting = null;
-  if (pressedIn !== project?.id || (source !== camera && (!renderer.xr.isPresenting || source.visible === false))) return;   // another project, the headset session over, or its hand or controller gone
+  const { source, opts, project: pressedIn, session, at } = waiting; waiting = null;
+  if (pressedIn !== project?.id || session !== renderer.xr.getSession()) return;
+  if (source !== camera && (!renderer.xr.isPresenting || source.visible === false)) return;   // the session is over, or the headset gives no pose for what held it
   log('record:late-start', { source: opts.parent ? 'reply' : source === camera ? 'mouse' : source.userData.kind, waitedMs: Math.round(performance.now() - at) });
   beginRecording(source, opts);
 }
@@ -482,7 +493,7 @@ async function beginMessage() {
   chatPanel.unread = 0;                                         // the panel shows while the message records: what was there is seen
   let started;
   msgOpening = true;
-  try { started = await recorder.start(); } catch (e) { messaging = null; say('status.micBlockedShort', { error: e.message }, { hold: 3000 }); return; } finally { msgOpening = false; }
+  try { started = await recorder.start(); } catch (e) { messaging = null; forgetWaiting(); say('status.micBlockedShort', { error: e.message }, { hold: 3000 }); return; } finally { msgOpening = false; }
   if (!started) { messaging = null; return; }
   if (!messaging) { recorder.stop(); return; }                 // ended before the mic was ready
   messaging.startedAt = performance.now();
@@ -830,5 +841,5 @@ export {
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
   carryPoints, beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
   messaging, onChat, spoken, talkHeld, updateTalk, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
-  wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
+  wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture, forgetWaiting,
 };

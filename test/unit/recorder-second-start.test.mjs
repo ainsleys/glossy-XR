@@ -2,6 +2,7 @@
 // ending keeps its sound. The recorder and the recording code of
 // the page (client/src/recorder.js, client/src/capture.js) run as they are; the browser's MediaRecorder and the page's
 // other modules are stand-ins.
+import '../fixtures/fast-clock.mjs';                           // first: the waits below take no real time
 import { test, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { page, live, logged, stored, capture, VoiceRecorder, wait, settled, hand, whole, clean } from '../fixtures/recording-page.mjs';

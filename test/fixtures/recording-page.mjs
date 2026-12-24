@@ -17,10 +17,10 @@ globalThis.MediaRecorder = class {
   start() { this.state = 'recording'; live.add(this); this.pieces = setInterval(() => this.piece(), 10); }
   stop() { this.state = 'inactive'; live.delete(this); clearInterval(this.pieces); setTimeout(() => { this.piece(); this.onstop?.(); }, LATE_MS); }
 };
-/** openMs: how long the microphone takes to open. close(): it has to open again, as after the headset has slept. */
-export const mic = { openMs: LATE_MIC_MS, close: () => capture.recorder.release() };
+/** openMs: how long the microphone takes to open. refuse: it does not open at all. close(): it has to open again, as after the headset has slept. */
+export const mic = { openMs: LATE_MIC_MS, refuse: false, close: () => capture.recorder.release() };
 const track = Object.assign(new EventTarget(), { readyState: 'live', stop() {}, getSettings: () => ({}) });
-Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { getUserMedia: async () => { await wait(mic.openMs); return { getAudioTracks: () => [track], getTracks: () => [track] }; } } } });
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { getUserMedia: async () => { await wait(mic.openMs); if (mic.refuse) throw new Error('refused'); return { getAudioTracks: () => [track], getTracks: () => [track] }; } } } });
 
 // The page around the recording code: only what it reads while a note is made.
 const nothing = () => {}, classList = { add: nothing, remove: nothing };
@@ -72,7 +72,7 @@ export const whole = (blob, ms) => blob.size >= (ms / 10) * BYTES * 0.5;   // ha
 /** What a test, also one that failed, left running. */
 export async function clean() {
   capture.endWithSession?.(); capture.endMessage(); for (const rec of live) rec.stop(); await settled();
-  logged.length = stored.length = sent.length = pieces.length = 0; mic.openMs = LATE_MIC_MS;
+  logged.length = stored.length = sent.length = pieces.length = 0; mic.openMs = LATE_MIC_MS; mic.refuse = false;
   if (LATE_MIC_MS) mic.close();
   Object.assign(page, { loudness: 200, mode: 'pinch' }); page.hud.author.value = 'First';
   page.session.visibilityState = 'visible'; document.hidden = false;

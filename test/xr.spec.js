@@ -2715,3 +2715,40 @@ test('in the headset with hands: a pinch held while the note before is still sto
     await request.delete(`${API}/api/projects/${project.id}`);
   }
 });
+
+// While a press waits, its hand can go and come back. It has not held the pinch all the time then, and no release comes.
+test('in the headset with hands: a hand that goes away and comes back open while its pinch waits for the recorder begins no note', async ({ page, request }) => {
+  await page.addInitScript(() => {                             // the recorder's stop event comes 800 ms late
+    const d = Object.getOwnPropertyDescriptor(MediaRecorder.prototype, 'onstop');
+    Object.defineProperty(MediaRecorder.prototype, 'onstop', { ...d, set(f) { d.set.call(this, f && ((e) => setTimeout(() => f.call(this, e), 800))); } });
+  });
+  const project = await openProject(page, request, 'xr-gone-in-gap');
+  try {
+    await prepareRecording(page, 'Speaker');
+    await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; document.querySelector('#recordMode').value = 'pinch'; });
+    await page.locator('#VRButton').click();
+    await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
+    await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
+    await page.evaluate(() => { const h = window.__xr.hands.right; h.position.set(0.2, 1.3, 0.3); h.quaternion.set(-0.3826834, 0, 0, 0.9238795); });
+    await frames(page, 5);
+    const left = await page.evaluate(() => new Promise((done) => {
+      const g = window.__glossy, s = g.renderer.xr.getSession(), h = window.__xr.hands.right;
+      const some = (n, then) => (n ? s.requestAnimationFrame(() => some(n - 1, then)) : then());
+      const when = (is, then) => (is() ? then() : s.requestAnimationFrame(() => when(is, then)));
+      h.updatePinchValue(1);
+      when(() => g.recorder.isRecording, () => setTimeout(() => {
+        h.updatePinchValue(0);
+        when(() => !g.recorder.isRecording, () => { h.updatePinchValue(1); some(3, () => { h.connected = false; some(3, () => { h.updatePinchValue(0); h.connected = true; setTimeout(() => done(g.recorder.isRecording), 2500); }); }); });
+      }, 900));
+    }));
+    expect(left).toBe(false);
+    expect(await listAnnotations(request, project.id)).toHaveLength(1);
+    await page.evaluate(() => window.__glossy.log.flush());
+    const ev = await (await request.get(`${API}/api/projects/${project.id}/events`)).json();
+    expect(ev.filter((e) => e.kind === 'record:blocked').map((e) => e.data.reason)).toEqual(['still stopping']);   // the press did come in the gap
+    expect(ev.filter((e) => e.kind === 'record:late-start')).toHaveLength(0);
+  } finally {
+    await page.goto('about:blank');
+    await request.delete(`${API}/api/projects/${project.id}`);
+  }
+});

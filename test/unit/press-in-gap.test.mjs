@@ -1,6 +1,7 @@
 // node --test: a press that comes while the recorder is not free: the clip before still stops, or a message that was given up
 // still waits for the microphone (client/src/capture.js). A hold begins its note when the recorder is free, if it is still
 // held; a single press begins nothing; and no recorder is left that belongs to nobody.
+import '../fixtures/fast-clock.mjs';                           // first: the waits below take no real time
 import { test, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { page, live, logged, stored, sent, mic, capture, wait, settled, hand, whole, clean } from '../fixtures/recording-page.mjs';
@@ -87,6 +88,59 @@ test('a held press whose hand is gone, or whose headset session is over, when th
   capture.beginRecording(hand('right'));
   page.renderer.xr.isPresenting = false;
   try { await settled(); assert.equal(live.size, 0); } finally { page.renderer.xr.isPresenting = true; }
+});
+
+// What main.js calls when a hold may have ended: a hand or controller that disconnects, a new headset session, a mouse button
+// let go beside the canvas, a window without focus. The listeners themselves are checked in the browser tests.
+for (const [name, how, ends] of [
+  ['a hand that goes and comes back', HOLDS.pinch, (source) => { source.visible = false; capture.forgetWaiting(source); source.visible = true; }],
+  ['a controller that goes and comes back', HOLDS.trigger, (source) => { source.visible = false; capture.forgetWaiting(source); source.visible = true; }],
+  ['a mouse button let go beside the canvas, or a window that loses the focus', HOLDS.mouse, (source) => capture.forgetWaiting(source)],
+  ['R in a window that loses the focus', HOLDS['reply with R'], (source) => capture.forgetWaiting(source)],
+  ['a new headset session', HOLDS.pinch, () => capture.forgetWaiting()],
+]) test(`${name} forgets the press that waits: nothing begins, then or later`, async () => {
+  await noteLetGo();
+  const [source, opts] = how();
+  capture.beginRecording(source, opts);
+  ends(source);
+  await settled(); await settled();
+  assert.equal(live.size, 0);
+  assert.equal(stored.length, 1);
+  assert.deepEqual(lines('record:late-start'), []);
+});
+
+test('what forgets one press leaves the press of another hand or controller alone', async () => {
+  await noteLetGo();
+  const source = hand('right');
+  capture.beginRecording(source);
+  capture.forgetWaiting(hand('left')); capture.forgetWaiting(page.camera);
+  await settled();
+  assert.equal(live.size, 1);
+  capture.releaseRecording(source);
+});
+
+test('a pinch that waits behind a given-up message begins nothing in the next headset session, though no one told of the end', async () => {
+  mic.close(); mic.openMs = 400;
+  capture.toggleMessage(); await wait(30);
+  capture.toggleMessage();
+  capture.beginRecording(hand('right'));
+  await wait(50);
+  const first = page.session;
+  page.session = { ...first };                                 // another session, with a hand that seems the same
+  try { await wait(600); await settled(); assert.equal(live.size, 0); assert.equal(stored.length, 0); } finally { page.session = first; }
+});
+
+test('a microphone that is refused forgets the press that waits for it: it begins nothing after a later note', async () => {
+  mic.close(); mic.openMs = 100; mic.refuse = true;
+  capture.toggleMessage(); await wait(20);
+  capture.toggleMessage();
+  capture.beginRecording(hand('right'));
+  await wait(150);
+  mic.refuse = false; mic.openMs = 0;
+  await noteLetGo();
+  await settled(); await settled();
+  assert.equal(live.size, 0);
+  assert.equal(stored.length, 1);
 });
 
 test('three pinches on the chat panel while the microphone is still opening leave no recorder without an owner, and the next message works', async () => {
