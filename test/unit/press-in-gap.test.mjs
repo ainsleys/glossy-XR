@@ -21,6 +21,7 @@ const HOLDS = {
   pinch: () => [hand('right')],
   trigger: () => [{ userData: { handedness: 'right', kind: 'controller' } }],
   mouse: () => [page.camera, { via: 'mouse' }],
+  'reply with R': () => { page.markers.set('x', { record: { id: 'x', author: 'First', anchor: { x: 1, y: 2, z: 3 } } }); return [page.camera, { parent: 'x' }]; },
 };
 
 for (const [name, how] of Object.entries(HOLDS)) {
@@ -41,6 +42,7 @@ for (const [name, how] of Object.entries(HOLDS)) {
     await settled();
     assert.deepEqual(stored.map((n) => n.author), ['First', 'Second']);
     assert.ok(whole(stored[1].blob, 400), `${stored[1].blob.size} bytes`);
+    assert.equal(stored[1].parent, opts?.parent);
     assert.deepEqual(lines('record:blocked').map((e) => [e.reason, e.held]), [['still stopping', true]]);
     assert.equal(lines('record:late-start').length, 1);
     assert.ok(lines('record:late-start')[0].waitedMs >= 20);
@@ -58,10 +60,9 @@ for (const [name, how] of Object.entries(HOLDS)) {
   });
 }
 
-test('a key, a reply, a voice and the pinch that begins a message are no holds: in the gap they begin nothing, then or later', async () => {
+test('a key, a voice and the pinch that begins a message are no holds: in the gap they begin nothing, then or later', async () => {
   for (const press of [
     () => capture.beginRecording(page.camera, { via: 'key' }),
-    () => capture.beginRecording(page.camera, { parent: 'x' }),
     () => capture.beginRecording(page.camera, { voice: true }),
     () => capture.beginMessage(),
   ]) {

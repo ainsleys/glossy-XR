@@ -223,9 +223,9 @@ async function beginRecording(source, opts = {}) {
   // The clip before is still stopping: its stop event comes a little after stop(). Nothing starts in that gap: the first
   // clip's end would clear away what belongs to the second (resetRecordingUi) and leave its recorder running with no owner,
   // and the first clip would lose its sound. But nobody should hold and speak into nothing, so a press that is a hold (a
-  // pinch, a trigger, the mouse button) waits, and its note starts when the stop is done if it is still held (startWaiting).
+  // pinch, a trigger, the mouse button, R for a reply) waits, and its note starts when the stop is done if it is still held (startWaiting).
   // The same goes for a hold that comes while a message that was given up still waits for the microphone.
-  const held = !opts.voice && !opts.parent && (source !== camera || opts.via === 'mouse');
+  const held = !opts.voice && (source !== camera || opts.via === 'mouse' || !!opts.parent);   // a reply is held with R
   if (recorder.stopping || (msgOpening && held)) {
     log('record:blocked', { reason: 'still stopping', held });
     if (held) waiting = { source, opts: { ...opts, author: hud.author.value.trim() }, project: project?.id, at: performance.now() };
@@ -268,7 +268,7 @@ function startWaiting() {
   if (!waiting || recorder.stopping) return;
   const { source, opts, project: pressedIn, at } = waiting; waiting = null;
   if (pressedIn !== project?.id || (source !== camera && (!renderer.xr.isPresenting || source.visible === false))) return;   // another project, the headset session over, or its hand or controller gone
-  log('record:late-start', { source: source === camera ? 'mouse' : source.userData.kind, waitedMs: Math.round(performance.now() - at) });
+  log('record:late-start', { source: opts.parent ? 'reply' : source === camera ? 'mouse' : source.userData.kind, waitedMs: Math.round(performance.now() - at) });
   beginRecording(source, opts);
 }
 recorder.onstopped = startWaiting;

@@ -204,6 +204,41 @@ test('a reply is a clip anchored to another clip', async ({ page, request, brows
   await other.close();
 });
 
+// The recorder's stop event comes a little after the release. R held through that gap begins its reply when the stop is done.
+test('R held while the note before is still stopping begins its reply after that; let go before, it begins nothing', async ({ page, request }) => {
+  await page.addInitScript(() => {                             // the stop event comes 400 ms late
+    const d = Object.getOwnPropertyDescriptor(MediaRecorder.prototype, 'onstop');
+    Object.defineProperty(MediaRecorder.prototype, 'onstop', { ...d, set(f) { d.set.call(this, f && ((e) => setTimeout(() => f.call(this, e), 400))); } });
+  });
+  const project = await openProject(page, request, 'reply-in-gap');
+  try {
+    await prepareRecording(page);
+    await lockPointer(page);
+    await aimCamera(page, [0.4, 1.6, 0.6], [0.4, 0.79, -1.2]);
+    await recordWithMouse(page, 700);
+    const [first] = await listAnnotations(request, project.id);
+    await aimAtMarker(page, first.id);
+    const count = async () => (await listAnnotations(request, project.id)).length, recording = () => page.evaluate(() => window.__glossy.recorder.isRecording);
+    const reply = async () => { await page.keyboard.down('KeyR'); await expect.poll(recording, { timeout: 10_000 }).toBe(true); await page.waitForTimeout(700); };
+    await reply();
+    await page.keyboard.up('KeyR');
+    await page.keyboard.down('KeyR');                          // in the gap, and held
+    await expect.poll(count, { timeout: 10_000 }).toBe(2);
+    await expect.poll(recording).toBe(true);
+    await page.waitForTimeout(700);
+    await page.keyboard.up('KeyR');
+    await page.keyboard.down('KeyR'); await page.keyboard.up('KeyR');   // in the gap, and let go
+    await expect.poll(count, { timeout: 10_000 }).toBe(3);
+    await page.waitForTimeout(1000);
+    expect(await recording()).toBe(false);
+    expect(await count()).toBe(3);
+    expect((await listAnnotations(request, project.id)).filter((n) => n.parent === first.id)).toHaveLength(2);
+  } finally {
+    await page.goto('about:blank');
+    await request.delete(`${API}/api/projects/${project.id}`);
+  }
+});
+
 test('the server refuses a clip without consent and stores nothing', async ({ request }) => {
   const project = await (await request.post(`${API}/api/projects`, { data: { name: 'no-consent' } })).json();
   const clip = { audio: { name: 'c.webm', mimeType: 'audio/webm', buffer: Buffer.from('x') }, x: '0', y: '0', z: '0', author: 'x' };
