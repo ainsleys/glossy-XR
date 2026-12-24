@@ -73,6 +73,7 @@ test('review page: search, seek by word, period, photo link, consent, erase', as
   const asset = proj.assets.find((a) => a.id === linked.links[0].asset);
   expect(asset.type).toBe('image');
   expect(asset.options.mode).toBe('plane');
+  expect(asset.noteId).toBe(target.id);                                     // the asset says which note it belongs to
   expect(Math.hypot(asset.transform.x - target.anchor.x, asset.transform.z - target.anchor.z)).toBeLessThan(0.15);
   expect(asset.transform.y).toBeCloseTo(target.anchor.y + 0.3, 2);          // hung just above the mark
   const exported = await (await request.get(`${API}/api/projects/${project.id}/export`)).json();

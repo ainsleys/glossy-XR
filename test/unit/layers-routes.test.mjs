@@ -175,3 +175,31 @@ test('a note tells when it last changed: nothing at first, then with each change
   assert.equal(await at(still.id), null); assert.equal(await at(reply.id), null);
   await r.on('DELETE', `/annotations/${still.id}`); assert.ok(await at(reply.id));   // it is no reply any more
 });
+
+test('a photograph is tied to its note at the upload or later, loses the tie when the note is erased, and pages hear of it', async () => {
+  const r = await room(), n = (await r.note()).body, other = (await r.note()).body, foreign = (await (await room()).note()).body, tie = async (id) => (await r.assets()).find((a) => a.id === id).noteId;
+  const a = (await r.upload({ noteId: n.id })).body, b = (await r.upload()).body, c = (await r.upload({ noteId: other.id })).body, kept = (await r.upload({ noteId: n.id })).body;
+  assert.deepEqual([a.noteId, b.noteId, await tie(a.id), await tie(b.id)], [n.id, null, n.id, null]);
+  assert.equal((await r.on('PATCH', `/assets/${b.id}`, { noteId: n.id })).body.noteId, n.id); await r.on('PATCH', `/assets/${b.id}`, { name: 'b' }); assert.equal(await tie(b.id), n.id);
+  assert.equal((await r.on('PATCH', `/assets/${b.id}`, { noteId: null })).body.noteId, null); await r.on('PATCH', `/assets/${b.id}`, { noteId: n.id });
+  for (const bad of ['gone', foreign.id, 5, [n.id], '']) assert.equal((await r.on('PATCH', `/assets/${b.id}`, { noteId: bad })).status, 400, JSON.stringify(bad));
+  assert.equal((await r.upload({ noteId: 'gone' })).status, 400); assert.equal((await r.assets()).length, 4);
+  await r.on('DELETE', `/assets/${kept.id}`);
+  const socket = io(base, { transports: ['websocket'] }), got = [];
+  try {
+    await new Promise((done) => { socket.on('annotation:all', done); socket.on('connect', () => socket.emit('join', { project: r.id })); });
+    socket.on('project:updated', (p) => p.id === r.id && got.push(p.assets.map((x) => x.noteId)));
+    assert.equal((await r.on('DELETE', `/annotations/${n.id}`)).status, 204);
+    for (let i = 0; i < 50 && !got.length; i++) await new Promise((d) => setTimeout(d, 50));
+    assert.deepEqual(got, [[null, null, other.id]]);
+  } finally { socket.close(); }
+  assert.deepEqual([await tie(a.id), await tie(b.id), await tie(c.id)], [null, null, other.id]);
+  await r.on('POST', '/steps/undo', {}); assert.equal(await tie(kept.id), null);        // it comes back, and its note does not
+});
+
+test('the reduced exports do not name a withdrawn note as the note of a photograph', async () => {
+  const r = await room(), n = (await r.note()).body, stays = (await r.note()).body; await r.upload({ noteId: n.id }); await r.upload({ noteId: stays.id });
+  await r.on('PATCH', `/annotations/${n.id}`, { consent: false });
+  const ties = async (query) => (await r.on('GET', `/export${query}`)).body.project.assets.map((a) => a.noteId);
+  assert.deepEqual([await ties(''), await ties('?voice=0'), await ties('?voice=0&movement=0')], [[n.id, stays.id], [null, stays.id], [null, stays.id]]);
+});

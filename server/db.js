@@ -183,6 +183,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     ['clearing_at', 'TEXT'],        // when it was deleted for good: it counts as gone, and the row goes once its files are deleted (server/models.js)
     ['on_thing', 'TEXT'], ['relation', 'TEXT'],   // what the asset goes with, and how, as the program that placed it says
     ['time_layers', 'TEXT'], ['perspectives', 'TEXT'],   // as on annotations
+    ['note_id', 'TEXT'],            // the note that a photograph was attached to; NULL = none
   ]);
   addCols('proposals', [
     ['rev', 'INTEGER NOT NULL DEFAULT 1'],       // goes up by one when a load replaces the remark and when a review is stored or reopened
@@ -245,8 +246,9 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     markClearing: db.prepare(`UPDATE assets SET removed_at = COALESCE(removed_at, ?1), clearing_at = ?1 WHERE id = ?2 AND project_id = ?3`),
     listClearing: db.prepare(`SELECT * FROM assets WHERE clearing_at IS NOT NULL`),
     liveUrls: db.prepare(`SELECT url FROM assets WHERE project_id = ? AND removed_at IS NULL`),
-    insertAsset: db.prepare(`INSERT INTO assets (id, project_id, url, type, name, transform, options, visible, sort, created_at, time_layers, perspectives) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-    updateAsset: db.prepare(`UPDATE assets SET name = ?, transform = ?, options = ?, visible = ?, sort = ?, time_layers = ?, perspectives = ? WHERE id = ? AND project_id = ?`),
+    insertAsset: db.prepare(`INSERT INTO assets (id, project_id, url, type, name, transform, options, visible, sort, created_at, time_layers, perspectives, note_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    updateAsset: db.prepare(`UPDATE assets SET name = ?, transform = ?, options = ?, visible = ?, sort = ?, time_layers = ?, perspectives = ?, note_id = ? WHERE id = ? AND project_id = ?`),
+    untie: db.prepare(`UPDATE assets SET note_id = NULL WHERE note_id = ? AND project_id = ?`),
     deleteAsset: db.prepare(`DELETE FROM assets WHERE id = ? AND project_id = ? AND clearing_at IS NOT NULL`),
     countAssets: db.prepare(`SELECT COUNT(*) AS n FROM assets WHERE project_id = ?`),
     insertChat: db.prepare(`INSERT INTO chat (project_id, session, role, text, audio_url, status, created, t0, t1) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -279,7 +281,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
   const assetRow = (r) => r && ({
     id: r.id, project: r.project_id, url: r.url, type: r.type, name: r.name,
     transform: JSON.parse(r.transform || '{}'), options: JSON.parse(r.options || '{}'),
-    visible: !!r.visible, sort: r.sort, createdAt: r.created_at, on: r.on_thing, relation: r.relation,
+    visible: !!r.visible, sort: r.sort, createdAt: r.created_at, on: r.on_thing, relation: r.relation, noteId: r.note_id,
     timeLayers: parsed(r.time_layers), perspectives: parsed(r.perspectives),
   });
   const projectRow = (r) => r && ({
@@ -366,10 +368,10 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     assets: {
       list: (projectId) => q.listAssets.all(projectId).map(assetRow),
       get: (projectId, id) => assetRow(q.getAsset.get(id, projectId)),
-      create: (projectId, { url, type, name, transform = {}, options = {}, timeLayers = null, perspectives = null }) => {
+      create: (projectId, { url, type, name, transform = {}, options = {}, timeLayers = null, perspectives = null, noteId = null }) => {
         const id = randomUUID().slice(0, 8);
         const sort = q.countAssets.get(projectId).n;
-        q.insertAsset.run(id, projectId, url, type, name, JSON.stringify(transform), JSON.stringify(options), 1, sort, now(), json(timeLayers), json(perspectives));
+        q.insertAsset.run(id, projectId, url, type, name, JSON.stringify(transform), JSON.stringify(options), 1, sort, now(), json(timeLayers), json(perspectives), noteId);
         q.touchProject.run(now(), projectId);
         return api.assets.get(projectId, id);
       },
@@ -380,7 +382,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
         tx(() => {
           if (patch.transform) moved.push(...carryNotes(projectId, id, cur.transform, patch.transform));
           q.updateAsset.run(patch.name ?? cur.name, JSON.stringify(patch.transform ?? cur.transform), JSON.stringify(patch.options ?? cur.options),
-            (patch.visible ?? cur.visible) ? 1 : 0, patch.sort ?? cur.sort, json(listFor(patch.timeLayers, cur.timeLayers)), json(listFor(patch.perspectives, cur.perspectives)), id, projectId);
+            (patch.visible ?? cur.visible) ? 1 : 0, patch.sort ?? cur.sort, json(listFor(patch.timeLayers, cur.timeLayers)), json(listFor(patch.perspectives, cur.perspectives)), patch.noteId === undefined ? cur.noteId : patch.noteId, id, projectId);
           q.touchProject.run(now(), projectId);
         });
         return api.assets.get(projectId, id);
@@ -461,15 +463,15 @@ export function openDb(dataDir, { readOnly = false } = {}) {
         return api.annotations.get(projectId, id);
       },
       listByTranscriptStatus: (status) => q.listByTranscriptStatus.all(status).map(annotationRow),
-      /** Removes the row; replies to it become roots. Returns the removed record with `detached`: the ids of those replies. */
-      remove: (projectId, id) => {
+      /** Removes the row; replies to it become roots. An asset that was tied to it loses the tie. Returns the removed record with `detached`: the ids of those replies, and `untied`: how many assets, also removed ones that are kept. */
+      remove: (projectId, id) => tx(() => {
         const row = api.annotations.get(projectId, id);
         if (!row) return null;
         const detached = q.listChildren.all(id, projectId).map((c) => c.id);
         q.detachChildren.run(now(), id, projectId);
         q.deleteAnnotation.run(id, projectId);
-        return { ...row, detached };
-      },
+        return { ...row, detached, untied: Number(q.untie.run(id, projectId).changes) };
+      }),
     },
     // Session log: what the clients did, as events (shared/events in the README). Append-only; cascades with the project.
     /** Operator chat: text from the laptop, spoken messages from the headset (transcribed like clips). */

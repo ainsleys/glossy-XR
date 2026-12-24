@@ -197,6 +197,7 @@ An asset is one file in the scene (`GET /api/projects/:id/assets`, or embedded i
 | `relation` | string | null when nothing was said | How it goes with it, such as `on` or `beside`, up to 200 characters. |
 | `timeLayers` | string[] | null when nobody has said | As in the annotation record. |
 | `perspectives` | string[] | null when nobody has said | As in the annotation record. |
+| `noteId` | string | null when it is tied to none | The id of the note that a photograph was attached to on the review page. |
 | `options` | object | never | Per-asset options; `{}` for anything but an image. |
 | `options.mode` | string | absent except on an image | `plane`, or `sphere` for a 360 panorama. |
 
@@ -656,7 +657,7 @@ The names this document describes, checked against the code by `test/unit/schema
     "id", "project", "url", "type", "name", "sort", "createdAt",
     "transform", "transform.scale", "transform.rotX", "transform.rotY", "transform.rotZ",
     "transform.x", "transform.y", "transform.z", "transform.pointSize",
-    "visible", "options", "options.mode", "on", "relation", "timeLayers", "perspectives"
+    "visible", "options", "options.mode", "on", "relation", "timeLayers", "perspectives", "noteId"
   ],
   "step": [
     "n", "t", "at", "kind", "who", "request", "item", "before", "after", "undoes", "closes", "state", "cleared", "knew"

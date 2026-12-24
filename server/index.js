@@ -406,8 +406,8 @@ app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: '
     transform = sanitizeTransform(transform);
   }
   let meta;
-  let lists;
-  try { meta = parseMeta(req.body?.step); lists = listsOf(req); } catch (e) { return refuse(e.message); }
+  let lists, noteId;
+  try { meta = parseMeta(req.body?.step); lists = listsOf(req); noteId = noteIdOf(req); } catch (e) { return refuse(e.message); }
   const name = (typeof req.body?.name === 'string' && req.body.name.trim().slice(0, 120)) || main.originalname;
   const sent = [main, ...(req.files?.files || [])], names = sent.map((f) => f.filename);
   const twice = names.find((n, i) => names.findIndex((m) => m.toLowerCase() === n.toLowerCase()) !== i);   // the second took the place of the first
@@ -427,7 +427,7 @@ app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: '
       (_m, key, opts, file) => `${key}${opts || ' '}${safeName(file.trim().split(/[\\/]/).pop())}`);
     fs.writeFileSync(f.path, mtl);
   }
-  const { asset, step } = db.steps.add(req.params.id, { url: `/models/${req.params.id}/${req.uploadId}/${main.filename}`, type, name, transform, options, ...lists }, meta);
+  const { asset, step } = db.steps.add(req.params.id, { url: `/models/${req.params.id}/${req.uploadId}/${main.filename}`, type, name, transform, options, ...lists, noteId }, meta);
   sendChange(req.params.id, step);
   res.status(201).json({ ...asset, step: brief(step), ...(files ? { files } : {}) });
 });
@@ -443,6 +443,7 @@ app.patch('/api/projects/:id/assets/:aid', projectOr404, (req, res) => {
   if (req.body?.options !== undefined && typeof req.body.options === 'object') patch.options = req.body.options;
   if (req.body?.visible !== undefined) patch.visible = !!req.body.visible;
   Object.assign(patch, listsOf(req));
+  if (req.body?.noteId !== undefined) patch.noteId = noteIdOf(req);
   if (req.body?.sort !== undefined) patch.sort = Number(req.body.sort) || 0;
   if (req.body?.ifUnplaced === true && !Object.keys(patch).length) {     // nothing to change, so nobody is told and no step is written
     const cur = db.assets.get(req.params.id, req.params.aid);
@@ -511,6 +512,13 @@ app.get('/api/projects/:id/steps.jsonl', projectOr404, (req, res) => {
   res.type('application/x-ndjson').send(jsonLines(vf ? lines.map((l, i) => ({ ...(i ? {} : { form: formOf(req).name }), ...vf.step(l) })) : lines));   // the first line is the session's header
 });
 
+/** The note that an asset is tied to, as a request says it, checked: undefined when nothing was sent, null for none. */
+function noteIdOf(req) {
+  const v = req.body?.noteId;
+  if (v === undefined || v === null) return v;
+  if (typeof v !== 'string' || !db.annotations.get(req.params.id, v)) throw new LayerError('noteId must be the id of a note of this project, or null');
+  return v;
+}
 // time layers and perspectives (server/layers.js). The address of a single one is lasting: the EDM file names it by that.
 function groupRoutes(at, groups) {
   const key = groups.field;
@@ -614,6 +622,7 @@ app.delete('/api/projects/:id/annotations/:aid', projectOr404, async (req, res) 
   if (!gone) return res.status(404).end();
   await fsp.unlink(path.join(AUDIO_DIR, path.basename(gone.audioUrl))).catch(() => {});
   io.to(req.params.id).emit('annotation:deleted', { id: gone.id });
+  if (gone.untied) io.emit('project:updated', db.projects.get(req.params.id));
   for (const cid of gone.detached) io.to(req.params.id).emit('annotation:updated', db.annotations.get(req.params.id, cid));   // now roots
   if (gone.parent) { const p = db.annotations.get(req.params.id, gone.parent); if (p) io.to(req.params.id).emit('annotation:updated', p); }   // one reply fewer
   res.status(204).end();

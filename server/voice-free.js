@@ -107,7 +107,7 @@ export function createVoiceFree({ notes, others = [], assets = [], sessionOf, st
   const address = (url, project, id) => (id && names(url) !== url ? `/models/${project}/${id}${ending(url)}` : names(url));
   const link = (project) => (l) => ({ ...walk(l), ...(l.url ? { url: address(l.url, project, l.asset) } : {}), ...(l.asset && l.title ? { title: thingName(l.title, l.asset) } : {}) });
 
-  const asset = (a) => ({ ...a, name: thingName(a.name, a.id), url: address(a.url, a.project, a.id), on: names(a.on), relation: names(a.relation) });
+  const asset = (a) => ({ ...a, name: thingName(a.name, a.id), url: address(a.url, a.project, a.id), on: names(a.on), relation: names(a.relation), noteId: withdrawnIds.has(a.noteId) ? null : a.noteId });
   const state = (s, id) => (isObject(s) ? { ...walk(pick(s, OF_STATE)), ...(typeof s.name === 'string' ? { name: thingName(s.name, id) } : {}) } : still ? null : walk(s));   // an asset's name may end as a recording's does
   const review = (r) => r && { ...walk(r), by: code(r.by) };
   // A remark is read out of the recording of a whole session, so it may hold the words of a withdrawn note. Which remark
