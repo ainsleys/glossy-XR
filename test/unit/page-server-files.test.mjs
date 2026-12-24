@@ -33,7 +33,7 @@ const get = (url, headers = {}) => new Promise((resolve, reject) => {
   http.request({ host: '127.0.0.1', port, path: url, headers }, (res) => {
     const parts = [];
     res.on('data', (d) => parts.push(d)).on('end', () => resolve({ status: res.statusCode, type: res.headers['content-type'] || '', body: Buffer.concat(parts).toString('latin1') }));
-  }).on('error', reject).end();
+  }).on('error', reject).setTimeout(10000, function () { this.destroy(new Error(`no answer to ${url}`)); }).end();
 });
 const holdsMark = (body) => body.includes(MARK) || MARK_BASE64.some((s) => body.includes(s));
 
@@ -123,6 +123,60 @@ test('no other spelling of the address gets the file', async () => {
     }
   }
   assert.deepEqual(leaks, []);
+});
+
+// Vite reads a file in several loaders, each for some endings or some words after the ?, and not all of them check first.
+test('no loader gives back a byte of a forbidden file, or its size', async () => {
+  const kinds = {
+    'plain.wasm': (m) => m,   // not wasm: the compiler's error text would name the first bytes
+    'real.wasm': (m) => {   // imports and exports a function whose name is the marker
+      const name = [m.length, ...Buffer.from(m)], section = (id, bytes) => [id, bytes.length, ...bytes];
+      return Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...section(1, [1, 0x60, 0, 0]), ...section(2, [1, ...name, ...name, 0, 0]), ...section(7, [1, ...name, 0, 0])]);
+    },
+    'code.js': (m) => `export default '${m}';`, 'broken.js': (m) => `const ${m.replaceAll('-', '_')} = = ;`, 'code.ts': (m) => `export default '${m}';`,
+    'values.json': (m) => `{"a":"${m}"}`, 'broken.json': (m) => `${m} {`, 'style.css': (m) => `.a{content:'${m}'}`, 'style.module.css': (m) => `.${m}{color:red}`,
+    'drawing.svg': (m) => `<svg>${m}</svg>`, 'page.html': (m) => `<script type="module">'${m}'</script>`, 'code.js.map': (m) => `{"version":3,"sources":["${m}"],"names":[],"mappings":""}`,
+    'clip.m4a': (m) => m, 'glossy.db': (m) => m, 'photo.png': (m) => m,
+  };
+  const folder = path.join(dir, 'recordings/kinds');
+  fs.mkdirSync(folder);
+  const write = (mark) => { for (const [name, content] of Object.entries(kinds)) fs.writeFileSync(path.join(folder, name), content(mark)); };
+  const queries = ['?import', '?import&raw', '?import&url', '?import&inline', '?import&url&inline', '?import&worker', '?import&worker&inline', '?import&worker&url', '?import&sharedworker', '?init', '?import&init', '?import&vite-wasm-instance', '?import&direct', '?import&v=12345678', '?import&html-proxy&index=0.js'];
+  const told = [];
+  const ask = async () => {
+    const answers = {};
+    for (const name of Object.keys(kinds)) {
+      const file = `recordings/kinds/${name}`;
+      // the second is a name relative to the folder the page server was started in
+      for (const url of [`/@fs${dir}/${file}`, `/@id/${file}`, `/@id/${dir}/client/../${file}`, `/@fs${dir}/.cache/deps/../../${file}`, `/../${file}`]) {
+        for (const query of queries) {
+          const res = await get(url + query);
+          if (holdsMark(res.body) || res.body.includes('PRIV') || res.body.includes('50 52 49 56')) told.push(`${res.status} ${url.replaceAll(dir, '')}${query}`);
+          answers[url + query] = `${res.status} ${res.type} ${res.body}`;
+        }
+      }
+    }
+    return answers;
+  };
+  write(MARK);
+  const short = await ask();
+  write(MARK + 'X'.repeat(50));
+  const long = await ask();
+  assert.deepEqual(told, []);
+  assert.deepEqual(Object.keys(short).filter((url) => short[url] !== long[url]), [], 'a longer file gives the same answer');
+  for (const name of ['plain.wasm', 'real.wasm']) assert.equal((await get(`/@fs${dir}/recordings/kinds/${name}?import`)).status, 403, name);
+});
+
+test('the wasm files of the page and of the packages still load', async () => {
+  const packages = `/@fs${fs.realpathSync(path.join(ROOT, 'node_modules'))}/three/examples/jsm/libs`;
+  for (const url of ['/decoders/draco/draco_decoder.wasm', '/decoders/basis/basis_transcoder.wasm', `${packages}/draco/draco_decoder.wasm`]) {
+    const res = await get(url);
+    assert.equal(res.status, 200, url);
+    assert.ok(res.body.startsWith('\0asm'), url);
+  }
+  const init = await get(`${packages}/draco/draco_decoder.wasm?import&init`);   // a module that loads the file
+  assert.equal(init.status, 200);
+  assert.match(init.type, /javascript/);
 });
 
 test('the page server does not start when the data folder is inside a folder it hands out', async () => {

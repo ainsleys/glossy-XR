@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, isFileLoadingAllowed, normalizePath } from 'vite';
 import basicSsl from '@vitejs/plugin-basic-ssl';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,7 +20,7 @@ const port = Number(process.env.VITE_PORT || 5173);
 // It is a list of what is allowed, so a file or folder added later is refused
 // until it is named here. Vite's own refusals (.env files, keys, .git) still
 // apply inside these folders. node_modules is allowed whole: it holds public
-// packages only, and which of their files a page asks for changes with each
+// packages and Vite's cache of them, and which files a page asks for changes with each
 // update. Its real path is there for a checkout whose node_modules is a link.
 const here = import.meta.dirname;
 const real = (p) => (fs.existsSync(p) ? fs.realpathSync.native(p) : p);
@@ -49,9 +49,30 @@ const noRemoteControl = {
   },
 };
 
+// Vite checks the list above before most of its loaders read a file, but not
+// before its wasm loader, which puts parts of the file into an error text. This
+// hook runs before every loader. It checks the path as a loader would open it:
+// ../ resolved, a relative name taken from the working folder, and with or
+// without what follows a ? or #. A name with no file behind it goes on to Vite.
+const checkBeforeLoading = {
+  name: 'check-before-loading',
+  apply: 'serve',
+  load: {
+    order: 'pre',
+    handler(id) {
+      if (id.startsWith('\0')) return;   // a module that a plugin makes up, not a file
+      const config = this.environment.getTopLevelConfig();
+      for (const name of new Set([id, id.split('?')[0], id.split(/[?#]/)[0]])) {
+        const file = path.resolve(name);
+        if (fs.existsSync(file) && !isFileLoadingAllowed(config, normalizePath(file))) throw Object.assign(new Error('Not a file of the page'), { code: 'ERR_DENIED_ID', id: file });   // the code Vite answers with 403
+      }
+    },
+  },
+};
+
 export default defineConfig({
   root: path.join(here, 'client'),
-  plugins: [noRemoteControl, ...(useHttps ? [basicSsl()] : [])],
+  plugins: [noRemoteControl, checkBeforeLoading, ...(useHttps ? [basicSsl()] : [])],
   server: {
     port,
     strictPort: true,

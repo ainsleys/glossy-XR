@@ -40,8 +40,9 @@ after(async () => {
   if (dir) fs.rmSync(dir, { recursive: true, force: true });
 });
 
+const text = async (url) => (await fetch(`http://127.0.0.1:${port}${url}`)).text();
 const get = (url) => new Promise((resolve, reject) => {
-  http.get({ host: '127.0.0.1', port, path: url }, (res) => { res.resume().on('end', () => resolve(res.statusCode)); }).on('error', reject);
+  http.get({ host: '127.0.0.1', port, path: url }, (res) => { res.resume().on('end', () => resolve(res.statusCode)); }).on('error', reject).setTimeout(10000, function () { this.destroy(new Error(`no answer to ${url}`)); });
 });
 
 test('the address that opens a file in an editor is refused, and no editor starts', async () => {
@@ -71,6 +72,7 @@ test('the live-reload WebSocket still speaks, does nothing it is told, and no me
     socket.close();
   }
   assert.ok(!output.includes('WRITTEN-BY-A-VISITOR'), 'nothing a visitor sends is written to the log');
+  assert.match(await text('/@vite/client'), /forwardConsole = \{"enabled":false/, 'the page is not told to send its console lines');
   assert.equal(await get('/src/main.js'), 200);
 
   // an edited file still reaches an open page
