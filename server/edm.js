@@ -17,7 +17,7 @@
 //                    (dc:description, language-tagged), what question it
 //                    answers, what it replies to (edm:isRelatedTo).
 //   edm:WebResource  the audio file with its technical data and paradata
-//                    (dc:format, ebucore:duration, dcterms:provenance: how
+//                    (dc:format, ebucore:duration, dcterms:extent, dcterms:provenance: how
 //                    it was recorded, how it was transcribed), and each
 //                    photograph a reviewer linked to the clip.
 //   ore:Aggregation  ties them together, names the data provider, states the
@@ -196,8 +196,7 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
     else graph.push({
       '@id': audio, '@type': 'edm:WebResource',
       'dc:format': audioFormat(a.audioUrl),
-      'ebucore:duration': isoDuration(a.durationMs || 0),
-      'dcterms:extent': `${((a.durationMs || 0) / 1000).toFixed(1)} s`,
+      ...(a.durationMs ? { 'ebucore:duration': a.durationMs, 'dcterms:extent': isoDuration(a.durationMs) } : {}),   // milliseconds as a number, and as an ISO 8601 duration
       'dcterms:created': a.createdAt,
       'dc:creator': a.author,
       'edm:rights': rights,

@@ -1,5 +1,5 @@
-// node --test: the EDM export names each clip's audio format from the stored
-// file's extension (audioFormat in server/edm.js).
+// node --test: single values of the EDM export (server/edm.js): a clip's audio format from the stored file's extension, its
+// length, the kind of a file, and the address of a period.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { toEdm } from '../../server/edm.js';
@@ -15,4 +15,14 @@ test('each audio WebResource carries the media type of its file extension', () =
     ['/audio/a1.webm', '/audio/a2.ogg', '/audio/a3.m4a', '/audio/a4', '/audio/a5.OGG'].map(format),
     ['audio/webm', 'audio/ogg', 'audio/mp4', 'application/octet-stream', 'audio/ogg'],
   );
+});
+
+const project = { id: 'p1', name: 'Room', createdAt: '2030-01-01T00:00:00Z', updatedAt: '2030-01-01T00:00:00Z', assets: [] };
+const note = (id, more = {}) => ({ id, audioUrl: `/audio/${id}.webm`, author: 'A', createdAt: '2030-01-01T00:00:00Z', durationMs: 1000, anchor: { x: 0, y: 0, z: 0 }, ...more });
+const graphOf = (notes, p = project) => toEdm(p, notes, { base: 'http://h', provider: 'test', rights: 'http://r' })['@graph'];
+
+test('the length of a recording is a number of milliseconds, and an ISO duration as its extent; an unknown length is not given as zero', () => {
+  const graph = graphOf([note('a', { durationMs: 1200 }), note('b', { durationMs: 61000 }), note('c', { durationMs: null })]);
+  const of = (id) => { const n = graph.find((x) => x['@id'] === `http://h/audio/${id}.webm`); return [n['ebucore:duration'], n['dcterms:extent']]; };
+  assert.deepEqual([of('a'), of('b'), of('c')], [[1200, 'PT1.2S'], [61000, 'PT61S'], [undefined, undefined]]);
 });
