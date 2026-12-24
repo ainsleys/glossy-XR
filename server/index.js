@@ -254,13 +254,14 @@ server.headersTimeout = 66_000;
 const { origins: named, bad: badOrigins } = parseOrigins(process.env.GLOSSY_ORIGINS);
 for (const o of badOrigins) console.warn(`GLOSSY_ORIGINS: ${JSON.stringify(o)} is ignored; an origin looks like https://glossy.example.org`);
 const originCheck = createOriginCheck({ named });
-const refusedBefore = new Set();
+const refusedBefore = new Set(), REFUSALS_LOGGED = 50;
 function refusal(req) {
   const why = originCheck.refusal(req);
   if (!why) return null;
-  if (refusedBefore.size < 50 && !refusedBefore.has(why)) {           // each reason once, so a page that asks again and again does not fill the log
+  if (refusedBefore.size < REFUSALS_LOGGED && !refusedBefore.has(why)) {   // each reason once, so a page that asks again and again does not fill the log
     refusedBefore.add(why);
     console.warn(`refused a request: ${JSON.stringify(why)}. If the page is meant to be reached that way, name its origin in GLOSSY_ORIGINS.`);
+    if (refusedBefore.size === REFUSALS_LOGGED) console.warn(`refused requests: ${REFUSALS_LOGGED} different reasons are logged; further ones are not logged until the server starts again. The answer to a refused request still says why.`);
   }
   return `${why}; the server's GLOSSY_ORIGINS setting can name it`;
 }

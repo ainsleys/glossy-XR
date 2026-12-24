@@ -11,6 +11,10 @@ import net from 'node:net';
 import { execFileSync } from 'node:child_process';
 
 const LOCAL = new Set(['localhost', '::1', '127.0.0.1', '0.0.0.0', '::']);
+const LONGEST = 100;                                                  // characters of a caller's text in a reason, which goes into the log
+const shown = (text) => { const t = text.replace(/[^\x20-\x7e]/g, '?'); return t.length > LONGEST ? `${t.slice(0, LONGEST)}...` : t; };
+/** The scheme, host and port in a caller's header. Free text is not repeated: people and agents read the log. */
+const site = (text) => { try { const u = new URL(text); if (/^https?:$/.test(u.protocol)) return shown(u.origin); } catch {} return null; };
 const bare = (hostname) => hostname.replace(/^\[|\]$/g, '');         // URL writes an IPv6 address in brackets
 
 /** The names of this machine: its host name, whole and short, and the name it announces on the local network (`.local`). */
@@ -37,8 +41,9 @@ export function parseOrigins(text) {
 export function createOriginCheck({ named = new Set(), names = machineNames(), interfaces = os.networkInterfaces } = {}) {
   const namedHosts = new Set([...named].map((o) => new URL(o).hostname));
   // the addresses are read for each request, so a new address of the machine counts at once
+  const addresses = () => { try { return Object.values(interfaces()).flat().map((a) => a.address.split('%')[0]); } catch { return []; } };   // a system that cannot list them must not end the process
   const ownHost = (host) => LOCAL.has(host) || host.endsWith('.localhost') || names.has(host)
-    || (net.isIP(host) > 0 && Object.values(interfaces()).flat().some((a) => a.address.split('%')[0] === host));
+    || (net.isIP(host) > 0 && addresses().includes(host));
   const known = (origin) => {
     let url;
     try { url = new URL(origin); } catch { return false; }             // also "null", which a sandboxed frame and a local file send
@@ -53,8 +58,15 @@ export function createOriginCheck({ named = new Set(), names = machineNames(), i
     return net.isIP(bare(hostname)) > 0 || ownHost(bare(hostname)) || namedHosts.has(hostname);
   };
   const refusal = ({ headers, method }) => {
-    if (!knownHost(headers.host)) return `the host ${headers.host} is not one this server knows`;
-    if (headers.origin !== undefined) return known(headers.origin) ? null : `the origin ${headers.origin} is not one this server knows`;
+    if (!knownHost(headers.host)) {
+      const s = site(`http://${headers.host}`);
+      return s ? `the host ${s.slice('http://'.length)} is not one this server knows` : 'the Host header is not an address';
+    }
+    if (headers.origin !== undefined) {
+      if (known(headers.origin)) return null;
+      const s = headers.origin === 'null' ? 'null' : site(headers.origin);
+      return s ? `the origin ${s} is not one this server knows` : 'the Origin header is not the address of a website';
+    }
     // No Origin: a program, the page's own GET, or something another website embeds (a sound, a picture, a script, a
     // frame). The browser marks the last kind in Sec-Fetch-Site. A link that opens in a tab of its own stays allowed.
     if (!['cross-site', 'same-site'].includes(headers['sec-fetch-site'])) return null;
