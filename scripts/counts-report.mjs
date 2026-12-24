@@ -56,11 +56,24 @@ if (args.from && args.to && args.from > args.to) fail('--from is after --to');
 if (!/^\d+(\.\d+)?$/.test(args['gap-minutes']) || Number(args['gap-minutes']) < 1) fail('--gap-minutes must be a number of minutes, at least 1');
 const gapMinutes = Number(args['gap-minutes']), GAP_MS = gapMinutes * 60000;
 
+/** The end of a run that something unforeseen stopped. The error's own words may quote what is stored, so only its kind and place are printed. */
+process.on('uncaughtException', (err) => {
+  const nothing = 'so nothing was counted';
+  if (err instanceof Unreadable) fail(`${err.message} cannot be read, ${nothing}`);
+  if (err?.code === 'ERR_SQLITE_ERROR') fail(`cannot read the database: ${err.message}`);
+  if (err instanceof SyntaxError) fail(`a stored text that should be JSON is damaged, ${nothing}`);
+  fail(`an unexpected error stopped the report, ${nothing}: ${err?.name} at ${String(err?.stack).match(/\n +at .*?([\w.-]+\.m?js:\d+):\d+\)?(?=\n|$)/)?.[1] ?? 'an unknown place'}`);
+});
+class Unreadable extends Error {}                            // its message names the thing and never holds its value
+
 const dataDir = path.resolve(args.data || process.env.GLOSSY_DATA || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data'));
-if (!fs.existsSync(path.join(dataDir, 'glossy.db'))) fail(`no database in ${dataDir}`);
+const file = path.join(dataDir, 'glossy.db');
+const allowed = (what, how) => { try { fs.accessSync(what, how); return true; } catch { return false; } };
+if (!fs.existsSync(file)) fail(`no database in ${dataDir}`);
+if (!allowed(file, fs.constants.R_OK)) fail(`you may not read ${file}`);
 let db;
 try { db = openDb(dataDir, { readOnly: true }); } catch (err) {
-  if (/readonly database|unable to open/.test(err.message)) fail(`cannot read the database: SQLite needs to put two helper files, glossy.db-shm and glossy.db-wal, beside it, and ${dataDir} cannot be written. Copy the folder to a place that can be, and ask again with --data`);
+  if (!allowed(dataDir, fs.constants.W_OK)) fail(`cannot read the database: SQLite needs to put two helper files, glossy.db-shm and glossy.db-wal, beside it, and ${dataDir} cannot be written. Copy the folder to a place that can be, and ask again with --data`);
   fail(/no such (table|column)|has no column/.test(err.message) ? `this database is from an older version of the server (${err.message}). Start this version of the server on it once, or on a copy, and ask again` : `cannot read the database: ${err.message}`);
 }
 
@@ -69,12 +82,12 @@ const dayOf = (ms) => { const d = new Date(ms); return args.utc ? d.toISOString(
 const inRange = (day) => (!args.from || day >= args.from) && (!args.to || day <= args.to);
 const nameKey = (name) => name.trim().toUpperCase().normalize('NFC').replace(/İ/g, 'I');   // upper case also joins ı with i and ß with ss
 
-const time = (iso) => { const at = Date.parse(iso); if (Number.isNaN(at)) throw new Error('not a time'); return at; };
+const time = (iso, of) => { const at = Date.parse(iso); if (Number.isNaN(at)) throw new Unreadable(`the time of ${of}`); return at; };
 /** Everything the counts need, read from the store in one go. */
 function read() {
   const all = db.projects.list(), projects = args.project ? all.filter((p) => p.id === args.project) : all;
   if (args.project && !projects.length) fail(`no project ${args.project}`);
-  const notes = projects.flatMap((p) => db.annotations.facts(p.id)).map((a) => ({ id: a.id, at: time(a.createdAt), name: a.author.trim(), key: nameKey(a.author), consent: a.consent, reply: !!a.parent })).sort((a, b) => a.at - b.at);
+  const notes = projects.flatMap((p) => db.annotations.facts(p.id)).map((a) => ({ id: a.id, at: time(a.createdAt, 'a note'), name: a.author.trim(), key: nameKey(a.author), consent: a.consent, reply: !!a.parent })).sort((a, b) => a.at - b.at);
   const keyOf = new Map(notes.map((n) => [n.id, n.key]));
   // Page loads, each once: a page that changes project logs into both under one session id, and only the first has its `session:start`.
   const loads = new Map(), saved = new Set();
@@ -83,7 +96,7 @@ function read() {
       for (const e of page) {
         if (e.session === 'server') continue;                // the server's own events
         if (!loads.has(e.session)) loads.set(e.session, { events: [] });
-        loads.get(e.session).events.push({ t: e.t, date: time(e.at), received: time(e.received), used: IN_USE.has(e.kind), key: (e.kind === 'record:saved' && keyOf.get(e.data?.id)) || null });
+        loads.get(e.session).events.push({ t: e.t, date: time(e.at, 'a line of the session log'), received: time(e.received, 'a line of the session log'), used: IN_USE.has(e.kind), key: (e.kind === 'record:saved' && keyOf.get(e.data?.id)) || null });
         if (e.kind === 'record:saved') saved.add(e.data?.id);
       }
     }
@@ -92,11 +105,7 @@ function read() {
   db.close();
   return { projects, notes, loads, saved };
 }
-let stored;
-try { stored = read(); } catch (err) {                       // the error itself may quote what is stored, so it is not printed
-  fail(err.code === 'ERR_SQLITE_ERROR' ? `cannot read the database: ${err.message}` : 'a row of the database is damaged, so nothing was counted');
-}
-const { projects, notes, loads, saved } = stored;
+const { projects, notes, loads, saved } = read();
 
 // Every event gets `at`, on the server's clock like the notes.
 for (const l of loads.values()) {

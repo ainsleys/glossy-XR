@@ -344,7 +344,7 @@ test('the report leaves the database file as it is: an older one is refused, and
   assert.deepEqual(fs.readdirSync(empty), []);
 });
 
-test('beside a closed database only the two helper files of SQLite appear, and a folder that cannot be written is named', { skip: process.getuid?.() === 0 && 'root may write anywhere' }, () => {
+test('beside a closed database only the two helper files of SQLite appear, and a file that cannot be read and a folder that cannot be written are named', { skip: process.getuid?.() === 0 && 'root may write anywhere' }, () => {
   const s = store(), file = path.join(s.dir, 'glossy.db');
   s.load('2026-01-05T10:00', 5, [[2, 'Ada']]);
   s.db.close();
@@ -353,6 +353,11 @@ test('beside a closed database only the two helper files of SQLite appear, and a
   fs.chmodSync(s.dir, 0o555);
   const r = s.run();
   fs.chmodSync(s.dir, 0o755);
+  fs.chmodSync(file, 0o000);
+  const shut = s.run();
+  fs.chmodSync(file, 0o644);
+  assert.equal(shut.status, 1);
+  assert.match(shut.stderr, /^you may not read .*glossy\.db\n$/);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /needs to put two helper files, glossy\.db-shm and glossy\.db-wal, beside it, and .* cannot be written/);
   assert.equal(s.json().total.sittings, 1);
@@ -360,15 +365,21 @@ test('beside a closed database only the two helper files of SQLite appear, and a
   assert.ok(before.equals(fs.readFileSync(file)));
 });
 
-test('a damaged row stops the report, and the message does not show what is stored', () => {
-  for (const sql of [`UPDATE annotations SET created_at = 'secret'`, `UPDATE events SET at = 'secret'`, `UPDATE assets SET transform = '{secret'`]) {
+test('what stops the report is named, and the message does not show what is stored', () => {
+  for (const [sql, message] of [
+    [`UPDATE annotations SET created_at = 'secret'`, /^the time of a note cannot be read, so nothing was counted\n$/],
+    [`UPDATE events SET at = 'secret'`, /^the time of a line of the session log cannot be read, so nothing was counted\n$/],
+    [`UPDATE assets SET transform = '{secret'`, /^a stored text that should be JSON is damaged, so nothing was counted\n$/],
+    [`UPDATE annotations SET author = x'736563726574'`, /^an unexpected error stopped the report, so nothing was counted: TypeError at counts-report\.mjs:\d+\n$/],
+  ]) {
     const s = store();
     s.load('2026-01-05T10:00', 5, [[2, 'Ada']]);
     s.db.assets.create(s.project, { url: '/models/x', type: 'obj', name: 'x' });
     const put = new DatabaseSync(path.join(s.dir, 'glossy.db'));
     put.exec(sql); put.close();
     const r = s.run('--utc');
-    assert.deepEqual([sql, r.status, r.stdout, r.stderr], [sql, 1, '', 'a row of the database is damaged, so nothing was counted\n']);
+    assert.deepEqual([sql, r.status, r.stdout], [sql, 1, '']);
+    assert.match(r.stderr, message);
   }
 });
 
