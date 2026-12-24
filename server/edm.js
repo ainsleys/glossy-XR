@@ -11,9 +11,8 @@
 //   edm:ProvidedCHO  the contribution itself: who said it (dc:creator), when
 //                    (dcterms:created), where in the place (dcterms:spatial
 //                    and the scene anchor), the time it talks about
-//                    (dcterms:temporal -> edm:TimeSpan) and the time layers it
-//                    belongs to (the same property, before it), its
-//                    perspectives (dc:subject -> skos:Concept), what was said
+//                    (dcterms:temporal -> edm:TimeSpan), its perspectives
+//                    (dc:subject -> skos:Concept), what was said
 //                    (dc:description, language-tagged), what question it
 //                    answers, what it replies to (edm:isRelatedTo).
 //   edm:WebResource  the audio file with its technical data and paradata
@@ -30,9 +29,10 @@
 // to every contribution and the scene assets as its web resources.
 //
 // A time layer of the project is an edm:TimeSpan and a perspective a
-// skos:Concept, each at its lasting address on the server. A model or a
-// photograph names them under `glossy:`, because EDM lists no such property on
-// a web resource.
+// skos:Concept, each at its lasting address on the server. A contribution and
+// a file name their time layers under `glossy:`, because a layer says when the
+// thing is shown and not what time it is about. A file names its perspectives
+// there too, because EDM lists no such property on a web resource.
 //
 // What EDM has no place for stays under the `glossy:` namespace (the scene
 // anchor, the stage, the mode, the question, a pointer to the full native
@@ -187,9 +187,8 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
     if (lang) node['dc:language'] = lang;
     if (a.prompt) node['glossy:prompt'] = a.prompt;
     const ts = spanFor(a.period);
-    const times = [...(a.timeLayers || []).map(layerAt), ...(ts ? [ts] : [])];
-    if (times.length) node['dcterms:temporal'] = oneOrMany(times);
-    if (a.timeLayers?.length) node['glossy:timeLayer'] = oneOrMany(a.timeLayers.map(layerAt));   // which of those say when it is shown, and not what it is about
+    if (ts) node['dcterms:temporal'] = ts;                 // the time the note speaks about, as the note itself says it
+    if (a.timeLayers?.length) node['glossy:timeLayer'] = oneOrMany(a.timeLayers.map(layerAt));   // where it is shown, and no claim about what it is about
     if (a.perspectives?.length) node['dc:subject'] = oneOrMany(a.perspectives.map(perspectiveAt));
     Object.assign(node, always(a));
     if (a.parent && ids.has(a.parent)) { node['edm:isRelatedTo'] = choOf(a.parent); node['glossy:replyTo'] = choOf(a.parent); }

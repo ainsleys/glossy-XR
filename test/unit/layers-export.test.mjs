@@ -87,15 +87,15 @@ test('EDM: a time layer is a TimeSpan and a perspective a Concept, at an address
   assert.deepEqual([(await (await fetch(layerAt(layers[0]))).json()), (await (await fetch(viewAt(views[0]))).json())], [layers[0], views[0]]);
 });
 
-test('EDM: a note names its layers and then its own period, and its perspectives; a model and a photograph name theirs under glossy:; always and nobody-has-said stay two', () => {
+test('EDM: a note names its layers under glossy: alone, its own period as its time, and its perspectives; a model and a photograph name theirs under glossy:; always and nobody-has-said stay two', () => {
   for (const { '@graph': graph } of edms) {
     const cho = (id) => node(graph, `${base}/api/projects/${pid}/annotations/${id}`), web = (name) => node(graph, `${base}/models/${pid}/${name}`), keys = ['dcterms:temporal', 'dc:subject', 'glossy:timeLayer', 'glossy:perspective', 'glossy:everyTimeLayer', 'glossy:everyPerspective'];
     const said = (n) => Object.fromEntries(keys.filter((k) => k in n).map((k) => [k, n[k]]));
-    const [first, second, span, ...more] = cho(ids.some)['dcterms:temporal'];
-    assert.deepEqual([first, second, more], [layerAt(layers[0]), layerAt(layers[2]), []]); assert.equal(node(graph, span)['edm:begin'], '1955');
+    const span = cho(ids.some)['dcterms:temporal']; assert.equal(typeof span, 'string'); assert.equal(node(graph, span)['edm:begin'], '1955');   // one address, of its own period
+    for (const n of graph) assert.ok(![n['dcterms:temporal']].flat().some((t) => t?.includes('/time-layers/')), n['@id']);
     assert.deepEqual(cho(ids.some)['dc:subject'], [viewAt(views[1]), viewAt(views[0])]);
-    assert.deepEqual(said(cho(ids.one)), { 'dcterms:temporal': layerAt(layers[1]), 'dc:subject': viewAt(views[0]), 'glossy:timeLayer': layerAt(layers[1]) });
-    assert.deepEqual(cho(ids.some)['glossy:timeLayer'], [layerAt(layers[0]), layerAt(layers[2])]);          // without its own period
+    assert.deepEqual(said(cho(ids.one)), { 'dc:subject': viewAt(views[0]), 'glossy:timeLayer': layerAt(layers[1]) });
+    assert.deepEqual(cho(ids.some)['glossy:timeLayer'], [layerAt(layers[0]), layerAt(layers[2])]);
     assert.deepEqual([said(cho(ids.always)), said(cho(ids.unsaid))], [{ 'glossy:everyTimeLayer': true, 'glossy:everyPerspective': true }, {}]);
     assert.deepEqual(said(web('some.obj')), { 'glossy:timeLayer': [layerAt(layers[0]), layerAt(layers[2])], 'glossy:perspective': [viewAt(views[1]), viewAt(views[0])] });
     assert.deepEqual([said(web('always.obj')), said(web('unsaid.obj'))], [{ 'glossy:everyTimeLayer': true, 'glossy:everyPerspective': true }, {}]);
