@@ -189,6 +189,7 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
     const ts = spanFor(a.period);
     const times = [...(a.timeLayers || []).map(layerAt), ...(ts ? [ts] : [])];
     if (times.length) node['dcterms:temporal'] = oneOrMany(times);
+    if (a.timeLayers?.length) node['glossy:timeLayer'] = oneOrMany(a.timeLayers.map(layerAt));   // which of those say when it is shown, and not what it is about
     if (a.perspectives?.length) node['dc:subject'] = oneOrMany(a.perspectives.map(perspectiveAt));
     Object.assign(node, always(a));
     if (a.parent && ids.has(a.parent)) { node['edm:isRelatedTo'] = choOf(a.parent); node['glossy:replyTo'] = choOf(a.parent); }

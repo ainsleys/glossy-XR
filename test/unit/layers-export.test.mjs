@@ -94,7 +94,8 @@ test('EDM: a note names its layers and then its own period, and its perspectives
     const [first, second, span, ...more] = cho(ids.some)['dcterms:temporal'];
     assert.deepEqual([first, second, more], [layerAt(layers[0]), layerAt(layers[2]), []]); assert.equal(node(graph, span)['edm:begin'], '1955');
     assert.deepEqual(cho(ids.some)['dc:subject'], [viewAt(views[1]), viewAt(views[0])]);
-    assert.deepEqual(said(cho(ids.one)), { 'dcterms:temporal': layerAt(layers[1]), 'dc:subject': viewAt(views[0]) });
+    assert.deepEqual(said(cho(ids.one)), { 'dcterms:temporal': layerAt(layers[1]), 'dc:subject': viewAt(views[0]), 'glossy:timeLayer': layerAt(layers[1]) });
+    assert.deepEqual(cho(ids.some)['glossy:timeLayer'], [layerAt(layers[0]), layerAt(layers[2])]);          // without its own period
     assert.deepEqual([said(cho(ids.always)), said(cho(ids.unsaid))], [{ 'glossy:everyTimeLayer': true, 'glossy:everyPerspective': true }, {}]);
     assert.deepEqual(said(web('some.obj')), { 'glossy:timeLayer': [layerAt(layers[0]), layerAt(layers[2])], 'glossy:perspective': [viewAt(views[1]), viewAt(views[0])] });
     assert.deepEqual([said(web('always.obj')), said(web('unsaid.obj'))], [{ 'glossy:everyTimeLayer': true, 'glossy:everyPerspective': true }, {}]);
