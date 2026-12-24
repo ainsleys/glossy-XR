@@ -121,6 +121,24 @@ test('a name can never change a key, a number or the shape of a file', async () 
   }
 });
 
+test('an id and what points to it stay whole, also for an author who is called like one', async () => {
+  const r = await room(), chair = await r.asset('chair.obj'), note = await r.note('Ann Bee'), blocks = [chair.id, chair.url.split('/')[3], r.id, ...note.id.split('-')], sid = 'fade1234';
+  for (const name of [...blocks, sid]) await r.note(name);
+  await r.on('PATCH', `/annotations/${note.id}`, { links: [{ kind: 'document', asset: chair.id, url: chair.url, title: 'chair' }, { kind: 'url', url: `/?project=${r.id}&focus=${note.id}` }] });
+  await r.on('PATCH', `/assets/${chair.id}`, { transform: { x: 3 }, step: { knew: { note: note.id, near: [chair.id] } } });
+  await r.log(sid, [['session:start', { ua: 'b', href: `/?project=${r.id}` }], ['record:saved', { id: note.id, durationMs: 1 }], ['play:start', { id: note.id }], ['model:load', { asset: chair.id, type: 'obj' }], ['error', { message: `lost ${note.id}` }]]);
+  await r.remarks(sid, [{ id: `${sid}-1` }]); await r.on('POST', '/steps/header', { session: sid }); await r.on('POST', '/chat', { text: 'x', session: sid });
+  for (const query of [FREE, STILL]) {
+    const doc = await r.get('/export', query), { events } = await r.get('/events', query), { steps } = await r.get('/steps', query);
+    assert.deepEqual(doc.contributions[0].links.map((l) => [l.asset, l.url]), [[chair.id, chair.url], [undefined, `/?project=${r.id}&focus=${note.id}`]]); assert.equal(doc.project.assets[0].url, chair.url);
+    assert.deepEqual(events.map((e) => [e.session, e.data.id ?? e.data.asset ?? e.data.message ?? e.data.href]), [[sid, `/?project=${r.id}`], [sid, note.id], [sid, note.id], [sid, chair.id], [sid, `lost ${note.id}`]]);
+    assert.deepEqual(steps.map((s) => s.item), [chair.id, chair.id]); if (query === FREE) assert.deepEqual(steps[1].knew, { note: note.id, near: [chair.id] });
+    assert.deepEqual([doc.proposals[0].id, doc.proposals[0].session, (await r.get('/chat', query)).messages[0].session, (await r.get('/steps.jsonl', query))[0].session], [`${sid}-1`, sid, sid, sid]);
+    assert.deepEqual(doc.contributions.map((c) => c.attribution), [...blocks, sid].reduce((l, _n, i) => [...l, `P${i + 2}`], ['P1']));
+  }
+  await r.on('PATCH', `/annotations/${note.id}`, { layer: `${blocks[4]} layer` }); assert.equal((await r.get('/export', FREE)).contributions[0].layer, 'P6 layer');   // outside an id the name still goes
+});
+
 test('a known name goes in every spelling: letters taken apart, any letter case, a file name read in another encoding', async () => {
   const r = await room(), people = ['Åsa Törnö', 'Işıl Çağlar', 'İnci Özgüş', 'Weiß', 'Zoë'];
   const spelt = (n) => [n, n.normalize('NFD'), n.toUpperCase(), n.toLowerCase(), n.toLocaleUpperCase('tr'), n.toLocaleLowerCase('tr'), n.toLocaleUpperCase('tr').normalize('NFD')];

@@ -48,6 +48,7 @@ const SOUND_FILE = /\.(webm|weba|ogg|oga|opus|spx|m4a|m4b|m4r|mp3|mp2|mpga|wav|w
 const ROOM_VIDEO = /\.(webm|mp4|mov)(?![\p{L}\p{N}])/iu;                       // the endings a video in the room can have (MODEL_TYPES in server/index.js)
 const IMAGE = /\.(png|jpe?g|webp|avif|gif)(?![\p{L}\p{N}])/iu;                 // in the name of a file
 const NAME_PARAM = /(^|[?&#;])[\w.-]*(?:name|author)=([^&#;\s"']*)/gi;         // a name in a page's address
+const PAGE_ID = /^[0-9a-f]{8}(-r?\d+)*$/;                                     // a session as the page names it (client/src/session-log.js), or a remark of one
 const TIME = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/;
 
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -108,8 +109,13 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
   const byStart = new Map();                                                  // the first three characters of a spelling -> those spellings, the longest first: a name may hold another
   for (const k of [...known.values()].sort((a, b) => b.spelt.length - a.spelt.length)) { const start = k.spelt.slice(0, 3); byStart.set(start, [...(byStart.get(start) || []), k]); }
   const SIGN = /[\p{L}\p{N}\p{M}]/u;
+  // The ids that the server gave: of projects, notes and things, also of things whose row is gone, and of the folders of uploads.
+  const ids = Map.groupBy([...new Set([...notes.flatMap((n) => [n.id, n.project, ...(n.links || []).map((l) => l.asset)]), ...erased.flatMap((n) => [n.id, n.project]), ...steps.map((s) => s.item),
+    ...assets.flatMap((a) => [a.id, a.project, ...(a.url || '').split('/').slice(2, -1)])])].filter((id) => /^[0-9a-f-]{8,}$/.test(id)), (id) => id.slice(0, 3));
+  /** The end of the id that begins at `i` in a folded text; 0 when none does. */
+  const idAt = (text, i) => { const id = ids.get(text.slice(i, i + 3))?.find((x) => text.startsWith(x, i) && !SIGN.test(text[i + x.length] ?? ' ')); return id ? i + id.length : 0; };
   /**
-   * A text with a code for each known name in it, whole names only. An escaped character of an address (%20) may stand right
+   * A text with a code for each known name in it, whole names only, and never one inside an id. An escaped character of an address (%20) may stand right
    * before one. In a file name a "_" can stand for a letter of the name and for what was beside it, so there no edge is asked for.
    */
   function coded(s, onlyLong = false) {
@@ -118,6 +124,8 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
     for (let i = 0; i < text.length; i++) {
       const edge = i === 0 || !SIGN.test(text[i - 1]) || /%[0-9a-f]{2}$/.test(text.slice(Math.max(0, i - 3), i));
       if (!edge && text[i] !== '_') continue;
+      const past = edge && idAt(text, i);
+      if (past) { i = past - 1; continue; }
       const hit = [3, 2, 1].flatMap((n) => (i + n <= text.length ? byStart.get(text.slice(i, i + n)) ?? [] : [])).find((k) => {
         const end = i + k.spelt.length;
         return (k.long || !onlyLong) && text.startsWith(k.spelt, i)
@@ -164,8 +172,8 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
   const isRoomVideo = (s) => ROOM_VIDEO.test(s) && !RECORDING.some((r) => r.test(s)) && !files.has(s.toLowerCase());
   const noRecording = (s) => { const out = s.replace(/\S+/g, (part) => (isRecording(part) ? '(recording)' : part)); return goneId ? out.replace(goneId, '(withdrawn)') : out; };
   const text = (s) => (typeof s === 'string' ? names(noRecording(s)) : s);
-  /** An id or the name of a session. Only names of three letters or more are looked for: a shorter one is part of an id by chance. */
-  const ident = (s) => (typeof s === 'string' ? coded(noRecording(s), true) : s);
+  /** An id, or a session's name. The ids that the server or a page gives stay whole; a program can choose any text for one, so there a name goes. Only names of three letters or more are looked for: a shorter one is part of an id by chance. */
+  const ident = (s) => { if (typeof s !== 'string') return s; const out = noRecording(s); return PAGE_ID.test(out) ? out : coded(out, true); };
   /** A key of somebody's own data that holds a name of three letters or more, or a recording, and is no word of a program. Such an entry goes. */
   const isOpenKey = (k) => !/^[a-z][\w:-]*$/.test(k) && ident(k) !== k;
   /** A value of any shape without sound and names. Keys and numbers stay as they are. `keepNames` for what is words throughout. */
