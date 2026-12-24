@@ -330,7 +330,7 @@ function voiceFreeOf(req, ...projectIds) {
   const notes = projectIds.flatMap((id) => db.annotations.list(id));
   const reviewers = projectIds.flatMap((id) => db.proposals.list(id).flatMap((p) => [p.blindReview?.by, p.review?.by]));
   const inAddresses = projectIds.flatMap((id) => namesInAddresses(db.events.sessions(id)));
-  return createVoiceFree({ notes, others: [...reviewers, ...inAddresses], sessionOf: (n) => db.events.sessionOfNote(n.project, n.id), still: req.query.movement === '0' });
+  return createVoiceFree({ notes, others: [...reviewers, ...inAddresses], assets: projectIds.flatMap((id) => db.assets.all(id)), sessionOf: (n) => db.events.sessionOfNote(n.project, n.id), still: req.query.movement === '0' });
 }
 /** What a voice-free file says at its head: the first keys of a JSON file, the first line of JSON lines. */
 const voiceFreeHead = (req, what, projectId) => ({ form: formOf(req).name, schema: `glossy-xr/${what}/${formOf(req).name}/0.1`, exportedAt: new Date().toISOString(), ...(projectId ? { project: projectId } : {}) });

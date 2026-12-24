@@ -40,6 +40,7 @@ const FIXED = new Set(['kind', 'action', 'state', 'type']);                   //
 const RECORDING = [/\/(session-)?audio(\/|\?|$)/i, /\/proposals\/[^/]+\/audio\b/i, /\.(webm|ogg|oga|opus|m4a|mp3|wav|aac|flac)(?![\p{L}\p{N}])/iu];
 /** Whether a text without spaces is the address or the file name of a recording. A model's file is none: a video in the room may end in .webm. */
 const isRecording = (s) => !/\/models\//.test(s) && RECORDING.some((r) => r.test(s));
+const IMAGE = /\.(png|jpe?g|webp|avif|gif)(?![\p{L}\p{N}])/iu;                 // in the name of a file
 const NAME_PARAM = /(^|[?&#;])[\w.-]*(?:name|author)=([^&#;\s"']*)/gi;         // a name in a page's address
 
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -56,10 +57,11 @@ export const namesInAddresses = (sessions) => sessions.flatMap((s) => (typeof s.
  * @param {object} o
  * @param {object[]} o.notes every note that the file may speak of, as records; the codes follow the order of their times
  * @param {string[]} o.others other names that may occur: reviewers, and names in page addresses
+ * @param {object[]} o.assets every asset of the projects, also the removed ones that are kept
  * @param {(note: object) => string | undefined} o.sessionOf the session in which a note was recorded, when the log tells
  * @param {boolean} o.still whether movement is left out too
  */
-export function createVoiceFree({ notes, others = [], sessionOf, still = false }) {
+export function createVoiceFree({ notes, others = [], assets = [], sessionOf, still = false }) {
   const withdrawn = notes.filter((n) => !n.consent), withdrawnIds = new Set(withdrawn.map((n) => n.id));
   const codes = new Map(), known = new Map();                                 // folded name -> code; folded spelling -> code
   const inTime = notes.toSorted((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
@@ -95,8 +97,18 @@ export function createVoiceFree({ notes, others = [], sessionOf, still = false }
   const eventData = (e) => (e.kind === 'setting' ? plain(e.data) : single(pick(e.data, OF_EVENT[e.kind])));
   const remark = (p) => (still ? { ...pick(p, OF_REMARK), madeBy: plain(p.madeBy), proposal: pick(p.proposal, OF_PROPOSAL), ...(p.words ? { words: p.words.map((w) => pick(w, ['w', 't', 't1'])) } : {}) } : p);
 
-  const asset = (a) => ({ ...a, name: names(a.name), url: names(a.url), on: names(a.on), relation: names(a.relation) });
-  const state = (s) => (isObject(s) ? { ...walk(pick(s, OF_STATE)), ...('name' in s ? { name: names(s.name) } : {}) } : still ? null : walk(s));   // an asset's name may end as a recording's does
+  // The review page names a photograph after its file and the author of the note it was attached to, and the author may be
+  // nobody the server still knows once the note is erased. So an image goes by its id. Any other thing keeps its name.
+  const ending = (s) => /\.[a-z0-9]+$/i.exec(s || '')?.[0].toLowerCase() ?? '';
+  const images = new Map(assets.filter((a) => a.type === 'image').map((a) => [a.id, a.id + ending(a.url)]));
+  const imageNames = new Map(assets.filter((a) => images.has(a.id)).map((a) => [a.name, images.get(a.id)]));
+  const thingName = (name, id) => images.get(id) ?? imageNames.get(name) ?? (IMAGE.test(name) ? (id ? id + IMAGE.exec(name)[0].toLowerCase() : '(image)') : names(name));
+  // An address that holds a known name is given by the id too. It opens nothing, but a link and its asset still have the same one.
+  const address = (url, project, id) => (id && names(url) !== url ? `/models/${project}/${id}${ending(url)}` : names(url));
+  const link = (project) => (l) => ({ ...walk(l), ...(l.url ? { url: address(l.url, project, l.asset) } : {}), ...(l.asset && l.title ? { title: thingName(l.title, l.asset) } : {}) });
+
+  const asset = (a) => ({ ...a, name: thingName(a.name, a.id), url: address(a.url, a.project, a.id), on: names(a.on), relation: names(a.relation) });
+  const state = (s, id) => (isObject(s) ? { ...walk(pick(s, OF_STATE)), ...(typeof s.name === 'string' ? { name: thingName(s.name, id) } : {}) } : still ? null : walk(s));   // an asset's name may end as a recording's does
   const review = (r) => r && { ...walk(r), by: code(r.by) };
   // A remark is read out of the recording of a whole session, so it may hold the words of a withdrawn note. Which remark
   // does is not stored: every remark of that session is left out, and every one of the project when the log does not tell the session.
@@ -121,7 +133,7 @@ export function createVoiceFree({ notes, others = [], sessionOf, still = false }
       return {
         ...rest, author: code(n.author), layer: walk(n.layer), anchor: walk(still ? place : n.anchor), period: walk(n.period),
         parent: withdrawnIds.has(n.parent) ? null : n.parent,
-        links: (n.links || []).filter((l) => !isRecording(l.url || '')).map((l) => walk(l)),
+        links: (n.links || []).filter((l) => !isRecording(l.url || '')).map(link(n.project)),
       };
     },
     /** The proposals that may be given out: none of a session that holds a withdrawn note. */
@@ -134,8 +146,8 @@ export function createVoiceFree({ notes, others = [], sessionOf, still = false }
     session: (s) => walk(single(pick(s, OF_SESSION))),
     /** A step, or a header (which has no `n`). */
     step: (s) => ({
-      ...walk(single(pick(s, 'n' in s ? OF_STEP : ['session']))), ...('before' in s ? { before: state(s.before) } : {}), ...('after' in s ? { after: state(s.after) } : {}),
-      ...(Array.isArray(s.state) ? { state: s.state.map(state) } : {}),
+      ...walk(single(pick(s, 'n' in s ? OF_STEP : ['session']))), ...('before' in s ? { before: state(s.before, s.item) } : {}), ...('after' in s ? { after: state(s.after, s.item) } : {}),
+      ...(Array.isArray(s.state) ? { state: s.state.map((x) => state(x)) } : {}),
     }),
     message: ({ audioUrl, ...m }) => walk(m),
   };

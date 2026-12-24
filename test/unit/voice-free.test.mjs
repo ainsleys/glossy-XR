@@ -14,15 +14,15 @@ import { openDb } from '../../server/db.js';
 import { createVoiceFree } from '../../server/voice-free.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const FIRST = 'Zyxwulf Qarrabi', SECOND = 'Ühtrød Vöxnil', GONE = 'Mirobelk Tanzuk', REVIEWER = 'Oskbrand Jelu', GUEST = 'Fennwick Ödrup', ELSEWHERE = 'Brisolde Kwat';
-const NAMES = [FIRST, SECOND, GONE, REVIEWER, GUEST, ELSEWHERE];
+const FIRST = 'Zyxwulf Qarrabi', SECOND = 'Ühtrød Vöxnil', GONE = 'Mirobelk Tanzuk', REVIEWER = 'Oskbrand Jelu', GUEST = 'Fennwick Ödrup', ELSEWHERE = 'Brisolde Kwat', ERASED = 'Quillon Vashtirep';
+const NAMES = [FIRST, SECOND, GONE, REVIEWER, GUEST, ELSEWHERE, ERASED];
 const SESSION = 'zqsessa1', SESSION_GONE = 'zqsessb2', TRACED = 'zqsessc3';
 const MOVED = 'zqsessd4';
 const HEAD = 7.07113, HAND = 3.33771, THUMB = 0.04417, WALK = 2.71931, GAZE = 0.61803, TRACE = 8.88127, AIMED = 5.55113;   // each marks one kind of movement
 const LEVELS = { mean: 0.31713, peak: 0.82919, floor: 0.02717 };
 const at = (min) => new Date(Date.UTC(2030, 0, 1, 8, min)).toISOString();
 
-let dir, server, base, pid, otherPid, notes, model, recordings;
+let dir, server, base, pid, otherPid, notes, model, recordings, photo, lonePhoto, lost, kept;
 const files = {};                                                             // what each address gave: { full, free, still }, as text
 
 async function get(at) { const res = await fetch(base + at); return { status: res.status, type: res.headers.get('content-type') || '', disposition: res.headers.get('content-disposition') || '', text: await res.text() }; }
@@ -52,6 +52,7 @@ before(async () => {
   const gone = note(pid, 'zqnote-gone', GONE, 3);
   const orphan = note(pid, 'zqnote-orphan', FIRST, 9, { parent: gone.id });
   note(otherPid, 'zqnote-other', ELSEWHERE, 0); note(otherPid, 'zqnote-other2', FIRST, 2);
+  note(pid, 'zqnote-erased', ERASED, 11);
   notes = { root, early, reply, gone, orphan };
   const said = (id, transcript) => db.annotations.setTranscript(pid, id, { transcript, status: 'done', meta: { words: transcript.split(' ').map((w, i) => ({ w, s: i, e: i + 0.5 })), language: 'en', detected: true, backend: 'local', model: 'whisper' } });
   said(root.id, 'the iron stove stood here'); said(early.id, 'a window once'); said(reply.id, 'it was moved later'); said(gone.id, 'secretly withdrawn sentence'); said(orphan.id, 'an answer that stays');
@@ -117,6 +118,26 @@ before(async () => {
   await send('PATCH', `/assets/${model.id}`, { transform: { x: 3 }, step: { request: 'r1', on: `the chair of ${FIRST}`, relation: 'beside' } });
   await send('DELETE', `/assets/${model.id}`, { step: { request: 'r2' } });
 
+  // photographs attached as the review page does it (attachPhoto in client/src/review.js): the author goes into the asset's
+  // name. One file is named after a person too; the note of another was erased since; a third was removed and is kept.
+  const attach = async (n, file) => {
+    const fd = new FormData(); fd.append('model', new Blob([new Uint8Array(8)]), file); fd.append('mode', 'plane'); fd.append('transform', JSON.stringify({ scale: 0.5, x: 1 })); fd.append('step', JSON.stringify({ who: 'person' }));
+    const asset = await (await fetch(`${base}/api/projects/${pid}/assets`, { method: 'POST', body: fd })).json();
+    await send('PATCH', `/assets/${asset.id}`, { name: `${file} (${n.author})` });
+    await send('PATCH', `/annotations/${n.id}`, { links: [...n.links, { kind: 'image', asset: asset.id, url: asset.url, title: file }] });
+    return { ...asset, name: `${file} (${n.author})` };
+  };
+  const list = JSON.parse((await get(`/api/projects/${pid}/annotations`)).text), of = (id) => list.find((n) => n.id === id);
+  photo = await attach(of(notes.reply.id), `${FIRST} 1.jpg`);
+  lonePhoto = await attach(of('zqnote-erased'), 'IMG 7.png');
+  assert.equal((await fetch(`${base}/api/projects/${pid}/annotations/zqnote-erased`, { method: 'DELETE' })).status, 204);
+  lost = await attach(of(notes.orphan.id), `${SECOND} attic.png`);
+  await send('PATCH', `/assets/${lost.id}`, { transform: { x: 4 } }); await send('DELETE', `/assets/${lost.id}`, {});
+  await send('POST', '/steps', { kind: 'end' });                             // `lost` is deleted for good here
+  kept = await attach(of(notes.orphan.id), 'plan.png');                      // this one is removed and kept, under a name without an ending
+  await send('PATCH', `/annotations/${notes.orphan.id}`, { links: [{ kind: 'image', asset: lost.id, url: lost.url, title: `${SECOND} attic.png` }] });
+  await send('PATCH', `/assets/${kept.id}`, { name: `plan by ${ERASED}` }); await send('PATCH', `/assets/${kept.id}`, { transform: { x: 5 } }); await send('DELETE', `/assets/${kept.id}`, {});
+
   recordings = [...Object.values(notes).map((n) => n.audioUrl), '/audio/zqchat.ogg', '/audio/zqspeech.m4a', '/audio/zqquestion.webm', `${SESSION}-0.webm`, `${SESSION_GONE}-0.webm`];
   const p = `/api/projects/${pid}`;
   for (const [what, address] of Object.entries({
@@ -179,7 +200,7 @@ test('without movement the log, the steps, the chat and the labels keep what was
   assert.deepEqual(of(SESSION), free('events').events.filter((e) => e.session === SESSION).map((e) => [e.kind, e.data]));
   const steps = still('steps').steps;
   assert.deepEqual(steps, free('steps').steps.map(({ knew, ...s }) => (s.kind === 'heard' ? { ...s, before: {} } : s))); assert.deepEqual(steps[4].before.pos, [3, 0, 0]);
-  assert.deepEqual(lines(files.session.still.text), [{ form: 'voice-and-movement-free', session: SESSION }, ...steps]);
+  assert.deepEqual(lines(files.session.still.text), [{ form: 'voice-and-movement-free', session: SESSION }, ...steps.slice(0, 11)]);
   assert.deepEqual(still('chat').messages, free('chat').messages); assert.deepEqual(lines(files.labels.still.text).slice(1), lines(files.labels.free.text).slice(1)); assert.deepEqual(still('sessions').sessions, free('sessions').sessions);
 });
 
@@ -228,6 +249,26 @@ test('the project export keeps who (as a code), when, where, the period and the 
     [`${SESSION}-r1`, 'the lamp is broken', [{ w: 'lamp', t: 1000, yaw: GAZE }], 'P2', 'P4', 'the lamp was broken'], [`${SESSION}-r2`, 'the lamp is broken', [{ w: 'lamp', t: 1000, yaw: GAZE }], 'P2', null, null]]);
 });
 
+test('a photograph attached to a note goes by its id, and so does an address that holds a name', () => {
+  assert.ok(photo.url.includes('Zyxwulf_Qarrabi_1.jpg')); assert.ok(files.project.full.text.includes(photo.name) && files.project.full.text.includes(lonePhoto.name));   // so the names are there to be lost
+  for (const doc of [free('project'), still('project')]) {
+    const [, attached, lone] = doc.project.assets, there = `/models/${pid}/${photo.id}.jpg`;
+    assert.deepEqual([attached.id, attached.name, attached.url, attached.transform.scale], [photo.id, `${photo.id}.jpg`, there, 0.5]);
+    assert.deepEqual([lone.id, lone.name, lone.url], [lonePhoto.id, `${lonePhoto.id}.png`, lonePhoto.url]);   // the author is known nowhere else any more
+    assert.deepEqual(doc.contributions.find((c) => c.id === notes.reply.id).links, [{ kind: 'image', asset: photo.id, url: there, title: `${photo.id}.jpg` }]);
+    assert.deepEqual(doc.contributions.find((c) => c.id === notes.orphan.id).links, [{ kind: 'image', asset: lost.id, url: `/models/${pid}/${lost.id}.png`, title: `${lost.id}.png` }]);   // removed since
+  }
+  for (const graph of [free('edm')['@graph'], still('edm')['@graph']]) {
+    assert.deepEqual(graph.filter((n) => n['@id'] === `${base}/models/${pid}/${photo.id}.jpg`).map((n) => n['dc:title']), [`${photo.id}.jpg`, `${photo.id}.jpg`]);   // as a thing of the room and as a link
+    assert.deepEqual(graph.find((n) => n['@id'].endsWith(`${notes.reply.id}#aggregation`))['edm:hasView'], [`${base}/models/${pid}/${photo.id}.jpg`]);
+  }
+  for (const steps of [free('steps').steps, still('steps').steps]) {
+    assert.deepEqual(steps.filter((s) => [photo.id, lonePhoto.id, lost.id].includes(s.item)).map((s) => [s.kind, (s.after || s.before).name]), [['add', `${photo.id}.jpg`], ['add', `${lonePhoto.id}.png`], ['add', `${lost.id}.png`], ['move', `${lost.id}.png`], ['remove', `${lost.id}.png`]]);
+    assert.deepEqual(steps.filter((s) => s.item === kept.id).map((s) => [s.kind, (s.after || s.before).name]), [['add', `${kept.id}.png`], ['move', `${kept.id}.png`], ['remove', `${kept.id}.png`]]);
+    assert.deepEqual(steps.find((s) => s.kind === 'end').state.map((s) => s.name), ['chair P2.obj', `${photo.id}.jpg`, `${lonePhoto.id}.png`]);
+  }
+});
+
 test('one person has one code in the whole file of all projects', () => {
   const doc = free('all');
   assert.equal(doc.form, 'voice-free'); assert.equal(doc.schema, 'glossy-xr/all/voice-free/0.1');
@@ -265,12 +306,13 @@ test('the session log says who by a code and keeps what happened', () => {
 
 test('the steps keep what happened to the room, a removed model included', () => {
   const { form, steps, last } = free('steps');
-  assert.equal(form, 'voice-free'); assert.equal(last, 5);
-  assert.deepEqual(steps.map((s) => [s.n, s.kind]), [[1, 'add'], [2, 'add'], [3, 'heard'], [4, 'move'], [5, 'remove']]);
+  assert.equal(form, 'voice-free'); assert.equal(last, 14);
+  assert.deepEqual(steps.slice(0, 5).map((s) => [s.n, s.kind]), [[1, 'add'], [2, 'add'], [3, 'heard'], [4, 'move'], [5, 'remove']]);
   assert.equal(steps[2].text, 'move the lamp please'); assert.deepEqual(steps[2].knew, { speaker: 'P2', heard_at: '(recording)', near: ['stove'], ray: [GAZE] });
   assert.equal(steps[3].item, model.id); assert.equal(steps[3].after.on, 'the chair of P2'); assert.deepEqual(steps[4].before.pos, [3, 0, 0]);
   const [header, ...rest] = lines(files.session.free.text);
-  assert.deepEqual(header, { form: 'voice-free', session: SESSION, wearer: 'P2', clock: 'page', eyes: HEAD }); assert.deepEqual(rest, steps);
+  assert.deepEqual(header, { form: 'voice-free', session: SESSION, wearer: 'P2', clock: 'page', eyes: HEAD }); assert.deepEqual(rest, steps.slice(0, 11));   // up to the session's end
+  assert.ok(files.steps.full.text.includes(ERASED));
 });
 
 test('the chat keeps its words and times, and the labels their answers', () => {
@@ -331,6 +373,8 @@ test('names: spelling, whole words, and what stays', () => {
   const p = vf.project({ name: 'x', script: null, assets: [{ name: 'film.webm', url: '/models/p/1/film.webm' }] });
   assert.equal(p.assets[0].url, '/models/p/1/film.webm'); assert.equal(p.assets[0].name, 'film.webm');
   assert.equal(vf.step({ n: 1, before: null, after: { name: 'film.webm' } }).after.name, 'film.webm');
+  // an image that was deleted for good is in the steps only
+  assert.deepEqual(vf.step({ n: 1, item: 'i9', after: { name: 'a.JPG (Somebody)' }, state: [{ name: 'a.JPG (Somebody)' }] }), { n: 1, item: 'i9', after: { name: 'i9.jpg' }, state: [{ name: '(image)' }] });
   assert.equal(vf.note(note('Ada', 5, { links: [{ kind: 'url', url: '/models/p/1/film.webm' }, { kind: 'url', url: '/api/projects/p/proposals/r1/audio' }, { kind: 'image', asset: 'a1' }] })).links.length, 2);
 });
 
