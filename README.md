@@ -166,15 +166,15 @@ The earlier ways remain as settings. *Wrist microphone*: a small microphone sits
 
 ### Counts by day
 
-`npm run report:counts` prints, for each day and in total, how many sittings there were, how many distinct names, and how many contributions. It reads the database itself, read-only, so it needs no running server and may run beside one.
+`npm run report:counts` prints, for each day and in total, how many sittings there were, how many distinct names, and how many contributions. It reads the database itself, so it needs no running server and may run beside one. It does not change the database file. SQLite may leave two helper files, `glossy.db-shm` and `glossy.db-wal`, beside a database that no server has open, so the folder must be writable; the next server that closes the database removes them.
 
 ```sh
 npm run report:counts -- --project <id> --from 2026-01-01 --to 2026-01-31
 ```
 
-Without `--project` it counts all projects together. `--from` and `--to` are both counted in. `--gap-minutes <n>` sets the silence that ends a sitting (30). `--utc` takes days in UTC; without it a day is a day in the local time of the computer that runs the script, and the output names the time zone. `--names` also prints the names. `--json` prints the same for a program. `--data <folder>` reads another data folder than the server's (`GLOSSY_DATA`, or `data/`). The script does not upgrade a database from an older version of the server; it says so and stops.
+Without `--project` it counts all projects together. `--from` and `--to` are both counted in. `--gap-minutes <n>` sets the silence that ends a sitting (30, at least 1). `--utc` takes days in UTC; without it a day is a day in the local time of the computer that runs the script, and the output names the time zone. `--names` also prints the names. `--json` prints the same for a program; npm adds lines of its own before it unless it is told not to: `npm run --silent report:counts -- --json`. `--data <folder>` reads another data folder than the server's (`GLOSSY_DATA`, or `data/`). The script does not upgrade a database from an older version of the server; it says so and stops.
 
-A sitting is meant to be one person's turn, but the log knows only page loads. The script takes the times at which a page was in VR, recorded or sent a spoken message, and joins them into one sitting while the silence between them is no longer than the gap. So a reload makes no second sitting, and a tab left open all day is not one long sitting. Two things split a sitting: another name on a note, and signs of another device, which are another browser string or use at the same moment. A page that somebody only opened, or in which they only listened outside VR, is no sitting.
+A sitting is meant to be one person's turn, but the log knows only page loads. The script takes the times at which a page was in VR, recorded or sent a spoken message, and joins them into one sitting while the silence between them is no longer than the gap. So a reload makes no second sitting, and a tab left open all day is not one long sitting. Two things split a sitting: another name on a note, and signs of another device, which are another browser string or use at the same moment. A sitting is placed by the server's clock, also when the clock of the headset is wrong or is corrected in the middle. A page that somebody only opened, or in which they only listened outside VR, is no sitting.
 
 | Field | |
 |---|---|
@@ -190,7 +190,7 @@ A sitting is meant to be one person's turn, but the log knows only page loads. T
 
 The JSON holds these fields for each of `days` (with `day`; a day on which nothing happened is absent) and for `total`, beside `schema`, `project` (`null` for all), `projects` (how many), `from`, `to`, `clock` (`local` or `utc`), `timeZone`, `gapMinutes` and `limits`.
 
-What the counts cannot tell, which the output also says (`limits`): two people who typed one name count as one name, and as one sitting when they follow each other within the gap on the same kind of device. One person who typed two names counts as two names and two sittings. Two headsets of one model look the same in the log, so they are told apart only when both are in use at the same moment or their notes carry different names. Somebody who left no note has no name, and their turn joins the sitting beside it when that is within the gap. Spoken messages to the laptop and a program's steps are not contributions, and erased notes are not in the data.
+What the counts cannot tell, which the output also says (`limits`): two people who typed one name count as one name, and as one sitting when they follow each other within the gap on the same kind of device. One person who typed two names counts as two names and two sittings. Two headsets of one model look the same in the log, so they are told apart only when both are in use at the same moment or their notes carry different names. Somebody who left no note has no name, and their turn joins the sitting beside it when that is within the gap. Spoken messages to the laptop and a program's steps are not contributions, and erased notes are not in the data; a reply to an erased note counts as a note. Lines of the log that reach the server late, such as the last ones before a headset falls asleep, are put back in their place by the clock of the page. When every line since the page opened, or since its clock was changed, came late, they count at the time they came.
 
 ## Steps and undo
 

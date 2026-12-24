@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { openDb } from '../../server/db.js';
 
-const SCRIPT = fileURLToPath(new URL('../../scripts/counts-report.mjs', import.meta.url));
+const ROOT = fileURLToPath(new URL('../..', import.meta.url)), SCRIPT = path.join(ROOT, 'scripts/counts-report.mjs');
 const MIN = 60000, ZONE = 'Europe/Istanbul';
 const ms = (at) => Date.parse(`${at}:00+03:00`);              // '2026-01-05T10:00', on a clock in that zone
 const HEADSET = 'made-up headset', LAPTOP = 'made-up laptop';
@@ -19,25 +19,34 @@ function store() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-counts-'));
   const db = openDb(dir), project = db.projects.create({ name: 'room' }).id;
   let n = 0;
+  const opened = new Map();                                   // session → when it opened: the page's running time goes on over several calls
   const s = {
     dir, db, project,
     note: (author, at, more = {}) => db.annotations.create(more.project || project, { author, x: 0, y: 0, z: 0, audioUrl: '/audio/none.webm', consent: true, createdAt: new Date(at).toISOString(), ...more }),
     /**
      * A page load in VR from `start` for `minutes`, with a reading each minute. `says` is [minute, name, more] for each
-     * note. `ahead` is how far the page's clock is ahead of the server's. `closed` is when the tab went away, in minutes.
+     * note. `ahead` is how far the page's clock is ahead of the server's: a number, or a function of the minute. `closed` is
+     * when the tab went away, in minutes. `asleep` is [from, to, held]: the headset slept between
+     * those minutes, the page's running time stood still, and what was logged from minute `held` on was sent when it woke. `more` is [minute, kind] for
+     * other events.
      */
-    load: (start, minutes, says = [], { ua = HEADSET, vr = true, ahead = 0, closed = minutes, session = `load${++n}`, into = project } = {}) => {
+    load: (start, minutes, says = [], { ua = HEADSET, vr = true, ahead = 0, closed = minutes, session = `load${++n}`, into = project, asleep = null, more = [] } = {}) => {
       const from = ms(start), events = [];
-      const ev = (minute, kind, data = {}) => events.push({ t: minute * MIN, at: from + minute * MIN + ahead, kind, data });
+      if (!opened.has(session)) opened.set(session, from);
+      const off = (minute) => (typeof ahead === 'function' ? ahead(minute) : ahead);
+      const slept = (minute) => (asleep && minute >= asleep[1] ? asleep[1] - asleep[0] : 0);
+      const held = (minute) => (asleep && minute >= asleep[2] && minute < asleep[1] ? asleep[1] : minute);
+      const ev = (minute, kind, data = {}) => events.push({ t: from - opened.get(session) + (minute - slept(minute)) * MIN, at: from + minute * MIN + off(minute), received: from + held(minute) * MIN + 1000, kind, data });
       if (ua) ev(0, 'session:start', { ua });
       if (vr) { ev(0, 'xr:start'); for (let m = 0; m <= minutes; m++) ev(m, 'stats', { presenting: true, fps: 72 }); }
       const made = says.map(([minute, author, more]) => { const a = s.note(author, from + minute * MIN, { project: into, ...more }); ev(minute, 'record:saved', { id: a.id }); return a; });
+      for (const [minute, kind] of more) ev(minute, kind);
       if (vr) ev(closed, 'xr:end');
       ev(closed, 'session:end');
       const put = new DatabaseSync(path.join(dir, 'glossy.db'));   // db.events.add stamps the time of this run
       const q = put.prepare('INSERT INTO events (project_id, session, t, at, received, kind, data) VALUES (?, ?, ?, ?, ?, ?, ?)');
       put.exec('BEGIN');
-      for (const e of events.sort((a, b) => a.t - b.t)) q.run(into, session, e.t, new Date(e.at).toISOString(), new Date(e.at - ahead + 1000).toISOString(), e.kind, JSON.stringify(e.data));
+      for (const e of events.sort((a, b) => a.t - b.t)) q.run(into, session, e.t, new Date(e.at).toISOString(), new Date(e.received).toISOString(), e.kind, JSON.stringify(e.data));
       put.exec('COMMIT'); put.close();
       return made;
     },
@@ -83,6 +92,42 @@ test('one name twice on a day makes two sittings when the time between is longer
   assert.equal(s.json('--gap-minutes', '31').total.sittings, 1);
 });
 
+test('each way of using a page makes a sitting by itself, and opening it or listening does not', () => {
+  for (const [kind, sittings] of [['xr:start', 1], ['stats', 1], ['record:start', 1], ['record:saved', 1], ['chat:sent', 1], ['play:start', 0], ['project:open', 0]]) {
+    const s = store();
+    s.load('2026-01-05T10:00', 5, [], { vr: false, more: [[2, kind]] });
+    assert.deepEqual([kind, ...pick(s.json().total, 'sittings', 'unusedPageLoads')], [kind, sittings, 1 - sittings]);
+  }
+});
+
+test('a sitting takes the name and the browser of a page load that joins it', () => {
+  const name = store();
+  name.load('2026-01-05T10:00', 5);
+  name.load('2026-01-05T10:06', 5, [[2, 'Ada']]);
+  name.load('2026-01-05T10:12', 5, [[2, 'Bo']]);
+  assert.deepEqual(pick(name.json().total, 'sittings', 'unnamedSittings'), [2, 0]);
+  const browser = store();
+  browser.load('2026-01-05T10:00', 5, [], { ua: null });
+  browser.load('2026-01-05T10:06', 5, [], { ua: HEADSET });
+  browser.load('2026-01-05T10:12', 5, [], { ua: LAPTOP });
+  assert.equal(browser.json().total.sittings, 2);
+});
+
+test('a page load goes to the sitting of its own name before one without a name', () => {
+  const s = store();
+  s.load('2026-01-05T10:00', 20, [[2, 'Ada']]);
+  s.load('2026-01-05T10:05', 20);                             // somebody else, at the same time, who left no note
+  s.load('2026-01-05T10:26', 5, [[2, 'Ada']]);
+  assert.deepEqual(pick(s.json().total, 'sittings', 'unnamedSittings'), [2, 1]);
+});
+
+test('page loads that seem to overlap by a few seconds are one device', () => {
+  const s = store();
+  s.load('2026-01-05T10:00', 10, [], { more: [[10 + 3 / 60, 'stats']] });
+  s.load('2026-01-05T10:10', 10);
+  assert.equal(s.json().total.sittings, 1);
+});
+
 test('a tab left open: its closing hours later is no use of it, and a second turn in it is a second sitting', () => {
   const s = store();
   s.load('2026-01-05T10:00', 10, [[2, 'Ada']], { closed: 200 });
@@ -120,9 +165,36 @@ test('a page whose clock is wrong is placed by the server\'s clock', () => {
   assert.deepEqual(r.days.map((d) => [d.day, d.sittings, d.contributions]), [['2026-01-05', 1, 2]]);
 });
 
+test('a page whose clock is corrected in the middle of a turn is one sitting on the right day', () => {
+  const YEARS = ms('2026-01-05T10:00') - ms('2020-01-01T10:00');
+  for (const [what, ahead] of [['forward', (m) => (m < 5 ? -60 * MIN : 0)], ['back', (m) => (m < 5 ? 60 * MIN : 0)], ['from 2020', (m) => (m < 1 ? -YEARS : 0)]]) {
+    const s = store();
+    s.load('2026-01-05T10:00', 10, [[7, 'Ada']], { ahead });
+    const r = s.json();
+    assert.deepEqual([what, r.days.map((d) => pick(d, 'day', 'sittings', 'unnamedSittings'))], [what, [['2026-01-05', 1, 0]]]);
+  }
+});
+
+test('lines that reach the server late count when they were logged', () => {
+  const asleep = store();                                     // the last two readings before the headset slept arrive when it wakes, three hours later
+  asleep.load('2026-01-05T10:00', 10, [[2, 'Ada']], { asleep: [10, 190, 9], closed: 191 });
+  assert.equal(asleep.json().total.sittings, 1);
+  const lost = store();                                       // the connection came back after a day; what was logged from minute 5 on came then
+  const day = 24 * 60 * MIN;
+  lost.load('2026-01-05T10:00', 10, [[2, 'Ada']]);
+  const put = new DatabaseSync(path.join(lost.dir, 'glossy.db'));
+  put.prepare('UPDATE events SET received = ? WHERE t >= ?').run(new Date(ms('2026-01-05T10:00') + day).toISOString(), 5 * MIN);
+  put.close();
+  assert.deepEqual(lost.json().days.map((d) => pick(d, 'day', 'sittings')), [['2026-01-05', 1]]);
+});
+
 test('one name typed in two cases, or with spaces round it, counts once', () => {
   const s = store();
   s.load('2026-01-05T10:00', 10, [[2, 'Işıl Ada'], [4, ' IŞIL ADA '], [6, 'ışıl ada']]);
+  const marks = store();                                      // İ in lower case is i and a separate dot; é is one sign or two
+  marks.load('2026-01-05T10:00', 10, [[2, 'İpek'], [3, 'i\u0307pek'], [4, 'ipek']]);
+  marks.load('2026-01-05T11:00', 10, [[2, 'Ren\u00e9'], [3, 'Rene\u0301']]);
+  assert.deepEqual(pick(marks.json().total, 'sittings', 'names'), [2, 2]);
   assert.deepEqual(pick(s.json().total, 'sittings', 'names', 'contributions'), [1, 1, 3]);
 });
 
@@ -194,6 +266,23 @@ test('names are printed only with --names, and never one that is on withdrawn no
   assert.doesNotMatch(s.run('--names', '--json').stdout, /Bo/);
 });
 
+test('a name is shown as it was first typed, also over several projects', () => {
+  const s = store(), later = s.db.projects.create({ name: 'later' }).id;
+  for (const [first, second] of [[s.project, later], [later, s.project]]) {
+    const at = first === later ? '2026-01-05' : '2026-01-06';
+    s.note('ada', ms(`${at}T10:00`), { project: first });
+    s.note('ADA', ms(`${at}T11:00`), { project: second });
+  }
+  assert.deepEqual(s.json('--names').days.map((d) => d.nameList), [['ada'], ['ada']]);
+});
+
+test('the JSON is clean when npm is told to be silent, as the README says', () => {
+  const s = store();
+  assert.match(fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8'), /`npm run --silent report:counts -- --json`/);
+  const r = spawnSync('npm', ['run', '--silent', 'report:counts', '--', '--json', '--data', s.dir], { cwd: ROOT, encoding: 'utf8' });
+  assert.equal(JSON.parse(r.stdout).total.sittings, 0);
+});
+
 test('a log longer than one read of the store is read to its end', () => {
   const s = store();
   s.db.events.add(s.project, 'long', Array.from({ length: 20001 }, (_, t) => ({ t, at: new Date(ms('2026-01-04T10:00') + t).toISOString(), kind: 'move' })));
@@ -201,7 +290,7 @@ test('a log longer than one read of the store is read to its end', () => {
   assert.equal(s.json('--from', '2026-01-05', '--to', '2026-01-05').total.sittings, 1);
 });
 
-test('the report writes nothing: an older database is refused and stays as it is, and a missing one is not made', () => {
+test('the report leaves the database file as it is: an older one is refused, and a missing one is not made', () => {
   const s = store();
   s.db.close();
   const file = path.join(s.dir, 'glossy.db'), old = new DatabaseSync(file);
@@ -212,6 +301,12 @@ test('the report writes nothing: an older database is refused and stays as it is
   assert.equal(r.status, 1);
   assert.match(r.stderr, /from an older version of the server \(no such column: a\.asset_id\)/);
   assert.ok(before.equals(fs.readFileSync(file)));
+  const other = store();                                      // SQLite words a missing column in two ways
+  other.db.close();
+  const less = new DatabaseSync(path.join(other.dir, 'glossy.db'));
+  less.exec('ALTER TABLE steps DROP COLUMN extra');
+  less.close();
+  assert.match(other.run().stderr, /from an older version of the server \(table steps has no column named extra\)/);
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-counts-'));
   const none = s.run('--data', empty);
   assert.equal(none.status, 1);
@@ -219,9 +314,37 @@ test('the report writes nothing: an older database is refused and stays as it is
   assert.deepEqual(fs.readdirSync(empty), []);
 });
 
+test('beside a closed database only the two helper files of SQLite appear, and a folder that cannot be written is named', { skip: process.getuid?.() === 0 && 'root may write anywhere' }, () => {
+  const s = store(), file = path.join(s.dir, 'glossy.db');
+  s.load('2026-01-05T10:00', 5, [[2, 'Ada']]);
+  s.db.close();
+  const before = fs.readFileSync(file);
+  assert.deepEqual(fs.readdirSync(s.dir), ['glossy.db']);
+  fs.chmodSync(s.dir, 0o555);
+  const r = s.run();
+  fs.chmodSync(s.dir, 0o755);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /needs to put two helper files, glossy\.db-shm and glossy\.db-wal, beside it, and .* cannot be written/);
+  assert.equal(s.json().total.sittings, 1);
+  assert.deepEqual(fs.readdirSync(s.dir).filter((f) => !/^glossy\.db(-shm|-wal)?$/.test(f)), []);
+  assert.ok(before.equals(fs.readFileSync(file)));
+});
+
+test('a damaged row stops the report, and the message does not show what is stored', () => {
+  for (const sql of [`UPDATE annotations SET created_at = 'secret'`, `UPDATE events SET at = 'secret'`, `UPDATE assets SET transform = '{secret'`]) {
+    const s = store();
+    s.load('2026-01-05T10:00', 5, [[2, 'Ada']]);
+    s.db.assets.create(s.project, { url: '/models/x', type: 'obj', name: 'x' });
+    const put = new DatabaseSync(path.join(s.dir, 'glossy.db'));
+    put.exec(sql); put.close();
+    const r = s.run('--utc');
+    assert.deepEqual([sql, r.status, r.stdout, r.stderr], [sql, 1, '', 'a row of the database is damaged, so nothing was counted\n']);
+  }
+});
+
 test('an option that cannot be read is an error, not a wrong count', () => {
   const s = store();
-  for (const [args, message] of [[['--from', '2026-02-30'], /--from must be a day/], [['--gap-minutes', 'x'], /--gap-minutes must be a number/], [['--from', '2026-01-02', '--to', '2026-01-01'], /--from is after --to/], [['--project', 'nope'], /no project nope/], [['--form', '2026-01-01'], /--form/]]) {
+  for (const [args, message] of [[['--from', '2026-02-30'], /--from must be a day/], [['--gap-minutes', 'x'], /--gap-minutes must be a number/], [['--gap-minutes', '0'], /at least 1/], [['--project', ''], /--project is empty/], [['--data', ''], /--data is empty/], [['--from', '2026-01-02', '--to', '2026-01-01'], /--from is after --to/], [['--project', 'nope'], /no project nope/], [['--form', '2026-01-01'], /--form/]]) {
     const r = s.run(...args);
     assert.equal(r.status, 1, args.join(' '));
     assert.match(r.stderr, message);

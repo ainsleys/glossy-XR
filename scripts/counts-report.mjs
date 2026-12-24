@@ -12,21 +12,29 @@
 // name (`record:saved` holds the note's id, and the note holds the name). Stretches are then joined into one sitting when
 // they follow each other within the gap and the data does not show two devices or two names: the browser strings do not
 // differ, the names do not differ, and they do not overlap.
+//
+// Which clock. A stored event has the page's date (`at`), the page's running time (`t`) and the moment it reached the
+// server (`received`). The date may be wrong, or be corrected while the page is open. The moment of arrival may be hours
+// late: a headset that falls asleep sends its last lines when it wakes. So the date is used, corrected by the event that
+// arrived fastest, and the correction is taken anew wherever the date and the running time part: there the headset slept or
+// its date was changed.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openDb } from '../server/db.js';
 
-const IN_USE = new Set(['xr:start', 'stats', 'record:start', 'record:start-unseen', 'record:saved', 'chat:sent']);   // the page logs `stats` only in VR or while it records
-const OVERLAP_MS = 5000;                                     // two page loads of one device may seem to overlap by this much: their clocks are matched to the server's through a batched post
+const IN_USE = new Set(['xr:start', 'stats', 'record:start', 'record:saved', 'chat:sent']);   // the page logs `stats` only in VR or while it records
+const OVERLAP_MS = 5000;                                     // two page loads of one device may seem to overlap by this much: a page posts its lines every two seconds, and its clock is matched to the server's by them
+const CLOCK_MS = 5000;                                       // the date and the running time of a page part by more than this: it slept, or its date was changed
 const COLUMNS = ['sittings', 'names', 'contributions', 'replies', 'withdrawn'];
 const LIMITS = [
   'Two people who typed one name count as one name, and as one sitting when they follow each other within the gap on the same kind of device.',
   'One person who typed two names counts as two names and as two sittings.',
   'Two headsets of one model look the same in the log. They count as two sittings only when both are in use at the same moment or the notes carry different names.',
   'Somebody who left no note has no name here. Their turn joins the sitting beside it when that is within the gap.',
-  'Spoken messages to the laptop and the steps of a program are not contributions. Erased notes are not in the data.',
+  'Spoken messages to the laptop and the steps of a program are not contributions. Erased notes are not in the data, and a reply to an erased note counts as a note.',
+  'Lines of the log that reach the server late are put back in their place by the clock of the page. When every line since the page opened, or since its clock was changed, came late, they count at the time they came.',
 ];
 
 const fail = (message) => { console.error(message); process.exit(1); };
@@ -37,65 +45,82 @@ try {
     utc: { type: 'boolean', default: false }, names: { type: 'boolean', default: false }, json: { type: 'boolean', default: false },
   } }).values;
 } catch (err) { fail(err.message); }
+for (const k of ['project', 'data']) if (args[k] !== undefined && !args[k].trim()) fail(`--${k} is empty`);
 for (const k of ['from', 'to']) {
   const d = args[k];
   if (d !== undefined && !(/^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().startsWith(d))) fail(`--${k} must be a day such as 2026-01-31`);
 }
 if (args.from && args.to && args.from > args.to) fail('--from is after --to');
-if (!/^\d+(\.\d+)?$/.test(args['gap-minutes'])) fail('--gap-minutes must be a number of minutes');
+if (!/^\d+(\.\d+)?$/.test(args['gap-minutes']) || Number(args['gap-minutes']) < 1) fail('--gap-minutes must be a number of minutes, at least 1');
 const gapMinutes = Number(args['gap-minutes']), GAP_MS = gapMinutes * 60000;
 
 const dataDir = path.resolve(args.data || process.env.GLOSSY_DATA || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data'));
 if (!fs.existsSync(path.join(dataDir, 'glossy.db'))) fail(`no database in ${dataDir}`);
 let db;
 try { db = openDb(dataDir, { readOnly: true }); } catch (err) {
-  fail(/no such (table|column)/.test(err.message) ? `this database is from an older version of the server (${err.message}). Start this version of the server on it once, or on a copy, and ask again` : `cannot read the database: ${err.message}`);
+  if (/readonly database|unable to open/.test(err.message)) fail(`cannot read the database: SQLite needs to put two helper files, glossy.db-shm and glossy.db-wal, beside it, and ${dataDir} cannot be written. Copy the folder to a place that can be, and ask again with --data`);
+  fail(/no such (table|column)|has no column/.test(err.message) ? `this database is from an older version of the server (${err.message}). Start this version of the server on it once, or on a copy, and ask again` : `cannot read the database: ${err.message}`);
 }
 
 const two = (n) => String(n).padStart(2, '0');
 const dayOf = (ms) => { const d = new Date(ms); return args.utc ? d.toISOString().slice(0, 10) : `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`; };
 const inRange = (day) => (!args.from || day >= args.from) && (!args.to || day <= args.to);
-const nameKey = (name) => name.trim().normalize('NFC').toUpperCase().replace(/İ/g, 'I');   // upper case also joins ı with i and ß with ss
+const nameKey = (name) => name.trim().toUpperCase().normalize('NFC').replace(/İ/g, 'I');   // upper case also joins ı with i and ß with ss
 
-const allProjects = db.projects.list();
-const projects = args.project ? allProjects.filter((p) => p.id === args.project) : allProjects;
-if (args.project && !projects.length) fail(`no project ${args.project}`);
-
-const notes = projects.flatMap((p) => db.annotations.list(p.id)).map((a) => ({ id: a.id, at: Date.parse(a.createdAt), name: a.author.trim(), key: nameKey(a.author), consent: a.consent, reply: !!a.parent }));
-const keyOf = new Map(notes.map((n) => [n.id, n.key]));
-
-// Page loads, each once: a page that changes project logs into both under one session id, and only the first has its `session:start`.
-const loads = new Map(), saved = new Set();
-for (const p of projects) {
-  for (let after = 0, page; (page = db.events.list(p.id, { after })).length; after = page.at(-1).id) {
-    for (const e of page) {
-      if (e.session === 'server') continue;                  // the server's own events
-      if (!loads.has(e.session)) loads.set(e.session, { session: e.session, late: Infinity, first: Infinity, use: [] });
-      const l = loads.get(e.session), at = Date.parse(e.at);
-      l.late = Math.min(l.late, Date.parse(e.received) - at);   // how far the page's clock is behind the server's: the event that arrived fastest says it best
-      l.first = Math.min(l.first, at);
-      if (IN_USE.has(e.kind)) l.use.push({ at, key: (e.kind === 'record:saved' && keyOf.get(e.data?.id)) || null });
-      if (e.kind === 'record:saved') saved.add(e.data?.id);
+const time = (iso) => { const at = Date.parse(iso); if (Number.isNaN(at)) throw new Error('not a time'); return at; };
+/** Everything the counts need, read from the store in one go. */
+function read() {
+  const all = db.projects.list(), projects = args.project ? all.filter((p) => p.id === args.project) : all;
+  if (args.project && !projects.length) fail(`no project ${args.project}`);
+  const notes = projects.flatMap((p) => db.annotations.list(p.id)).map((a) => ({ id: a.id, at: time(a.createdAt), name: a.author.trim(), key: nameKey(a.author), consent: a.consent, reply: !!a.parent })).sort((a, b) => a.at - b.at);
+  const keyOf = new Map(notes.map((n) => [n.id, n.key]));
+  // Page loads, each once: a page that changes project logs into both under one session id, and only the first has its `session:start`.
+  const loads = new Map(), saved = new Set();
+  for (const p of projects) {
+    for (let after = 0, page; (page = db.events.list(p.id, { after })).length; after = page.at(-1).id) {
+      for (const e of page) {
+        if (e.session === 'server') continue;                // the server's own events
+        if (!loads.has(e.session)) loads.set(e.session, { events: [] });
+        loads.get(e.session).events.push({ t: e.t, date: time(e.at), received: time(e.received), used: IN_USE.has(e.kind), key: (e.kind === 'record:saved' && keyOf.get(e.data?.id)) || null });
+        if (e.kind === 'record:saved') saved.add(e.data?.id);
+      }
     }
   }
+  for (const p of all) for (const s of db.events.sessions(p.id)) if (s.ua && loads.has(s.session)) loads.get(s.session).ua = s.ua;
+  db.close();
+  return { projects, notes, loads, saved };
 }
-for (const p of allProjects) for (const s of db.events.sessions(p.id)) if (s.ua && loads.has(s.session)) loads.get(s.session).ua = s.ua;
-db.close();
+let stored;
+try { stored = read(); } catch (err) {                       // the error itself may quote what is stored, so it is not printed
+  fail(err.code === 'ERR_SQLITE_ERROR' ? `cannot read the database: ${err.message}` : 'a row of the database is damaged, so nothing was counted');
+}
+const { projects, notes, loads, saved } = stored;
+
+// Every event gets `at`, on the server's clock like the notes.
+for (const l of loads.values()) {
+  let run = null, last = null;                               // a run: the events between two breaks of the page's clock
+  for (const e of l.events.sort((a, b) => a.t - b.t)) {
+    if (!last || Math.abs((e.date - last.date) - (e.t - last.t)) > CLOCK_MS) run = { behind: Infinity };
+    run.behind = Math.min(run.behind, e.received - e.date);
+    e.run = run; last = e;
+  }
+  for (const e of l.events) e.at = e.date + e.run.behind;
+  l.use = l.events.filter((e) => e.used).sort((a, b) => a.at - b.at);
+}
 
 const stretches = [];
 for (const l of loads.values()) {
   let cur = null;
-  for (const e of l.use.sort((a, b) => a.at - b.at)) {
-    const at = e.at + l.late;                                // on the server's clock, like the notes
-    if (!cur || at - cur.end > GAP_MS || (e.key && cur.key && e.key !== cur.key)) stretches.push(cur = { start: at, end: at, key: null, ua: l.ua });
-    cur.end = at; cur.key ||= e.key;
+  for (const e of l.use) {
+    if (!cur || e.at - cur.end > GAP_MS || (e.key && cur.key && e.key !== cur.key)) stretches.push(cur = { start: e.at, end: e.at, key: null, ua: l.ua });
+    cur.end = e.at; cur.key ||= e.key;
   }
 }
 const sittings = [], differ = (a, b) => a && b && a !== b;
 for (const s of stretches.sort((a, b) => a.start - b.start)) {
   const on = sittings.filter((x) => s.start - x.end <= GAP_MS && s.start - x.end >= -OVERLAP_MS && !differ(x.ua, s.ua) && !differ(x.key, s.key))
     .sort((a, b) => (b.key === s.key) - (a.key === s.key) || b.end - a.end)[0];   // the same name first, then the latest
-  if (on) { on.end = Math.max(on.end, s.end); on.key ||= s.key; on.ua ||= s.ua; } else sittings.push(s);
+  if (on) { on.end = s.end; on.key ||= s.key; on.ua ||= s.ua; } else sittings.push(s);
 }
 
 const blank = () => ({ sittings: 0, names: 0, contributions: 0, replies: 0, withdrawn: 0, unnamedSittings: 0, unloggedNotes: 0, unusedPageLoads: 0 });
@@ -108,7 +133,7 @@ const count = (ms, fn) => {
   fn(days.get(day)); fn(total);
 };
 for (const s of sittings) count(s.start, ({ counts }) => { counts.sittings++; if (!s.key) counts.unnamedSittings++; });   // on the day it began
-for (const l of loads.values()) if (!l.use.length) count(l.first + l.late, ({ counts }) => { counts.unusedPageLoads++; });
+for (const l of loads.values()) if (!l.use.length) count(l.events[0].at, ({ counts }) => { counts.unusedPageLoads++; });
 for (const n of notes) count(n.at, (d) => { d.counts[!n.consent ? 'withdrawn' : n.reply ? 'replies' : 'contributions']++; if (!saved.has(n.id)) d.counts.unloggedNotes++; d.notes.push(n); });
 const row = ({ counts, notes: of }) => {
   const typed = new Map();                                   // key → the name as first typed, of notes that may be shown
