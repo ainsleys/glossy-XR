@@ -122,6 +122,25 @@ test('a name can never change a key, a number or the shape of a file', async () 
   }
 });
 
+test('a log line keeps every key that its kind is described with, but for those named here', async () => {
+  // Every key of the line in the list at the top of client/src/session-log.js: one that is added there fails here until it is in a line below.
+  const lines = {
+    'model:load': { asset: 'a1', type: 'obj', fetch: 1, parse: 2, index: 3, prepare: 95, draw: 4, total: 105, gap: 6, bytes: 7, vertices: 8, triangles: 9, meshes: 1, textures: 2, texture_max: 1024 },
+    'record:blocked': { reason: 'still stopping', via: 'pinch', error: 'none', held: true },
+    'record:late-start': { source: 'pinch', waitedMs: 180 },
+  }, gone = { 'record:late-start': ['waitedMs'] };                 // without movement: how long a hand held on
+  const told = fs.readFileSync(path.join(ROOT, 'client/src/session-log.js'), 'utf8').split('\n');
+  for (const [kind, data] of Object.entries(lines)) {
+    const keys = told.find((l) => l.startsWith(`//   ${kind} `)).match(/\{([^}]*)\}/)[1].replace(/'[^']*'/g, '').split(',').map((k) => /\w+/.exec(k)[0]);
+    assert.deepEqual(Object.keys(data).sort(), keys.sort(), `${kind}: the keys in client/src/session-log.js`);
+  }
+  const r = await room(); await r.log('s1', Object.entries(lines));
+  for (const query of [FREE, STILL]) {
+    const { events } = await r.get('/events', query);
+    assert.deepEqual(events.map((e) => [e.kind, e.data]), Object.entries(lines).map(([kind, data]) => [kind, Object.fromEntries(Object.entries(data).filter(([k]) => query === FREE || !gone[kind]?.includes(k)))]), query);
+  }
+});
+
 test('an id and what points to it stay whole, also for an author who is called like one', async () => {
   const r = await room(), chair = await r.asset('chair.obj'), note = await r.note('Ann Bee'), blocks = [chair.id, chair.url.split('/')[3], r.id, ...note.id.split('-')], sid = 'fade1234';
   for (const name of [...blocks, sid]) await r.note(name);

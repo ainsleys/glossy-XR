@@ -25,10 +25,10 @@ const OF_SESSION = keys('session started ended events ua visitor viewport href')
 // The session log. Not here, because each tells what a head or a hand did: input:*, move, pinch, record:start-unseen.
 const OF_EVENT = {
   'session:start': keys('ua visitor viewport href'), 'session:end': [], 'project:open': keys('id name assets'), 'xr:start': [], 'xr:end': [],
-  'model:load': keys('asset type fetch parse index draw total gap bytes vertices triangles meshes textures texture_max'),
+  'model:load': keys('asset type fetch parse index prepare draw total gap bytes vertices triangles meshes textures texture_max'),
   'fog:timeout': ['id'], 'fog:refused': keys('id why'), 'fog:splats': ['covered'], error: keys('message source'), 'consent:reset': ['project'],
   'mic:ready': ['via'], 'mic:error': ['error'], 'mic:ended': ['recording'], 'mic:settings': keys('echoCancellation noiseSuppression autoGainControl channelCount sampleRate labelKind agc'),
-  'record:start': keys('source question layer presenting'), 'record:late-start': ['source'], 'record:blocked': keys('reason via error'), 'record:end': keys('reason source durationMs'),
+  'record:start': keys('source question layer presenting'), 'record:late-start': ['source'], 'record:blocked': keys('reason via error held'), 'record:end': keys('reason source durationMs'),
   'record:saved': keys('id source durationMs quiet objectId reply question'), 'record:discarded': keys('reason source durationMs error'),
   'session-audio:start': keys('part t0 mime'), 'session-audio:lost': keys('part seq error'), 'transcribe:fallback': keys('id from to reason error'),
   'chat:open': [], 'chat:listen': ['via'], 'chat:sent': keys('id ms'), 'chat:received': ['id'], 'chat:discarded': keys('reason ms'), 'chat:cap': ['ms'],
