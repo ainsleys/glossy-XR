@@ -31,6 +31,7 @@ import { carry, isPlaced } from '../shared/transform.js';
 import { applyWords } from './words.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
+import { createOriginCheck, parseOrigins } from './origin.js';
 import { checkProposals, reviewOf, statsOf, labelOf, createCutter } from './proposals.js';
 import { fillGaps } from '../shared/hands-fill.js';
 
@@ -248,7 +249,28 @@ const server = http.createServer(app);
 // the server has just closed and see ECONNRESET.
 server.keepAliveTimeout = 65_000;
 server.headersTimeout = 66_000;
-const io = new SocketServer(server, { cors: { origin: true }, maxHttpBufferSize: 1e6 });
+
+// Requests from other websites are refused before anything is read or stored (server/origin.js).
+const { origins: named, bad: badOrigins } = parseOrigins(process.env.GLOSSY_ORIGINS);
+for (const o of badOrigins) console.warn(`GLOSSY_ORIGINS: ${JSON.stringify(o)} is ignored; an origin looks like https://glossy.example.org`);
+const originCheck = createOriginCheck({ named });
+const refusedBefore = new Set();
+function refusal(req) {
+  const why = originCheck.refusal(req);
+  if (!why) return null;
+  if (refusedBefore.size < 50 && !refusedBefore.has(why)) {           // each reason once, so a page that asks again and again does not fill the log
+    refusedBefore.add(why);
+    console.warn(`refused a request: ${JSON.stringify(why)}. If the page is meant to be reached that way, name its origin in GLOSSY_ORIGINS.`);
+  }
+  return `${why}; the server's GLOSSY_ORIGINS setting can name it`;
+}
+// allowRequest refuses the handshake of both transports. The cross-origin header alone would not: a browser does not ask for it before it opens a WebSocket.
+const io = new SocketServer(server, {
+  cors: { origin: (origin, cb) => cb(null, originCheck.known(origin)) },
+  allowRequest: (req, cb) => { const why = refusal(req); cb(why, !why); },
+  maxHttpBufferSize: 1e6,
+});
+app.use((req, res, next) => { const why = refusal(req); if (why) res.status(403).json({ error: why }); else next(); });
 
 app.use('/audio', express.static(AUDIO_DIR, { maxAge: '1h' }));
 // max-age 0: a re-uploaded file keeps its name, so browsers must revalidate (the ETag changes) instead of showing yesterday's model for a day
