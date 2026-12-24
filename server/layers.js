@@ -1,0 +1,82 @@
+// Time layers and perspectives: two kinds of named group in a project, to which its notes and its assets belong. A time
+// layer says when a thing is shown, a perspective from which side. Both are stored alike, so one set of functions serves
+// both. docs/SCHEMA.md, "Time layers and perspectives", describes the records.
+//
+// A note and an asset hold a list of ids for each kind. null: nobody has said. An empty list: somebody said "always".
+// Both mean that the thing always belongs, and they stay two different values.
+import { randomUUID } from 'node:crypto';
+
+/** What a request got wrong: a plain message for the answer, and its `status`. */
+export class LayerError extends Error { constructor(message, status = 400) { super(message); this.status = status; } }
+
+export const PER_PROJECT = 200, PER_THING = 50;   // of each kind
+
+export const json = (v) => (v === null || v === undefined ? null : JSON.stringify(v));
+export const parsed = (t) => (t === null || t === undefined ? null : JSON.parse(t));
+/** Whether two lists name the same groups, in any order. null and the empty list differ. */
+export const sameGroups = (a, b) => (a === null || b === null ? a === b : a.length === b.length && a.every((id) => b.includes(id)));
+
+/**
+ * The functions for one kind of group.
+ * @param {object} o
+ * @param {import('node:sqlite').DatabaseSync} o.db
+ * @param {<T>(fn: () => T) => T} o.tx runs fn in one transaction
+ * @param {(projectId: string) => void} o.touch marks the project as changed
+ * @param {'time_layers' | 'perspectives'} o.table also the name of the column with the list, on annotations and on assets
+ * @param {string} o.word what one is called in a message
+ * @param {{ key: string, column: string, read: (t: string | null) => any, write: (v: any) => string | null }} o.own the field that the other kind does not have
+ */
+export function createGroups({ db, tx, touch, table, word, own }) {
+  const using = (rows) => `SELECT COUNT(*) AS n FROM ${rows} t WHERE t.project_id = ?1 AND EXISTS (SELECT 1 FROM json_each(t.${table}) WHERE value = ?2)`;
+  const q = {
+    list: db.prepare(`SELECT * FROM ${table} WHERE project_id = ? ORDER BY sort, created_at, id`),
+    get: db.prepare(`SELECT * FROM ${table} WHERE id = ? AND project_id = ?`),
+    counts: db.prepare(`SELECT COUNT(*) AS n, COALESCE(MAX(sort), -1) + 1 AS next FROM ${table} WHERE project_id = ?`),
+    insert: db.prepare(`INSERT INTO ${table} (id, project_id, name, names, ${own.column}, sort, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
+    update: db.prepare(`UPDATE ${table} SET name = ?, names = ?, ${own.column} = ?, sort = ? WHERE id = ? AND project_id = ?`),
+    remove: db.prepare(`DELETE FROM ${table} WHERE id = ? AND project_id = ?`),
+    notes: db.prepare(using('annotations')),
+    assets: db.prepare(`${using('assets')} AND t.removed_at IS NULL`),
+    removedAssets: db.prepare(`${using('assets')} AND t.removed_at IS NOT NULL AND t.clearing_at IS NULL`),
+  };
+  const row = (r) => (r ? { id: r.id, project: r.project_id, name: r.name, names: parsed(r.names), [own.key]: own.read(r[own.column]), sort: r.sort } : null);
+  const groups = {
+    list: (projectId) => q.list.all(projectId).map(row),
+    get: (projectId, id) => row(q.get.get(id, projectId)),
+    /** Without `sort` the new one comes last. */
+    create: (projectId, g) => tx(() => {
+      const { n, next } = q.counts.get(projectId), id = randomUUID().slice(0, 8);
+      if (n >= PER_PROJECT) throw new LayerError(`a project may have at most ${PER_PROJECT} of these, and it has ${n}`);
+      q.insert.run(id, projectId, g.name, json(g.names), own.write(g[own.key]), g.sort ?? next, new Date().toISOString());
+      touch(projectId);
+      return groups.get(projectId, id);
+    }),
+    /** Changes the fields that `patch` has. Returns null when there is no such group. */
+    update: (projectId, id, patch) => {
+      const cur = groups.get(projectId, id);
+      if (!cur) return null;
+      const g = { ...cur, ...patch };
+      q.update.run(g.name, json(g.names), own.write(g[own.key]), g.sort, id, projectId);
+      touch(projectId);
+      return groups.get(projectId, id);
+    },
+    /** How many notes and assets belong to it. `removedAssets` are out of the room and kept, so they may come back. */
+    uses: (projectId, id) => ({ notes: q.notes.get(projectId, id).n, assets: q.assets.get(projectId, id).n, removedAssets: q.removedAssets.get(projectId, id).n }),
+    /** Deletes it unless something belongs to it. Returns null when there is no such group, else { deleted, uses }. */
+    remove: (projectId, id) => tx(() => {
+      if (!groups.get(projectId, id)) return null;
+      const uses = groups.uses(projectId, id), deleted = !Object.values(uses).some(Boolean);
+      if (deleted) { q.remove.run(id, projectId); touch(projectId); }
+      return { deleted, uses };
+    }),
+    /** The ids of a list that the project does not have. */
+    unknown: (projectId, ids) => (ids || []).filter((id) => !q.get.get(id, projectId)),
+    /** The list without the ids that the project does not have. When none is left the answer is null: an empty list would say "always", and nobody said that. */
+    known: (projectId, ids) => {
+      const kept = ids && ids.filter((id) => q.get.get(id, projectId));
+      return ids?.length && !kept.length ? null : kept;
+    },
+    word,
+  };
+  return groups;
+}

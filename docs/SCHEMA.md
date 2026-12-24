@@ -71,6 +71,8 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 | `period.from` | string | absent when unset | client, reviewer | Start of the period. |
 | `period.to` | string | absent when unset | client, reviewer | End of the period. |
 | `period.label` | string | absent when unset | client, reviewer | A name for the period. |
+| `timeLayers` | string[] | null when nobody has said | client, reviewer | The ids of the time layers the note belongs to. An empty array says "always". |
+| `perspectives` | string[] | null when nobody has said | client, reviewer | The ids of the perspectives the note belongs to. An empty array says "always". |
 
 ### Viewpoint and gesture
 
@@ -192,6 +194,8 @@ An asset is one file in the scene (`GET /api/projects/:id/assets`, or embedded i
 | `visible` | boolean | never | Whether the asset is shown. |
 | `on` | string | null when nothing was said | What the asset goes with, as the program that placed it says in a step: an id or a name of that program's, up to 200 characters. |
 | `relation` | string | null when nothing was said | How it goes with it, such as `on` or `beside`, up to 200 characters. |
+| `timeLayers` | string[] | null when nobody has said | As in the annotation record. |
+| `perspectives` | string[] | null when nobody has said | As in the annotation record. |
 | `options` | object | never | Per-asset options; `{}` for anything but an image. |
 | `options.mode` | string | absent except on an image | `plane`, or `sphere` for a 360 panorama. |
 
@@ -609,7 +613,7 @@ The names this document describes, checked against the code by `test/unit/schema
     "anchor.original", "anchor.original.x", "anchor.original.y", "anchor.original.z", "anchor.original.objectId",
     "anchor.original.by", "anchor.original.size", "anchor.original.background", "anchor.original.assetId",
     "nearObjects", "nearObjects[].objectId", "nearObjects[].angle", "nearObjects[].x", "nearObjects[].y", "nearObjects[].z", "nearObjects[].size", "nearObjects[].assetId",
-    "period", "period.from", "period.to", "period.label",
+    "period", "period.from", "period.to", "period.label", "timeLayers", "perspectives",
     "pose", "pose[].t", "pose[].p", "pose[].q", "poseSource",
     "hands", "hands.joints", "hands.rate", "hands.frames",
     "hands.frames[].t", "hands.frames[].l", "hands.frames[].r", "hands.frames[].lf", "hands.frames[].rf",
@@ -651,7 +655,7 @@ The names this document describes, checked against the code by `test/unit/schema
     "id", "project", "url", "type", "name", "sort", "createdAt",
     "transform", "transform.scale", "transform.rotX", "transform.rotY", "transform.rotZ",
     "transform.x", "transform.y", "transform.z", "transform.pointSize",
-    "visible", "options", "options.mode", "on", "relation"
+    "visible", "options", "options.mode", "on", "relation", "timeLayers", "perspectives"
   ],
   "step": [
     "n", "t", "at", "kind", "who", "request", "item", "before", "after", "undoes", "closes", "state", "cleared", "knew"
