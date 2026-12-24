@@ -69,10 +69,10 @@ test('layers and perspectives are listed, made, read at an address of their own,
 
 test('a layer or a perspective that cannot be read is refused with a reason, and nothing is stored', async () => {
   const r = await room(), long = 'x'.repeat(121);
-  const bad = [undefined, null, [], 'x', {}, { name: '' }, { name: '  ' }, { name: 5 }, { name: null }, { name: long }, { name: 'a', names: 'b' }, { name: 'a', names: [] }, { name: 'a', names: { turkish: 'b' } }, { name: 'a', names: { TR: 'b' } },
+  const bad = [undefined, null, [], 'x', {}, { name: '' }, { name: '  ' }, { name: 5 }, { name: null }, { name: long }, { name: 'a\0b' }, { name: 'a', names: 'b' }, { name: 'a', names: [] }, { name: 'a', names: { turkish: 'b' } }, { name: 'a', names: { TR: 'b' } }, { name: 'a', names: { 'pt-br': 'b' } }, { name: 'a', names: { 'pt_BR': 'b' } }, { name: 'a', names: { 'zh-hans': 'b' } }, { name: 'a', names: { 'pt-BR-': 'b' } },
     { name: 'a', names: { tr: '' } }, { name: 'a', names: { tr: 5 } }, { name: 'a', names: { tr: long } }, { name: 'a', names: Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`a${String.fromCharCode(97 + i)}`, 'b'])) },
     { name: 'a', sort: 1.5 }, { name: 'a', sort: '1' }, { name: 'a', sort: null }, { name: 'a', sort: 1e9 + 1 }, { name: 'a', sort: Number.MAX_SAFE_INTEGER }];
-  const own = { timeLayers: [{ name: 'a', period: 5 }, { name: 'a', period: 'soon' }], perspectives: [{ name: 'a', description: 5 }, { name: 'a', description: 'x'.repeat(2001) }] };
+  const own = { timeLayers: [5, 'soon', [], { from: { a: 1 } }, { form: '1950' }, { from: 'x'.repeat(61) }, { label: true }, { to: 'a\0' }].map((period) => ({ name: 'a', period })), perspectives: [{ name: 'a', description: 5 }, { name: 'a', description: 'x'.repeat(2001) }] };
   for (const [at, key] of KINDS) {
     const id = await r.make(at, 'stays'), was = (await r.on('GET', `${at}/${id}`)).body;
     for (const body of [...bad, ...own[key]]) {
@@ -190,6 +190,7 @@ test('a photograph is tied to its note at the upload or later, loses the tie whe
   assert.equal((await r.on('PATCH', `/assets/${b.id}`, { noteId: null })).body.noteId, null); await r.on('PATCH', `/assets/${b.id}`, { noteId: n.id });
   for (const bad of ['gone', foreign.id, 5, [n.id], '']) assert.equal((await r.on('PATCH', `/assets/${b.id}`, { noteId: bad })).status, 400, JSON.stringify(bad));
   assert.equal((await r.upload({ noteId: 'gone' })).status, 400); assert.equal((await r.assets()).length, 4);
+  for (const none of ['', 'null']) { const made = (await r.upload({ noteId: none })); assert.deepEqual([made.status, made.body.noteId], [201, null]); await r.on('DELETE', `/assets/${made.body.id}?purge=1`); }
   await r.on('DELETE', `/assets/${kept.id}`);
   const socket = io(base, { transports: ['websocket'] }), got = [];
   try {
@@ -213,4 +214,12 @@ test('the reduced exports do not name a withdrawn note as the note of a photogra
 test('the length of a new note is kept in whole milliseconds, and one that makes no sense is null', async () => {
   const r = await room();
   for (const [sent, want] of [['1234.5', 1235], ['900', 900], ['', null], ['soon', null], ['-5', null], ['1e999', null], ['0', null]]) assert.equal((await r.note({ durationMs: sent })).body.durationMs, want, sent);
+});
+
+test('a name may be given by script and region, a period by numbers, and a layer after the last possible one can be sent back as it is', async () => {
+  const r = await room(), names = { tr: 'Sabah', 'zh-Hans': 'x', 'pt-BR': 'Manh\u00e3', 'es-419': 'y', 'zh-Hant-TW': 'z' };
+  assert.deepEqual((await r.on('POST', '/time-layers', { name: 'Morning', names, period: { from: 1950, to: '1960', label: null } })).body.names, names);
+  assert.deepEqual((await r.on('GET', '/time-layers')).body[0].period, { from: '1950', to: '1960' });
+  await r.make('/time-layers', 'last', { sort: 1e9 }); const after = (await r.on('POST', '/time-layers', { name: 'after' })).body;
+  assert.equal(after.sort, 1e9); assert.equal((await r.on('PATCH', `/time-layers/${after.id}`, after)).status, 200); assert.deepEqual((await r.on('GET', '/time-layers')).body.map((g) => g.name), ['Morning', 'last', 'after']);
 });

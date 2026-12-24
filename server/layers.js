@@ -11,6 +11,8 @@ export class LayerError extends Error { constructor(message, status = 400) { sup
 
 export const PER_PROJECT = 200, PER_THING = 50;   // of each kind
 const NAME_MAX = 120, DESCRIPTION_MAX = 2000, LANGUAGES_MAX = 20, SORT_MAX = 1e9;
+/** A language: two or three small letters, then a script and a region when they matter (tr, zh-Hans, pt-BR), in this letter case only, so that one language is not named twice. */
+const LANGUAGE = /^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|\d{3}))?$/;
 
 export const json = (v) => (v === null || v === undefined ? null : JSON.stringify(v));
 export const parsed = (t) => (t === null || t === undefined ? null : JSON.parse(t));
@@ -37,7 +39,7 @@ export function parsePeriod(v) {
 }
 
 function text(v, field, max) {
-  if (typeof v !== 'string' || !v.trim() || v.trim().length > max) throw new LayerError(`${field} must be a text of 1 to ${max} characters`);
+  if (typeof v !== 'string' || !v.trim() || v.trim().length > max || v.includes('\0')) throw new LayerError(`${field} must be a text of 1 to ${max} characters`);
   return v.trim();
 }
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -47,8 +49,18 @@ function namesOf(v) {
   if (!isObject(v)) throw new LayerError('names must be an object of names by language, such as {"tr":"Sabah"}, or null');
   const entries = Object.entries(v);
   if (entries.length > LANGUAGES_MAX) throw new LayerError(`names may hold at most ${LANGUAGES_MAX} languages`);
-  for (const [code] of entries) if (!/^[a-z]{2,3}$/.test(code)) throw new LayerError(`names: "${code.slice(0, 20)}" is not an ISO language code such as en or tr`);
+  for (const [code] of entries) if (!LANGUAGE.test(code)) throw new LayerError(`names: "${code.slice(0, 20)}" is not a language code such as tr, zh-Hans or pt-BR`);
   return entries.length ? Object.fromEntries(entries.map(([code, name]) => [code, text(name, `names.${code}`, NAME_MAX)])) : null;
+}
+/** The period of a layer. Stricter than a note's, where a recording hangs on it: a key or a value that would be lost is refused. */
+function periodOf(v) {
+  if (v === null) return null;
+  if (!isObject(v)) throw new LayerError('period must be an object with from, to and label, or null');
+  for (const [k, x] of Object.entries(v)) {
+    if (!['from', 'to', 'label'].includes(k)) throw new LayerError(`period: it has from, to and label, and no "${k.slice(0, 20)}"`);
+    if (x !== null && !Number.isFinite(x) && (typeof x !== 'string' || x.trim().length > 60 || x.includes('\0'))) throw new LayerError(`period.${k} must be a text of at most 60 characters`);
+  }
+  return parsePeriod(v);
 }
 /** What a request says of a time layer or a perspective, checked. `whole`: it makes a new one, so it needs a name. */
 export function parseGroup(key, body, { whole = false } = {}) {
@@ -60,7 +72,7 @@ export function parseGroup(key, body, { whole = false } = {}) {
     if (!Number.isInteger(body.sort) || Math.abs(body.sort) > SORT_MAX) throw new LayerError(`sort must be a whole number of at most ${SORT_MAX} either way`);
     out.sort = body.sort;
   }
-  if (key === 'timeLayers' && body.period !== undefined) try { out.period = parsePeriod(body.period); } catch (e) { throw new LayerError(`period: ${e.message}`); }
+  if (key === 'timeLayers' && body.period !== undefined) out.period = periodOf(body.period);
   if (key === 'perspectives' && body.description !== undefined) out.description = body.description === null ? null : text(body.description, 'description', DESCRIPTION_MAX);
   return out;
 }
@@ -97,7 +109,7 @@ export function createGroups({ db, tx, touch, table, word, field, own }) {
     create: (projectId, g) => tx(() => {
       const { n, next } = q.counts.get(projectId), id = randomUUID().slice(0, 8);
       if (n >= PER_PROJECT) throw new LayerError(`a project may have at most ${PER_PROJECT} ${word}s`);
-      q.insert.run(id, projectId, g.name, json(g.names), own.write(g[own.key]), g.sort ?? next, new Date().toISOString());
+      q.insert.run(id, projectId, g.name, json(g.names), own.write(g[own.key]), g.sort ?? Math.min(next, SORT_MAX), new Date().toISOString());
       touch(projectId);
       return groups.get(projectId, id);
     }),

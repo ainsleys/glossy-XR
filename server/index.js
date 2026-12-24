@@ -534,9 +534,9 @@ app.get('/api/projects/:id/steps.jsonl', projectOr404, (req, res) => {
   res.type('application/x-ndjson').send(jsonLines(vf ? lines.map((l, i) => ({ ...(i ? {} : { form: formOf(req).name }), ...vf.step(l) })) : lines));   // the first line is the session's header
 });
 
-/** The note that an asset is tied to, as a request says it, checked: undefined when nothing was sent, null for none. */
+/** The note that an asset is tied to, as a request says it, checked: undefined when nothing was sent, null for none. A form has only texts, so there an empty one and `null` are none. */
 function noteIdOf(req) {
-  const v = req.body?.noteId;
+  const sent = req.body?.noteId, v = req.is('multipart/form-data') && ['', 'null'].includes(sent) ? null : sent;
   if (v === undefined || v === null) return v;
   if (typeof v !== 'string' || !db.annotations.get(req.params.id, v)) throw new LayerError('noteId must be the id of a note of this project, or null');
   return v;
