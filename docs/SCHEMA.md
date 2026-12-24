@@ -586,8 +586,8 @@ Three environment variables configure it:
 | `edm:WebResource`, each linked file | the link's `url` | For every link that has a `url` (photographs, documents and pages alike): `dc:title` (title, else the URL), `dc:type` `image` for a link of kind `image`, `edm:rights`. |
 | `ore:Aggregation`, each contribution | `/api/projects/<id>/annotations/<aid>#aggregation` | `edm:aggregatedCHO`, `edm:dataProvider`, `edm:provider`, `edm:rights`, `edm:ugc` `"true"` (a string), `edm:isShownBy` (the audio), `edm:isShownAt` (the clip in the scene, `/?project=<id>&focus=<aid>`), `edm:hasView` (the linked files, when any). |
 | `edm:TimeSpan`, one per distinct period | `/api/projects/<id>/export#timespan-<hash>`, 16 hex characters made from the text of `from`, `to` and `label`: the same period has the same address in every export of the project in the same form, also after other notes came or went. In a reduced form a label that holds a contributor's name is written with a code, so its address is another | `skos:prefLabel` (the label, else `from–to`), `edm:begin` and `edm:end` (`from` and `to`, when they are a year or a date), `skos:note` (any other text, as below). |
-| `edm:TimeSpan`, one per time layer | `/api/projects/<id>/time-layers/<layerId>` | `skos:prefLabel` (the name, and each of `names` tagged with its language), `edm:begin` and `edm:end` as above, `skos:note` (the period's label, and any text that is no year or date), `glossy:sort`. |
-| `skos:Concept`, one per perspective | `/api/projects/<id>/perspectives/<perspectiveId>` | `skos:prefLabel` as for a layer, `skos:note` (the description, when there is one), `glossy:sort`. |
+| `edm:TimeSpan`, one per time layer | `/api/projects/<id>/time-layers/<layerId>` | `skos:prefLabel` (the name, and each of `names` tagged with its language), `edm:begin` and `edm:end` as above, `skos:note` (the period's label, and any text that is no year or date), `glossy:sort`, `glossy:position`. |
+| `skos:Concept`, one per perspective | `/api/projects/<id>/perspectives/<perspectiveId>` | `skos:prefLabel` as for a layer, `skos:note` (the description, when there is one), `glossy:sort`, `glossy:position`. |
 
 A property with one value has the value itself, and one with several has a list.
 
@@ -605,7 +605,7 @@ A property with one value has the value itself, and one with several has a list.
 
 **Begin and end.** `edm:begin` and `edm:end` are written only for a year or a date with the year first, in digits: `1950`, `1950-06`, `1950-06-30`. Any other text, such as `after the war`, `1950s` or `30.06.1950`, goes into `skos:note` as `from: <text>` or `to: <text>`.
 
-**Order.** `glossy:sort` on a time layer and on a perspective is the record's `sort`: the order in which the project shows them. It claims nothing about time, because a project may show a later time first. So `edm:isNextInSequence`, which says that one time follows another, is not written.
+**Order.** `glossy:position` on a time layer and on a perspective is its place in the order in which the project shows them, counted from 0 for each of the two kinds, so that a reader who takes the file as a set keeps the order. `glossy:sort` is the record's `sort`, which two of them can share. The order claims nothing about time, because a project may show a later time first. So `edm:isNextInSequence`, which says that one time follows another, is not written.
 
 ### The glossy: namespace
 
@@ -729,7 +729,7 @@ No versioning rule has been written down before; this section records the practi
 - A file's kind is `dc:type` and not `edm:type`, in words of its own (`3D model`, `image`, `panorama`) and no longer `3D`, `IMAGE` or `VIDEO`.
 - The address of a period is made from its text and not from its number in the file.
 - The context says that `glossy:` is a prefix, so a JSON-LD 1.1 reader expands every `glossy:` term. Before, only the few with an entry of their own were expanded. The coordinates in `glossy:anchor` have an address too; they had none and were dropped.
-- New: the TimeSpan of a time layer, the Concept of a perspective, `dc:subject`, and under `glossy:` the terms `timeLayer`, `perspective`, `everyTimeLayer`, `everyPerspective` and `sort`.
+- New: the TimeSpan of a time layer, the Concept of a perspective, `dc:subject`, and under `glossy:` the terms `timeLayer`, `perspective`, `everyTimeLayer`, `everyPerspective`, `sort` and `position`.
 
 ## Field list
 

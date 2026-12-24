@@ -128,8 +128,8 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
 
   // the project's time layers and perspectives, also the ones that nothing uses
   const layerAt = (id) => abs(`/api/projects/${pid}/time-layers/${id}`), perspectiveAt = (id) => abs(`/api/projects/${pid}/perspectives/${id}`);
-  const layers = (project.timeLayers || []).map((l) => ({ '@id': layerAt(l.id), '@type': 'edm:TimeSpan', 'skos:prefLabel': labels(l), ...spanTimes(l.period, l.period?.label), 'glossy:sort': l.sort }));   // the order in which the project shows them, no claim about time
-  const perspectives = (project.perspectives || []).map((p) => ({ '@id': perspectiveAt(p.id), '@type': 'skos:Concept', 'skos:prefLabel': labels(p), ...(p.description ? { 'skos:note': p.description } : {}), 'glossy:sort': p.sort }));
+  const layers = (project.timeLayers || []).map((l, i) => ({ '@id': layerAt(l.id), '@type': 'edm:TimeSpan', 'skos:prefLabel': labels(l), ...spanTimes(l.period, l.period?.label), 'glossy:sort': l.sort, 'glossy:position': i }));   // the order in which the project shows them, no claim about time; the position tells it also where two have one sort
+  const perspectives = (project.perspectives || []).map((p, i) => ({ '@id': perspectiveAt(p.id), '@type': 'skos:Concept', 'skos:prefLabel': labels(p), ...(p.description ? { 'skos:note': p.description } : {}), 'glossy:sort': p.sort, 'glossy:position': i }));
   /** An empty list says that the thing always belongs; without a list nobody has said. A property without a value would be lost, so the first is said outright. */
   const always = (x) => ({ ...(x.timeLayers?.length === 0 ? { 'glossy:everyTimeLayer': true } : {}), ...(x.perspectives?.length === 0 ? { 'glossy:everyPerspective': true } : {}) });
 

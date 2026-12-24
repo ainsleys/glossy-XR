@@ -47,6 +47,7 @@ test('layers with one sort that were made at the same moment stay in the order o
     const project = db.projects.get(p); assert.deepEqual(project[key].map((g) => g.name), names); assert.deepEqual(db.projects.list().find((x) => x.id === p)[key].map((g) => g.name), names);
     const graph = toEdm(project, [], { base: 'http://h', provider: 'x', rights: 'y' })['@graph'];
     assert.deepEqual(graph.filter((n) => n['@id'].includes(`/${at}/`)).map((n) => n['skos:prefLabel']), names);
+    const asSet = graph.filter((n) => n['@id'].includes(`/${at}/`)).reverse().sort((a, b) => a['glossy:position'] - b['glossy:position']); assert.deepEqual(asSet.map((n) => n['skos:prefLabel']), names);   // for a reader that keeps no order of the list
   }
 });
 

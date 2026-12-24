@@ -76,11 +76,11 @@ test('EDM: a time layer is a TimeSpan and a perspective a Concept, at an address
   for (const edm of edms) {
     const graph = edm['@graph'], [morning, noon, evening] = layers;
     assert.deepEqual(layers.map((l) => node(graph, layerAt(l))), [
-      { '@id': layerAt(morning), '@type': 'edm:TimeSpan', 'skos:prefLabel': ['Morning', { '@value': 'Sabah', '@language': 'tr' }, { '@value': 'Ada', '@language': 'ada' }], 'edm:begin': '1950', 'edm:end': '1959-12-31', 'skos:note': 'the fifties of Ada', 'glossy:sort': 0 },
-      { '@id': layerAt(noon), '@type': 'edm:TimeSpan', 'skos:prefLabel': 'Ada', 'glossy:sort': 5 },
-      { '@id': layerAt(evening), '@type': 'edm:TimeSpan', 'skos:prefLabel': 'Evening', 'edm:end': '1960', 'skos:note': 'from: after the war', 'glossy:sort': 9 }]);
+      { '@id': layerAt(morning), '@type': 'edm:TimeSpan', 'skos:prefLabel': ['Morning', { '@value': 'Sabah', '@language': 'tr' }, { '@value': 'Ada', '@language': 'ada' }], 'edm:begin': '1950', 'edm:end': '1959-12-31', 'skos:note': 'the fifties of Ada', 'glossy:sort': 0, 'glossy:position': 0 },
+      { '@id': layerAt(noon), '@type': 'edm:TimeSpan', 'skos:prefLabel': 'Ada', 'glossy:sort': 5, 'glossy:position': 1 },
+      { '@id': layerAt(evening), '@type': 'edm:TimeSpan', 'skos:prefLabel': 'Evening', 'edm:end': '1960', 'skos:note': 'from: after the war', 'glossy:sort': 9, 'glossy:position': 2 }]);
     assert.deepEqual(views.map((v) => node(graph, viewAt(v))), [
-      { '@id': viewAt(views[0]), '@type': 'skos:Concept', 'skos:prefLabel': ['Ada', { '@value': 'Kitchen', '@language': 'ada' }], 'skos:note': 'who cooked for Ada', 'glossy:sort': 0 }, { '@id': viewAt(views[1]), '@type': 'skos:Concept', 'skos:prefLabel': 'Stable', 'glossy:sort': 1 }]);
+      { '@id': viewAt(views[0]), '@type': 'skos:Concept', 'skos:prefLabel': ['Ada', { '@value': 'Kitchen', '@language': 'ada' }], 'skos:note': 'who cooked for Ada', 'glossy:sort': 0, 'glossy:position': 0 }, { '@id': viewAt(views[1]), '@type': 'skos:Concept', 'skos:prefLabel': 'Stable', 'glossy:sort': 1, 'glossy:position': 1 }]);
     assert.ok(!JSON.stringify(edm).includes('isNextInSequence'));
     for (const k of ['dc:subject', 'dcterms:temporal', 'glossy:timeLayer', 'glossy:perspective']) assert.deepEqual(edm['@context'][k], { '@type': '@id' }, k);
   }
@@ -140,7 +140,7 @@ function bareKeys(v, contexts, out = new Set()) {
 test('EDM: every key of the file expands to an address by the rule of JSON-LD 1.1, the keys of an anchor too', () => {
   for (const edm of edms) {
     const used = new Set(edm['@graph'].flatMap(Object.keys).filter((k) => k.startsWith('glossy:')));
-    for (const k of ['glossy:anchor', 'glossy:stage', 'glossy:mode', 'glossy:everyTimeLayer', 'glossy:everyPerspective', 'glossy:timeLayer', 'glossy:perspective', 'glossy:sort', 'glossy:nativeRecord']) assert.ok(used.has(k), k);
+    for (const k of ['glossy:anchor', 'glossy:stage', 'glossy:mode', 'glossy:everyTimeLayer', 'glossy:everyPerspective', 'glossy:timeLayer', 'glossy:perspective', 'glossy:sort', 'glossy:position', 'glossy:nativeRecord']) assert.ok(used.has(k), k);
     assert.deepEqual([...bareKeys(edm['@graph'], [edm['@context']])], []);
     for (const k of used) assert.equal(expand(k, [edm['@context']]), `https://github.com/ainsleys/glossy-XR#glossy-${k.slice(7)}`);
   }
