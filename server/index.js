@@ -224,7 +224,7 @@ function validateAnnotation(body, projectId) {
     else if (p.parent) parent = p.parent;
   }
   let period = null, pose = [];
-  try { period = parsePeriod(body.period) ?? null; } catch (e) { errors.push('period: ' + e.message); }
+  try { period = parsePeriod(body.period) ?? null; } catch { console.warn(`annotation in project ${projectId}: period: it cannot be read, and the note is saved without one`); }   // a label: it must not cost the recording
   try { pose = parsePose(body.pose); } catch (e) { errors.push('pose: ' + e.message); }
   let hands = null;
   try { hands = parseHands(body.hands); } catch (e) { errors.push('hands: ' + e.message); }

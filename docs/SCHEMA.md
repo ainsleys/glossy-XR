@@ -68,7 +68,7 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 | `levels.mean` | number | never | client | Mean level over the voiced frames. |
 | `levels.peak` | number | never | client | Highest level over the voiced frames. |
 | `levels.floor` | number | null outside the always-recording mode | client | The room's level when the voice began, as the always-recording mode follows it. The other record modes do not follow the room's level. |
-| `period` | object | null when unspecified | client, reviewer | The time the clip talks about. Each key is a free string up to 60 characters (a year, a date, "always"); a key with no value is absent, and a period with none of the three is stored as null. |
+| `period` | object | null when unspecified | client, reviewer | The time the clip talks about. Each key is a free string up to 60 characters (a year, a date, "always"); a key with no value is absent, and a period with none of the three is stored as null. A new note whose period cannot be read is saved without one: the answer has `period: null`, and the server logs it. A change with such a period is refused with 400. |
 | `period.from` | string | absent when unset | client, reviewer | Start of the period. |
 | `period.to` | string | absent when unset | client, reviewer | End of the period. |
 | `period.label` | string | absent when unset | client, reviewer | A name for the period. |

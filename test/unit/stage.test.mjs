@@ -64,6 +64,16 @@ test('a new note is never lost for the form of its stage: the recording is kept,
   }
 });
 
+test('a new note is never lost for the form of its period: it is saved without one, and the server says so; a change is refused', async () => {
+  for (const sent of [{ period: 'soon' }, { period: '5' }, { period: '{from:1950}' }, { 'period[from][a]': 'x' }]) {
+    logged = ''; const { status, body } = await make({ ...sent, stage: 'draft' }), what = JSON.stringify(sent);
+    assert.deepEqual([status, body.period, body.stage], [201, null, 'draft'], what); assert.ok(fs.existsSync(path.join(dir, body.audioUrl)), what);
+    for (let i = 0; i < 20 && !/period/.test(logged); i++) await new Promise((d) => setTimeout(d, 25)); assert.match(logged, /period: it cannot be read, and the note is saved without one/, what);
+  }
+  assert.deepEqual((await make({ period: '{"from":"1950"}' })).body.period, { from: '1950' });
+  for (const period of ['soon', 5]) { const r = await patch('old1', { period }); assert.equal(r.status, 400); assert.match(r.body.error, /^period: /); }
+});
+
 test('the page sends a new note\'s stage under the new name', async () => {
   const real = globalThis.fetch; let sent;
   globalThis.fetch = async (_at, o) => { sent = o.body; return new Response('{}', { status: 201 }); };
