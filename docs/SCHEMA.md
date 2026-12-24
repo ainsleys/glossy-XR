@@ -168,6 +168,8 @@ The local transcriber also returns `retried` (it ran a second pass) and `fallbac
 | `cloudFallback` | boolean | never | Whether clips whose local transcript is rejected as unclear may be sent to the cloud backend, for clips whose contributor agreed (`cloudConsent`). `false` by default; set with `PATCH /api/projects/:id {cloudFallback}`, a boolean. Switching it on does not apply to clips saved before. |
 | `script.questions` | array | never | At most 200 questions, each `{id, text, …}`: `id` (`q1`, `q2`, … when not given), `text` up to 500 characters, and any other keys, such as translations, kept as given. |
 | `assets` | array | empty array when none | The project's assets in display order, as below. |
+| `timeLayers` | array | empty array when none | The project's time layers in their order. |
+| `perspectives` | array | empty array when none | The project's perspectives in their order. |
 | `annotationCount` | integer | absent except in the list | Number of annotations. Only `GET /api/projects` (and so the all-projects export) carries it. |
 
 ### Asset
@@ -288,6 +290,7 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 | `id` | string | never | The record's `id`. |
 | `attribution` | string | never | The record's `author`. |
 | `timestamp` | string | never | The record's `createdAt`. |
+| `updatedAt` | string | null as in the record | As in the record. |
 | `layer` | string | never | As in the record. |
 | `consent` | boolean | never | As in the record; `false` for a withdrawn clip. |
 | `cloudConsent` | boolean | never | As in the record. |
@@ -320,6 +323,8 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 | `period.from` | string | absent when unset | As in the record. |
 | `period.to` | string | absent when unset | As in the record. |
 | `period.label` | string | absent when unset | As in the record. |
+| `timeLayers` | string[] | null when nobody has said | As in the record. |
+| `perspectives` | string[] | null when nobody has said | As in the record. |
 | `parent` | string | null for a root clip | As in the record. |
 | `mode` | string | never | As in the record. |
 | `prompt` | string | null when the client sent none | As in the record. |
@@ -632,7 +637,7 @@ The names this document describes, checked against the code by `test/unit/schema
     "transcription.unclear", "transcription.raw", "transcription.error"
   ],
   "contribution": [
-    "id", "attribution", "timestamp", "layer", "consent", "cloudConsent", "audio", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
+    "id", "attribution", "timestamp", "updatedAt", "timeLayers", "perspectives", "layer", "consent", "cloudConsent", "audio", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
     "anchor.by", "anchor.size", "anchor.background", "anchor.assetId", "anchor.itemGone",
     "anchor.original", "anchor.original.x", "anchor.original.y", "anchor.original.z", "anchor.original.objectId",
@@ -653,7 +658,7 @@ The names this document describes, checked against the code by `test/unit/schema
     "glossy:replyTo", "glossy:nativeRecord"
   ],
   "project": [
-    "id", "name", "createdAt", "updatedAt", "language", "uiLanguage", "script", "script.questions", "cloudFallback", "assets", "annotationCount"
+    "id", "name", "createdAt", "updatedAt", "language", "uiLanguage", "script", "script.questions", "cloudFallback", "assets", "timeLayers", "perspectives", "annotationCount"
   ],
   "asset": [
     "id", "project", "url", "type", "name", "sort", "createdAt",

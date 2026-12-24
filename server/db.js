@@ -289,6 +289,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     language: r.language || null, uiLanguage: r.ui_language || 'en', script: safeJson(r.script, null), cloudFallback: !!r.cloud_fallback,
     createdAt: r.created_at, updatedAt: r.updated_at,
     assets: q.listAssets.all(r.id).map(assetRow),
+    timeLayers: api.timeLayers.list(r.id), perspectives: api.perspectives.list(r.id),
     ...(r.annotation_count !== undefined ? { annotationCount: Number(r.annotation_count) } : {}),
   });
   const annotationRow = (r) => r && ({

@@ -19,6 +19,7 @@ const OF_REMARK = keys('id project session t0 t1 text words blind proposal madeB
 const OF_PROPOSAL = keys('kind keep object ranked asset relation confidence');
 const OF_STEP = keys('n t at kind who request item before after undoes text closes stays state cleared');
 const OF_STATE = keys('name on relation pos rot scale visible timeLayers perspectives');              // where a thing of the room is, not a person
+const OF_GROUP = keys('id project name names period description sort'), OF_PERIOD = keys('from to label');   // a time layer or a perspective of the project
 const OF_SESSION = keys('session started ended events ua visitor viewport href');
 // The session log. Not here, because each tells what a head or a hand did: input:*, move, pinch, record:start-unseen.
 const OF_EVENT = {
@@ -121,10 +122,12 @@ export function createVoiceFree({ notes, others = [], assets = [], sessionOf, st
     else if (closed.get(n.project) !== null) closed.set(n.project, (closed.get(n.project) || new Set()).add(session));
   }
 
+  /** A time layer or a perspective. Its texts are the project's own content, like the words of a note: nothing here reads them for names. */
+  const group = (g) => { const kept = pick(g, OF_GROUP); return { ...kept, names: plain(kept.names), ...('period' in kept ? { period: pick(kept.period, OF_PERIOD) } : {}) }; };
   return {
     code,
     project: (p) => ({
-      ...p, name: names(p.name), assets: p.assets.map(asset),
+      ...p, name: names(p.name), assets: p.assets.map(asset), timeLayers: (p.timeLayers || []).map(group), perspectives: (p.perspectives || []).map(group),
       script: p.script && { ...walk(plain({ ...p.script, questions: undefined })), questions: walk((p.script.questions || []).map(plain), '', true) },
     }),
     /** A note as a record, for the native export and for EDM. A withdrawn one keeps `consent: false`; the caller leaves it out. */

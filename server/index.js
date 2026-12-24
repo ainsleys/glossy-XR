@@ -852,7 +852,7 @@ async function exportProject(p, vf) {
     ...(vf ? { withheldForConsent: annotations.length - given.length, proposalsWithheld: proposals.length - open.length } : {}),
     project: vf ? vf.project(p) : p,
     contributions: given.map((a) => ({
-      id: a.id, attribution: a.author, timestamp: a.createdAt, anchor: a.anchor, period: a.period,
+      id: a.id, attribution: a.author, timestamp: a.createdAt, updatedAt: a.updatedAt, anchor: a.anchor, period: a.period, timeLayers: a.timeLayers, perspectives: a.perspectives,
       parent: a.parent, mode: a.mode, prompt: a.prompt, layer: a.layer, consent: a.consent, cloudConsent: a.cloudConsent,
       ...(vf ? {} : { audio: a.audioUrl }), durationMs: a.durationMs, language: a.transcription?.language || a.language || null,
       transcript: a.transcript, words: a.transcription?.words || [], ...(a.pose ? { pose: a.pose, poseSource: a.poseSource, hands: a.hands || null } : {}), ...(vf ? {} : { levels: a.levels }), links: a.links || [],

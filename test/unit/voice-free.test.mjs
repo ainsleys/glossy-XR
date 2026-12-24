@@ -333,7 +333,7 @@ test('without the option every file has all of it, as the database holds it', as
   const doc = full('project'), list = JSON.parse((await get(`/api/projects/${pid}/annotations`)).text), proposals = JSON.parse((await get(`/api/projects/${pid}/proposals`)).text);
   assert.deepEqual(Object.keys(doc), ['exportedAt', 'schema', 'project', 'contributions', 'proposals']); assert.equal(doc.schema, 'glossy-xr/project/0.4');
   assert.deepEqual(doc.project, JSON.parse((await get(`/api/projects/${pid}`)).text)); assert.deepEqual(doc.proposals, proposals);
-  assert.deepEqual(doc.contributions, list.map((a) => ({ id: a.id, attribution: a.author, timestamp: a.createdAt, anchor: a.anchor, period: a.period, parent: a.parent, mode: a.mode, prompt: a.prompt, layer: a.layer,
+  assert.deepEqual(doc.contributions, list.map((a) => ({ id: a.id, attribution: a.author, timestamp: a.createdAt, updatedAt: a.updatedAt, anchor: a.anchor, period: a.period, timeLayers: a.timeLayers, perspectives: a.perspectives, parent: a.parent, mode: a.mode, prompt: a.prompt, layer: a.layer,
     consent: a.consent, cloudConsent: a.cloudConsent, audio: a.audioUrl, durationMs: a.durationMs, language: a.transcription.language ?? null, transcript: a.transcript, words: a.transcription.words, pose: a.pose, poseSource: a.poseSource, hands: a.hands, levels: a.levels, links: a.links })));
   assert.equal(doc.contributions.length, 5);
   assert.deepEqual(Object.keys(full('all')), ['exportedAt', 'schema', 'projects']); assert.deepEqual(Object.keys(full('all').projects[0]), ['project', 'contributions', 'proposals']);
