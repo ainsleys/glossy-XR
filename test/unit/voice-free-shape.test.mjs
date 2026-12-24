@@ -239,6 +239,19 @@ test('a recording is found by every ending of a sound or a video, and by the nam
   }
 });
 
+test('an address of one of the server\'s recordings goes from words too, and a joint\'s name is read', async () => {
+  const r = await room(), who = 'Kwibert Zaal', first = await r.note(who), file = path.basename(first.audioUrl), typed = `hear ${first.audioUrl}, ${file}. and s1-0.webm of ${who}, or song.mp3`, left = `hear (recording) (recording) and (recording) of ${who}, or song.mp3`;
+  const hands = { joints: ['wrist', who], rate: 20, frames: [{ t: 0, l: [1, 1, 1, 2, 2, 2], r: null }] };
+  await r.note(who, { prompt: typed, hands }); await r.on('POST', '/chat', { text: typed }); await r.on('PATCH', '', { script: { questions: [{ id: 'q1', text: typed }] } });
+  await r.remarks('s1', [{ id: 'r1', text: typed }]); const [p] = await r.get('/proposals'); await r.on('PATCH', '/proposals/r1', { action: 'edit', rev: p.rev, text: `${typed} again` });
+  for (const query of [FREE, STILL]) {
+    const doc = await r.get('/export', query), graph = (await r.get('/export?format=edm', query))['@graph'];
+    assert.deepEqual([doc.contributions[1].prompt, doc.project.script.questions[0].text, doc.proposals[0].text, (await r.get('/chat', query)).messages[0].text], [left, left, left, left]);
+    assert.deepEqual([doc.proposals[0].review.text, (await r.get('/proposals/labels', query))[1].text], [`${left} again`, `${left} again`]); assert.equal(graph.find((n) => n['glossy:prompt'])['glossy:prompt'], left);
+  }
+  assert.deepEqual((await r.get('/export', FREE)).contributions[1].hands.joints, ['wrist', 'P1']);
+});
+
 test('the photograph of a withdrawn note goes with it, and the remarks of a session with an erased note are left out', async () => {
   const r = await room();
   const attach = async (n, file) => { const a = await r.asset(file, { mode: 'plane' }, 'x'); await r.on('PATCH', `/assets/${a.id}`, { name: `${file} (${n.author})` }); await r.on('PATCH', `/annotations/${n.id}`, { links: [{ kind: 'image', asset: a.id, url: a.url, title: file }] }); return a; };

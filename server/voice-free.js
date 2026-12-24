@@ -49,6 +49,7 @@ const ROOM_VIDEO = /\.(webm|mp4|mov)(?![\p{L}\p{N}])/iu;                       /
 const IMAGE = /\.(png|jpe?g|webp|avif|gif)(?![\p{L}\p{N}])/iu;                 // in the name of a file
 const NAME_PARAM = /(^|[?&#;])[\w.-]*(?:name|author)=([^&#;\s"']*)/gi;         // a name in a page's address
 const PAGE_ID = /^[0-9a-f]{8}(-r?\d+)*$/;                                     // a session as the page names it (client/src/session-log.js), or a remark of one
+const JOINT = /^(wrist|(thumb|(index|middle|ring|pinky)-finger)-(metacarpal|phalanx-(proximal|intermediate|distal)|tip))$/;   // JOINTS in client/src/hands.js
 const TIME = /^\d{4}-\d\d-\d\dT[\d:.]+Z$/;
 
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -172,6 +173,8 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
   const isRoomVideo = (s) => ROOM_VIDEO.test(s) && !RECORDING.some((r) => r.test(s)) && !files.has(s.toLowerCase());
   const noRecording = (s) => { const out = s.replace(/\S+/g, (part) => (isRecording(part) ? '(recording)' : part)); return goneId ? out.replace(goneId, '(withdrawn)') : out; };
   const text = (s) => (typeof s === 'string' ? names(noRecording(s)) : s);
+  /** What somebody said or typed. It is not read for names, but an address or a file name of one of the server's recordings is no word. */
+  const words = (s) => (typeof s === 'string' ? s.replace(/\S+/g, (part) => (RECORDING.some((r) => r.test(part)) || part.toLowerCase().split(/[^\p{L}\p{N}_.-]+/u).some((x) => files.has(x) || files.has(x.replace(/\.+$/, ''))) ? '(recording)' : part)) : s);
   /** An id, or a session's name. The ids that the server or a page gives stay whole; a program can choose any text for one, so there a name goes. Only names of three letters or more are looked for: a shorter one is part of an id by chance. */
   const ident = (s) => { if (typeof s !== 'string') return s; const out = noRecording(s); return PAGE_ID.test(out) ? out : coded(out, true); };
   /** A key of somebody's own data that holds a name of three letters or more, or a recording, and is no word of a program. Such an entry goes. */
@@ -200,7 +203,7 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
     ...(Array.isArray(p.words) ? { words: p.words.map((w) => only(w, ['w', 't', 't1'], WORD)) } : {}),
   } : p);
   /** A question of the script: its text and the translations of it are words, any other key is not. */
-  const question = (q) => (isObject(q) ? { ...walk(plain(q)), ...Object.fromEntries(Object.entries(q).filter(([k, v]) => typeof v === 'string' && /^(text([_-]?[a-z]{2}|[A-Z][a-z])?|en|tr)$/.test(k)).map(([k, v]) => [k, noRecording(v)])) } : null);
+  const question = (q) => (isObject(q) ? { ...walk(plain(q)), ...Object.fromEntries(Object.entries(q).filter(([k, v]) => typeof v === 'string' && /^(text([_-]?[a-z]{2}|[A-Z][a-z])?|en|tr)$/.test(k)).map(([k, v]) => [k, words(v)])) } : null);
 
   // The review page names a photograph after its file and the author of the note it was attached to, and the author may be
   // nobody the server still knows once the note is erased. So an image goes by its id. Any other thing keeps its name.
@@ -222,8 +225,8 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
   const state = (s, id, ofRoom) => (isObject(s) ? { ...walk(only(s, OF_STATE, { pos: numbers(3), rot: numbers(3) })), ...(typeof s.name === 'string' ? { name: thingName(s.name, id, ofRoom) } : {}) } : still ? null : walk(s));
   const who = (w) => (['person', 'agent', 'page'].includes(w) ? w : text(w));
   const CHOSEN = ['action', 'target', 'kind', 'shownFirst', 'shown_first', 'order'];   // of a review or a label: each from a list
-  const review = (r) => r && { ...walk(r), ...asStored(r, [...CHOSEN, 'text']), by: code(r.by) };
-  const label = (l) => l && { ...walk(l), ...asStored(l, [...CHOSEN, 'text']), reviewer: code(l.reviewer) };
+  const review = (r) => r && { ...walk(r), ...asStored(r, CHOSEN), ...('text' in r ? { text: words(r.text) } : {}), by: code(r.by) };
+  const label = (l) => l && { ...walk(l), ...asStored(l, CHOSEN), text: words(l.text), reviewer: code(l.reviewer) };
   // A remark is read out of the recording of a whole session, so it may hold the words of a withdrawn or an erased note.
   // Which remark does is not stored: every remark of that session is left out, and every one of the project when the log
   // does not tell the session of a withdrawn note.
@@ -246,13 +249,13 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
       // With `still` the place stays without `original`, which is where the head pointed before the words moved the note.
       if (still) for (const k of OF_NOTE) delete rest[k];
       return {
-        ...rest, author: code(n.author), layer: text(n.layer), anchor: { ...at(place), ...(original && !still ? { original: at(original) } : {}) }, period: walk(n.period),
+        ...rest, prompt: words(n.prompt), transcript: words(n.transcript), ...(rest.hands ? { hands: { ...rest.hands, joints: rest.hands.joints.map((j) => (JOINT.test(j) ? j : text(j))) } } : {}), author: code(n.author), layer: text(n.layer), anchor: { ...at(place), ...(original && !still ? { original: at(original) } : {}) }, period: walk(n.period),
         parent: withdrawnIds.has(n.parent) ? null : n.parent, links: links(n),
       };
     },
     /** The proposals that may be given out: none of a session that holds a withdrawn or an erased note. */
     openProposals: (list) => list.filter((p) => !closed.has(p.project) || (closed.get(p.project) !== null && !closed.get(p.project).has(plainly(p.session)))),
-    proposal: (p) => ({ ...walk(remark(p)), ...asStored(p, ['project', 'text', 'state']), proposal: { ...walk(remark(p).proposal), kind: p.proposal.kind }, review: review(p.review), blindReview: review(p.blindReview) }),
+    proposal: (p) => ({ ...walk(remark(p)), ...asStored(p, ['project', 'state']), text: words(p.text), proposal: { ...walk(remark(p).proposal), kind: p.proposal.kind }, review: review(p.review), blindReview: review(p.blindReview) }),
     label: (l) => ({ ...label(l), later: label(l.later) }),
     /** The session log without the voice samples and without the lines that name a withdrawn or an erased note. */
     events: (list) => list.filter((e) => e.kind !== 'session:voice-sample' && !speaksOfGone(e.data))
@@ -271,7 +274,7 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
     },
     /** The header of a session of steps. What it says of its own form goes: only the server says that. */
     header: ({ form, ...h }) => walk(only(h, ['session'])),
-    message: ({ audioUrl, ...m }) => ({ ...m, session: ident(m.session) }),
+    message: ({ audioUrl, ...m }) => ({ ...m, text: words(m.text), session: ident(m.session) }),
     /** A frame of a trace: what the page writes, and only as numbers. */
     frame: (f) => (isObject(f) ? Object.fromEntries(Object.entries(f).filter(([k, v]) => Object.hasOwn(OF_FRAME, k) && (OF_FRAME[k] === 'number' ? Number.isFinite(v) : numbers(OF_FRAME[k])(v)))) : {}),
     ident,

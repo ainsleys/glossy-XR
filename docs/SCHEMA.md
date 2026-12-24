@@ -376,6 +376,17 @@ An image goes by its id. The review page names a photograph that is attached to 
 
 **What the option does not do.** It does not read the words: transcripts, their word lists, corrected texts, chat messages, and of a question its `text` and the translations of it (`tr`, `text_tr`). Words can name people, the speaker included. Read them before publishing. With `voice=0` alone the movement of the head and the hands stays. In both forms so do the times, the length of a clip and the pauses between its words. A video in the room stays by its address, whatever its sound holds. The id of a note is also the name of its recording on the server, without the ending, and `edm:isShownAt` opens the note's page. The file holds no voice, but a reader who can reach the server can still get one there.
 
+An address or a file name of one of the server's own recordings is no word: in all of these `(recording)` takes its place. The name of another sound file, or of an address elsewhere, stays in words as somebody typed it. A key called `text`, `transcript`, `words`, `w` or `prompt` in what a page or a program sent, such as a step's `text`, a header's `prompt` or the `text` in a logged `control`, counts as words too: names in it stay.
+
+**Limits of replacing a name inside a text.** Outside words the option looks for letters, not for a person:
+
+- A known name inside a longer one is replaced alone. When only "Ann" is known, "Ann Smith" becomes "P1 Smith", which ties the code to a surname.
+- A name that is also a word is replaced as a word: with an author Can, "we can see" becomes "we P2 see". So is a value from the log, such as a `reason`, and a period's `from` for somebody who is called like a year.
+- Another spelling stays: two spaces or a line break between the parts, a hyphen for a space, another apostrophe, initials written closer together, the parts in another order.
+- In a file name a letter outside a to z is stored as `_`, so a short name with such a letter can also match a piece of another file name.
+- Loudness is known by the keys above. Under another key of a program's own, such as `volume`, it stays with `voice=0`.
+- `hands.joints` holds names of joints. The names of the 25 known ones stay; any other text there is read as a free text.
+
 | Address, each with `voice=0` | What the option changes there |
 |---|---|
 | `/api/projects/:id/export`, `/api/export` | A contribution has no `audio` and no `levels`. A proposal has no `audio` and no `clip`. The file name ends in `.voice-free.json` or `.voice-and-movement-free.json`. |
