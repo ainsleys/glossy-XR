@@ -18,7 +18,7 @@ const OF_NOTE = ['pose', 'poseSource', 'hands', 'nearObjects'];               //
 const OF_REMARK = keys('id project session t0 t1 text words blind proposal madeBy loadedAt rev inFile revealed state review blindReview');
 const OF_PROPOSAL = keys('kind keep object ranked asset relation confidence');
 const OF_STEP = keys('n t at kind who request item before after undoes text closes stays state cleared');
-const OF_STATE = keys('name on relation pos rot scale visible');              // where a thing of the room is, not a person
+const OF_STATE = keys('name on relation pos rot scale visible timeLayers perspectives');              // where a thing of the room is, not a person
 const OF_SESSION = keys('session started ended events ua visitor viewport href');
 // The session log. Not here, because each tells what a head or a hand did: input:*, move, pinch, record:start-unseen.
 const OF_EVENT = {
@@ -108,7 +108,9 @@ export function createVoiceFree({ notes, others = [], assets = [], sessionOf, st
   const link = (project) => (l) => ({ ...walk(l), ...(l.url ? { url: address(l.url, project, l.asset) } : {}), ...(l.asset && l.title ? { title: thingName(l.title, l.asset) } : {}) });
 
   const asset = (a) => ({ ...a, name: thingName(a.name, a.id), url: address(a.url, a.project, a.id), on: names(a.on), relation: names(a.relation), noteId: withdrawnIds.has(a.noteId) ? null : a.noteId });
-  const state = (s, id) => (isObject(s) ? { ...walk(pick(s, OF_STATE)), ...(typeof s.name === 'string' ? { name: thingName(s.name, id) } : {}) } : still ? null : walk(s));   // an asset's name may end as a recording's does
+  /** The lists of time layers and perspectives in a state: ids and nothing else, also when a program sent the state. */
+  const groupIds = (s) => Object.fromEntries(['timeLayers', 'perspectives'].filter((k) => k in s).map((k) => [k, Array.isArray(s[k]) ? walk(s[k].filter((id) => typeof id === 'string')) : null]));
+  const state = (s, id) => (isObject(s) ? { ...walk(pick(s, OF_STATE)), ...groupIds(pick(s, OF_STATE)), ...(typeof s.name === 'string' ? { name: thingName(s.name, id) } : {}) } : still ? null : walk(s));   // an asset's name may end as a recording's does
   const review = (r) => r && { ...walk(r), by: code(r.by) };
   // A remark is read out of the recording of a whole session, so it may hold the words of a withdrawn note. Which remark
   // does is not stored: every remark of that session is left out, and every one of the project when the log does not tell the session.

@@ -576,6 +576,6 @@ export function openDb(dataDir, { readOnly = false } = {}) {
   const touch = (projectId) => q.touchProject.run(now(), projectId);
   api.timeLayers = createGroups({ db, tx, touch, table: 'time_layers', word: 'time layer', field: 'timeLayers', own: { key: 'period', column: 'period', read: parsed, write: json } });
   api.perspectives = createGroups({ db, tx, touch, table: 'perspectives', word: 'perspective', field: 'perspectives', own: { key: 'description', column: 'description', read: (t) => t, write: (v) => v ?? null } });
-  api.steps = createSteps({ db, tx, assets: api.assets, notesOn: api.annotations.onAsset, now });
+  api.steps = createSteps({ db, tx, assets: api.assets, groups: { timeLayers: api.timeLayers, perspectives: api.perspectives }, notesOn: api.annotations.onAsset, now });
   return api;
 }
