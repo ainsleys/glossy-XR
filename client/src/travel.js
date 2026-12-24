@@ -381,7 +381,7 @@ function traceTick(now) {
       .then((r) => { if (r.ok) tracer.posted += frames.length; else tracer.failed += frames.length; }).catch(() => { tracer.failed += frames.length; });
   }
 }
-// The detector itself is shared/thumb-slide.js (pure, unit-tested on traces from worn sessions).
+// The detector itself is shared/thumb-slide.js (pure, unit-tested on made-up strokes).
 const slide = { left: new SlideDetector(), right: new SlideDetector() };
 function detectSlides(now) {
   for (const side of ['left', 'right']) {
