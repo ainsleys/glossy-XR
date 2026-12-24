@@ -349,7 +349,7 @@ The fake microphone loops its WAV and a clip can start anywhere in it, so `node 
 | POST | `/api/projects/:id/annotations/:aid/transcribe` | re-run speech-to-text for one clip (202); optional `{language}` sets the clip's language first |
 | GET | `/api/projects/:id/export`, `/api/export` | JSON export, schema `glossy-xr/project/0.5`: project plus `contributions[]` |
 | GET | `/api/projects/:id/export?format=edm` | the same contributions as Europeana Data Model records, JSON-LD |
-| GET | `…?voice=0`, `…?voice=0&movement=0` | the form without the voice, and the one without voice and movement, of `export`, `events`, `sessions`, `steps`, `steps.jsonl`, `chat` and `proposals/labels`; any other address answers 400 |
+| GET | `…?voice=0`, `…?voice=0&movement=0` | the form without the voice, and the one without voice and movement, of `export`, `events`, `sessions`, `steps`, `steps.jsonl`, `chat` and `proposals/labels`, and with `voice=0` alone also of `traces` and `traces/:session`; any other address answers 400 |
 | GET / POST | `/api/projects/:id/proposals` | list with reviews, `?session=`, `?state=`; load a proposals file · `GET …/proposals/files`, `/stats`, `/labels` (JSON lines) |
 | PATCH | `/api/projects/:id/proposals/:pid` | review: `{action, rev, target?, object?, text?, kind?, keep?, asset?, relation?, by?, opened_at?, seconds?, shown_first?, order?}` with `action` `accept`, `edit`, `reject` or `reopen`; `rev` is the counter from the list, and an old one gives 409 · `GET …/:pid/audio` is its stretch of the session recording |
 | POST | `/api/projects/:id/events` | session log batch `{session, events:[{t, at, kind, data}]}` (max 500 per post, data ≤ 4 KB) |
