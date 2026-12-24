@@ -199,7 +199,7 @@ test('without movement the log, the steps, the chat and the labels keep what was
   assert.deepEqual(of(MOVED), [['setting', { recordMode: 'pinch' }], ['control', { action: 'say' }], ['record:start', { source: 'pinch' }], ['record:end', { reason: 'release', durationMs: 1200 }], ['stats', { fps: 72 }]]);
   assert.deepEqual(of(SESSION), free('events').events.filter((e) => e.session === SESSION).map((e) => [e.kind, e.data]));
   const steps = still('steps').steps;
-  assert.deepEqual(steps, free('steps').steps.map(({ knew, ...s }) => (s.kind === 'heard' ? { ...s, before: {} } : s))); assert.deepEqual(steps[4].before.pos, [3, 0, 0]);
+  assert.deepEqual(steps, free('steps').steps.map(({ knew, ...s }) => (s.kind === 'heard' ? { ...s, before: null } : s))); assert.deepEqual(steps[4].before.pos, [3, 0, 0]);
   assert.deepEqual(lines(files.session.still.text), [{ form: 'voice-and-movement-free', session: SESSION }, ...steps.slice(0, 11)]);
   assert.deepEqual(still('chat').messages, free('chat').messages); assert.deepEqual(lines(files.labels.still.text).slice(1), lines(files.labels.free.text).slice(1)); assert.deepEqual(still('sessions').sessions, free('sessions').sessions);
 });
@@ -368,13 +368,15 @@ test('names: spelling, whole words, and what stays', () => {
   assert.equal(said("Ada Quill's lamp, ada_lamp.png, Adam, Can (guest)"), "P1's lamp, P2_lamp.png, Adam, P3");
   assert.equal(said('/a?q=%20Ada%20Quill&display_name=Ada+Quill#x'), '/a?q=%20P1&who=P1#x');
   assert.equal(said('/a?name=Stranger'), '/a?who=P?');
-  assert.deepEqual(vf.session({ text: 'Ada was here', words: [{ w: 'Ada' }], kind: 'ada' }), { text: 'Ada was here', words: [{ w: 'Ada' }], kind: 'ada' });
+  assert.deepEqual(vf.session({ text: 'Ada was here', words: [{ w: 'Ada' }], kind: 'ada' }), { text: 'Ada was here', words: [{ w: 'Ada' }], kind: 'P2' });
   // a video in the room is a model file, not a recording
   const p = vf.project({ name: 'x', script: null, assets: [{ name: 'film.webm', url: '/models/p/1/film.webm' }] });
   assert.equal(p.assets[0].url, '/models/p/1/film.webm'); assert.equal(p.assets[0].name, 'film.webm');
-  assert.equal(vf.step({ n: 1, before: null, after: { name: 'film.webm' } }).after.name, 'film.webm');
+  assert.equal(vf.step({ n: 1, kind: 'add', before: null, after: { name: 'film.webm' } }).after.name, 'film.webm');
+  assert.equal(vf.step({ n: 1, kind: 'heard', after: { name: 'film.webm' } }).after.name, '(recording)');   // in a program's own step nobody knows that
   // an image that was deleted for good is in the steps only
-  assert.deepEqual(vf.step({ n: 1, item: 'i9', after: { name: 'a.JPG (Somebody)' }, state: [{ name: 'a.JPG (Somebody)' }] }), { n: 1, item: 'i9', after: { name: 'i9.jpg' }, state: [{ name: '(image)' }] });
+  const gone = vf.step({ n: 1, kind: 'add', item: 'i9', after: { name: 'a.JPG (Somebody)' }, state: [{ name: 'a.JPG (Somebody)' }] });
+  assert.deepEqual([gone.after, gone.state], [{ name: 'i9.jpg' }, [{ name: '(image)' }]]);
   assert.equal(vf.note(note('Ada', 5, { links: [{ kind: 'url', url: '/models/p/1/film.webm' }, { kind: 'url', url: '/api/projects/p/proposals/r1/audio' }, { kind: 'image', asset: 'a1' }] })).links.length, 2);
 });
 

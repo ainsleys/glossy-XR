@@ -62,13 +62,18 @@ test('an undo to a layer that was deleted since leaves it out, and says null and
   undo(); assert.deepEqual(now(a), [[l2], null]);
 });
 
-test('the steps of both reduced forms keep the lists, and take nothing but ids under their names', () => {
-  add({ timeLayers: [l], perspectives: [] });
-  const [step] = db.steps.list(p).steps, sent = { n: 9, kind: 'say', after: { timeLayers: ['abc', { ray: [0.61803] }, 0.61803], perspectives: { ray: [0.61803] } }, state: [{ timeLayers: null, perspectives: [[0.61803]] }] };
+test('the steps of both reduced forms keep the lists whole; without movement nothing but ids comes in under their names', () => {
+  const a = add({ timeLayers: [l], perspectives: [] }); add({ transform: {}, timeLayers: null, perspectives: [v] }); const { step: end } = db.steps.post(p, { kind: 'end' });
+  const [step] = db.steps.list(p).steps, ray = { ray: [0.61803] }, sent = { ...step, after: { ...step.after, timeLayers: ['abc', ray, 0.61803], perspectives: ray }, state: [{ name: 'x', timeLayers: ['abc'], perspectives: [[0.61803]] }] };
+  // authors who are called like a layer and like a perspective: an id is never changed
+  const notes = [l, v].map((author, i) => ({ id: `n${i}`, project: p, author, createdAt: `${i}`, consent: true, anchor: {} }));
   for (const still of [false, true]) {
-    const vf = createVoiceFree({ notes: [], still }), out = vf.step(sent);
-    assert.deepEqual(vf.step(step).after, step.after); assert.deepEqual(lists(vf.step(step).after), [[l], []]);
-    assert.deepEqual([out.after, out.state], [{ timeLayers: ['abc'], perspectives: null }, [{ timeLayers: null, perspectives: [] }]]);
+    const vf = createVoiceFree({ notes, assets: db.assets.all(p), steps: db.steps.list(p).steps, still });
+    assert.deepEqual(vf.step(step).after, step.after); assert.deepEqual(lists(vf.step(step).after), [[l], []]); assert.ok(a);
+    assert.deepEqual(vf.step(end).state.map(lists), [[[l], []], [null, [v]]]);                      // the second has no place, and keeps its lists
+    assert.deepEqual(lists(vf.note({ ...notes[0], timeLayers: [l], perspectives: [v] })), [[l], [v]]);
+    if (!still) continue;
+    const out = vf.step(sent); assert.ok(!JSON.stringify(out).includes('0.61803')); assert.deepEqual(out.state, [{ name: 'x', timeLayers: ['abc'] }]); assert.ok(!('timeLayers' in out.after));
   }
 });
 

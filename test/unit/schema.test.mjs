@@ -186,6 +186,7 @@ test('the voice-free form: its head, and what a contribution lacks', () => {
   compare('movementLeftOut', new Set([...kept].filter((k) => !left.has(k))), LISTED.movementLeftOut);
   assert.deepEqual([...left].filter((k) => !kept.has(k)), []); assert.deepEqual(Object.keys(still), Object.keys(voiceFree));
   assert.deepEqual([exported.form, voiceFree.form, still.form], [undefined, 'voice-free', 'voice-and-movement-free']);
+  assert.deepEqual([voiceFree, still].map((d) => Object.keys(d.project.assets[0]).sort()), [Object.keys(exported.project.assets[0]).sort(), Object.keys(exported.project.assets[0]).sort()]);
   for (const { form } of [voiceFree, still]) assert.ok(DOC.includes(`| \`${form}\` |`), `the table of forms names ${form}`);
 });
 
