@@ -71,3 +71,48 @@ test('the steps of both reduced forms keep the lists, and take nothing but ids u
     assert.deepEqual([out.after, out.state], [{ timeLayers: ['abc'], perspectives: null }, [{ timeLayers: null, perspectives: [] }]]);
   }
 });
+
+test('a change that gives an asset its first place and other lists at once is taken back by itself, and a change before it not past it', () => {
+  const a = add({ transform: {}, timeLayers: [l] }), both = change(a, { transform: T(3), timeLayers: [l2], perspectives: [v] });
+  undo(both.n); assert.deepEqual(now(a), [[l], null]); assert.equal(db.assets.get(p, a).transform.x, 3);       // it had no place to go back to
+  assert.equal(undo().kind, 'undo'); assert.ok(!db.assets.get(p, a));
+  const b = add({ transform: {} }), first = change(b, { timeLayers: [l] }), then = change(b, { transform: T(3), timeLayers: [l2] });
+  assert.throws(() => undo(first.n), new RegExp(`step ${then.n} changed the same thing later`)); assert.deepEqual(now(b), [[l2], null]);
+  undo(); assert.deepEqual(now(b), [[l], null]); undo(); assert.deepEqual(now(b), [null, null]);
+  const c = add({ transform: {} }), on = change(c, { transform: T(3) }, { ...meta, on: 'table' }), d = add({ transform: {} }), hid = change(d, { transform: T(3), visible: false });
+  undo(on.n); assert.equal(db.assets.get(p, c).on, null); undo(hid.n); assert.equal(db.assets.get(p, d).visible, true);
+  const e = add({ transform: {} }), fit = change(e, { transform: T(3) });                                    // a placing and nothing else still goes with the adding
+  assert.throws(() => undo(fit.n), /first placing/); undo(); assert.ok(!db.assets.get(p, e));
+});
+
+test('random changes of assets with and without a place, and random undos: each undo gives exactly the state before what it took back', () => {
+  let seed = 11; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648, pick = (list) => list[Math.floor(rnd() * list.length)];
+  let undos = 0, combined = 0;
+  for (let run = 0; run < 25; run++) {
+    const L = [l, l2], V = [v], items = [], was = new Map();
+    const snap = (id) => { const a = db.assets.get(p, id); return !a ? null : { x: a.transform.x ?? null, visible: a.visible, on: a.on, lists: lists(a) }; };
+    for (let i = 0; i < 3; i++) { const { asset, step } = db.steps.add(p, { url: `/models/${p}/u/a.obj`, type: 'obj', name: 'a.obj', transform: rnd() < 0.7 ? {} : T(0) }, meta); items.push(asset.id); was.set(step.n, [asset.id, null]); }
+    for (let i = 0; i < 70; i++) {
+      const id = pick(items), before = snap(id), all = Object.fromEntries(items.map((k) => [k, snap(k)]));
+      if (before && rnd() < 0.55) {
+        const patch = {}, m = { ...meta };
+        if (rnd() < 0.4) patch.timeLayers = pick([null, [], [pick(L)], L]);
+        if (rnd() < 0.3) patch.perspectives = pick([null, [], V]);
+        if (rnd() < 0.4) patch.transform = T(1 + Math.floor(rnd() * 4));
+        if (rnd() < 0.2) patch.visible = rnd() < 0.5;
+        if (rnd() < 0.2) m.on = pick([null, 'table', 'shelf']);
+        const step = change(id, patch, m);
+        if (step) { was.set(step.n, [id, before]); if (before.x === null && patch.transform && Object.keys(patch).length > 1) combined++; } else assert.deepEqual(snap(id), before);
+      } else if (before && rnd() < 0.1) was.set(db.steps.remove(p, id, meta).step.n, [id, before]);
+      else {
+        let step; try { step = undo(rnd() < 0.4 ? pick([...was.keys()]) : undefined); } catch (e) { assert.equal(e.status, 409, e.message); assert.deepEqual(Object.fromEntries(items.map((k) => [k, snap(k)])), all); continue; }
+        if (!was.has(step.undoes)) continue;                                                             // from an earlier run
+        const [of, want] = was.get(step.undoes), got = snap(of); undos++;
+        assert.deepEqual(got, want && { ...want, x: want.x ?? got.x }, `run ${run}, step ${step.n} takes back ${step.undoes}`);   // a state without a place leaves the place
+        for (const k of items) if (k !== of) assert.deepEqual(snap(k), all[k]);
+        was.set(step.n, [of, all[of]]);
+      }
+    }
+  }
+  assert.ok(undos > 300 && combined > 15, `${undos} undos, ${combined} first placings with something else`);
+});

@@ -270,7 +270,7 @@ The tables are `time_layers` and `perspectives`. The lists are JSON text in the 
 
 ## Steps
 
-What happened to a project's room, in order (`GET /api/projects/:id/steps`, `GET …/steps.jsonl`). The server writes a step for each change, in the same transaction as the change. A change of an asset's time layers or perspectives alone is a step of kind `move`. An undo brings back both lists of the state it goes back to; a state from before the lists has neither key, and the asset then keeps the lists it has. Which layer a page shows is no step. A program writes steps of its own between them. `n` counts for the project, from 1, with no gap. A database from before steps gets an empty list; no step is made up for what is already in the room.
+What happened to a project's room, in order (`GET /api/projects/:id/steps`, `GET …/steps.jsonl`). The server writes a step for each change, in the same transaction as the change. A change of an asset's time layers or perspectives alone is a step of kind `move`. An undo brings back both lists of the state it goes back to; a state from before the lists has neither key, and the asset then keeps the lists it has. The first placing of an asset that came without a place goes with its adding and is not taken back by itself; one that changed something else in the same request is, and the asset keeps its place. Which layer a page shows is no step. A program writes steps of its own between them. `n` counts for the project, from 1, with no gap. A database from before steps gets an empty list; no step is made up for what is already in the room.
 
 ### Step
 

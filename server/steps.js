@@ -101,8 +101,12 @@ export function createSteps({ db, tx, assets, groups, notesOn, now }) {
   // the step it took back stand again, and so on down the chain.
   function take(projectId, s, by) { q.taken.run(by, projectId, s.n); if (s.undoes !== null) stand(projectId, q.get.get(projectId, s.undoes)); }
   function stand(projectId, s) { q.taken.run(null, projectId, s.n); if (s.undoes !== null) take(projectId, q.get.get(projectId, s.undoes), s.n); }
-  /** The first placing of an asset that came without a place belongs to its adding, and is not taken back by itself. */
-  const firstPlacing = (s) => s.kind === 'move' && JSON.parse(s.before).pos === null && JSON.parse(s.after).pos !== null;
+  /** The first placing of an asset that came without a place belongs to its adding, and is not taken back by itself. One that changed something else too is a change like any other: taking it back leaves the place. */
+  function firstPlacing(s) {
+    if (s.kind !== 'move') return false;
+    const [before, after] = [s.before, s.after].map((t) => JSON.parse(t)), rest = ({ name, pos, rot, scale, ...r }) => JSON.stringify(r);
+    return before.pos === null && after.pos !== null && rest(before) === rest(after);
+  }
 
   /** The step that an undo takes back: the one named, or the newest change that stands. */
   function toTakeBack(projectId, undoes) {
