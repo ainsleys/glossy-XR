@@ -124,7 +124,7 @@ const sittings = [], differ = (a, b) => a && b && a !== b;
 for (const s of stretches.sort((a, b) => a.start - b.start)) {
   const on = sittings.filter((x) => s.start - x.end <= GAP_MS && s.start - x.end >= -OVERLAP_MS && !differ(x.ua, s.ua) && !differ(x.key, s.key))
     .sort((a, b) => (b.key === s.key) - (a.key === s.key) || b.end - a.end)[0];   // the same name first, then the latest
-  if (on) { on.end = s.end; on.key ||= s.key; on.ua ||= s.ua; } else sittings.push(s);
+  if (on) { on.end = Math.max(on.end, s.end); on.key ||= s.key; on.ua ||= s.ua; } else sittings.push(s);
 }
 
 const blank = () => ({ sittings: 0, names: 0, contributions: 0, replies: 0, withdrawn: 0, unnamedSittings: 0, unloggedNotes: 0, unusedPageLoads: 0 });

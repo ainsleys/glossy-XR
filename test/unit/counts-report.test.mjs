@@ -126,6 +126,11 @@ test('page loads that seem to overlap by a few seconds are one device', () => {
   s.load('2026-01-05T10:00', 10, [], { more: [[10 + 3 / 60, 'stats']] });
   s.load('2026-01-05T10:10', 10);
   assert.equal(s.json().total.sittings, 1);
+  const inside = store();                                     // a page load of a second in the last four of a turn does not end the turn earlier
+  inside.load('2026-01-05T10:00', 10);
+  inside.load('2026-01-05T10:00', 10, [], { vr: false, more: [[9 + 56 / 60, 'stats'], [9 + 57 / 60, 'stats']] });
+  inside.load('2026-01-05T10:00', 40, [], { vr: false, more: [[39 + 58 / 60, 'stats']] });   // 29 minutes 58 seconds after the turn
+  assert.equal(inside.json().total.sittings, 1);
 });
 
 test('a tab left open: its closing hours later is no use of it, and a second turn in it is a second sitting', () => {
