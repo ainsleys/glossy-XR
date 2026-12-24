@@ -139,5 +139,5 @@ test('the clearing after a day leaves the tie of an asset to its note where only
   assert.deepEqual(db.steps.list(p), steps);                                    // no step changed, and none has a new key
   assert.deepEqual(db.assets.pastTies(p), [{ id: a, noteId: gone }, { id: b, noteId: stays }]);
   db.annotations.remove(p, gone); assert.deepEqual(db.assets.pastTies(p), [{ id: b, noteId: stays }]);
-  db.projects.remove(p); assert.deepEqual(db.assets.pastTies(p), []);
+  db.projects.markDeleted(p); db.projects.forget(p); assert.deepEqual(db.assets.pastTies(p), []);
 });

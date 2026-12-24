@@ -354,6 +354,12 @@ test('the report leaves the database file as it is: an older one is refused, and
   less.exec('ALTER TABLE steps DROP COLUMN extra');
   less.close();
   assert.match(other.run().stderr, /from an older version of the server \(table steps has no column named extra\)/);
+  for (const sql of ['ALTER TABLE projects DROP COLUMN deleted_at', 'ALTER TABLE annotations DROP COLUMN updated_at', 'ALTER TABLE assets DROP COLUMN note_id', 'DROP TABLE time_layers', 'DROP TABLE perspectives', 'DROP TABLE past_ties']) {
+    const s = store(), at = path.join(s.dir, 'glossy.db'); s.db.close();
+    const d = new DatabaseSync(at); d.exec(`PRAGMA journal_mode = DELETE; ${sql}`); d.close();
+    const was = fs.readFileSync(at);
+    assert.match(s.run().stderr, /from an older version of the server/, sql); assert.ok(was.equals(fs.readFileSync(at)), sql);
+  }
   const empty = folder();
   const none = s.run('--data', empty);
   assert.equal(none.status, 1);

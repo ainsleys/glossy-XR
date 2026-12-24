@@ -117,6 +117,10 @@ async function fill(mark) {
   const obj = (n) => form({ name: mark, transform: '{"x":1}' }, [['model', `# ${mark} ${n}\nv 0 0 0\n`, `${mark}.obj`], ['files', `# ${mark} material\n`, `${mark}.mtl`]]);
   const kept = await send('POST', `${p}/assets`, obj('in the room')), removed = await send('POST', `${p}/assets`, obj('removed and kept')), marked = await send('POST', `${p}/assets`, obj('to be cleared'));
   await send('DELETE', `${p}/assets/${removed.id}`);
+  // a time layer and a perspective with a note and an asset in them, and an asset of the note that was deleted for good, whose tie to the note is kept
+  const layer = await send('POST', `${p}/time-layers`, { name: `${mark} layer`, names: { tr: mark }, period: { label: mark } }), view = await send('POST', `${p}/perspectives`, { name: `${mark} view`, description: mark });
+  for (const at of [`annotations/${note.id}`, `assets/${kept.id}`]) await send('PATCH', `${p}/${at}`, { timeLayers: [layer.id], perspectives: [view.id] });
+  const purged = await send('POST', `${p}/assets`, obj('deleted for good')); await send('PATCH', `${p}/assets/${purged.id}`, { noteId: note.id }); await send('DELETE', `${p}/assets/${purged.id}?purge=1`);
   // from before uploads had folders, and one whose clearing was interrupted: no route makes these any more
   fs.writeFileSync(path.join(dir, 'models', id, 'old.obj'), `# ${mark} old\n`); fs.writeFileSync(path.join(dir, 'models', id, 'old.png'), `${mark} old texture`);
   const db = new DatabaseSync(path.join(dir, 'glossy.db'), { timeout: 5000 });
@@ -136,7 +140,7 @@ async function fill(mark) {
   await settled(id);
   const chat = await send('GET', `${p}/chat`);
   const urls = ['', '/annotations', '/assets', '/chat', '/events', '/sessions', '/traces', `/traces/${session}`, '/session-audio', `/session-audio/${session}-0.webm`, `/session-audio/${session}-1.webm`,
-    '/proposals', '/proposals/files', '/proposals/stats', '/proposals/labels', `/proposals/${mark}-r1/audio`, '/steps', '/steps.jsonl', '/export', '/export?format=edm'].map((u) => p + u);
+    '/proposals', '/proposals/files', '/proposals/stats', '/proposals/labels', `/proposals/${mark}-r1/audio`, '/steps', '/steps.jsonl', '/export', '/export?format=edm', '/export?voice=0', '/export?voice=0&movement=0', '/time-layers', `/time-layers/${layer.id}`, '/perspectives', `/perspectives/${view.id}`].map((u) => p + u);
   urls.push(note.audioUrl, reply.audioUrl, spoken.audioUrl, chat.find((c) => c.role === 'operator').audioUrl, kept.url, kept.url.replace('.obj', '.mtl'), `/models/${id}/old.obj`, `/models/${id}/old.png`);
   return { id, urls, note, session };
 }
@@ -185,7 +189,7 @@ test('a deleted project leaves no row, no file and no address, and another proje
   // what a page that is still open goes on to send
   const p = `/api/projects/${a.id}`, before = tree();
   for (const [url, body] of [['/events', { session: a.session, events: [{ t: 1, kind: 'x' }] }], ['/traces', { session: a.session, frames: [{ t: 1 }] }], [`/session-audio/${a.session}?part=0&seq=1`, Buffer.from('more')], [`/session-audio/${a.session}?part=5&seq=0`, Buffer.from('new part')],
-    ['/annotations', form(NOTE, sound('late'))], ['/chat/audio', form({}, sound('late'))], ['/chat', { text: 'late', speak: true }], ['/assets', form({}, [['model', 'v 0 0 0\n', 'late.obj']])], ['/steps', { kind: 'end' }], ['/steps/header', {}], ['/control', { action: 'stop' }]]) {
+    ['/annotations', form(NOTE, sound('late'))], ['/chat/audio', form({}, sound('late'))], ['/chat', { text: 'late', speak: true }], ['/assets', form({}, [['model', 'v 0 0 0\n', 'late.obj']])], ['/steps', { kind: 'end' }], ['/steps/header', {}], ['/control', { action: 'stop' }], ['/time-layers', { name: 'late' }], ['/perspectives', { name: 'late' }]]) {
     assert.equal((await fetch(`${base}${p}${url}`, { method: 'POST', body: body instanceof FormData || Buffer.isBuffer(body) ? body : JSON.stringify(body), headers: body instanceof FormData || Buffer.isBuffer(body) ? {} : { 'content-type': 'application/json' } })).status, 404, url);
   }
   assert.deepEqual(tree(), before); assert.deepEqual(rowsWith(a.id), []);

@@ -208,7 +208,7 @@ test('every kind the page logs is either listed as no movement or named here as 
   const src = path.join(ROOT, 'client/src'), kinds = new Set(fs.readdirSync(src).filter((f) => f.endsWith('.js')).flatMap((f) => [...fs.readFileSync(path.join(src, f), 'utf8').matchAll(/\blog\('([a-z:-]+)'/g)].map((m) => m[1])));
   const vf = createVoiceFree({ notes: [], still: true }), gone = [...kinds].filter((kind) => !vf.events([{ kind, data: null }]).length).sort();
   assert.ok(kinds.size > 40);
-  assert.deepEqual(gone, ['input:connected', 'input:disconnected', 'input:hold', 'input:ignored', 'input:microgesture', 'input:select', 'input:thumb', 'move', 'pinch', 'record:start-unseen', 'session:voice-sample']);
+  assert.deepEqual(gone, ['input:connected', 'input:disconnected', 'input:hold', 'input:ignored', 'input:microgesture', 'input:select', 'input:thumb', 'move', 'pinch', 'record:late-start', 'record:start-unseen', 'session:voice-sample']);
 });
 
 test('no voice-free file holds an address of a recording, a loudness, a name or a withdrawn note', () => {

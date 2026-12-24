@@ -32,7 +32,7 @@ test('a time layer and a perspective are stored with their fields, in order, and
   assert.equal(db.timeLayers.get(other, morning.id), null); assert.deepEqual(db.timeLayers.list(other), []);   // one project's layers are not another's
   db.close(); db = openDb(dir);
   assert.equal(db.timeLayers.get(p, morning.id).name, 'Dawn');
-  db.projects.remove(p);
+  db.projects.markDeleted(p); db.projects.forget(p);
   assert.equal(raw((d) => d.prepare('SELECT (SELECT COUNT(*) FROM time_layers) + (SELECT COUNT(*) FROM perspectives) AS n').get().n), 0);
 });
 
@@ -45,7 +45,7 @@ test('layers with one sort that were made at the same moment stay in the order o
     const middle = groups.list(p)[5]; groups.update(p, middle.id, { sort: 1 }); groups.update(p, middle.id, { sort: 7 }); assert.deepEqual(groups.list(p).map((g) => g.name), names);   // away and back
     groups.remove(p, groups.list(p)[11].id); groups.create(p, { name: '11', sort: 7 }); raw((d) => d.exec('VACUUM')); assert.deepEqual(groups.list(p).map((g) => g.name), names);
     const project = db.projects.get(p); assert.deepEqual(project[key].map((g) => g.name), names); assert.deepEqual(db.projects.list().find((x) => x.id === p)[key].map((g) => g.name), names);
-    const graph = toEdm(project, [], { base: 'http://h', provider: 'x', rights: 'y' })['@graph'];
+    const graph = toEdm(project, [], { base: 'http://h.example', provider: 'x', rights: 'y' })['@graph'];
     assert.deepEqual(graph.filter((n) => n['@id'].includes(`/${at}/`)).map((n) => n['skos:prefLabel']), names);
     const asSet = graph.filter((n) => n['@id'].includes(`/${at}/`)).reverse().sort((a, b) => a['glossy:position'] - b['glossy:position']); assert.deepEqual(asSet.map((n) => n['skos:prefLabel']), names);   // for a reader that keeps no order of the list
   }

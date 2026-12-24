@@ -105,7 +105,7 @@ test('EDM: a note names its layers under glossy: alone, its own period as its ti
 
 test('EDM: begin and end are a year or a date with the year first, and any other text of a period is a note', () => {
   const project = { id: 'p', name: 'x', createdAt: '', updatedAt: '', assets: [] }, a = { id: 'a', author: 'A', consent: true, createdAt: '', durationMs: 1, audioUrl: '/audio/a.webm', anchor: {} };
-  const of = (period) => { const g = toEdm(project, [{ ...a, period }], { base: 'http://h', provider: 'x', rights: 'y' })['@graph']; const { '@id': _, '@type': __, ...rest } = g.find((n) => n['@type'] === 'edm:TimeSpan'); return rest; };
+  const of = (period) => { const g = toEdm(project, [{ ...a, period }], { base: 'http://h.example', provider: 'x', rights: 'y' })['@graph']; const { '@id': _, '@type': __, ...rest } = g.find((n) => n['@type'] === 'edm:TimeSpan'); return rest; };
   assert.deepEqual(of({ from: '1950', to: '1951-02-28' }), { 'skos:prefLabel': '1950–1951-02-28', 'edm:begin': '1950', 'edm:end': '1951-02-28' });
   assert.deepEqual(of({ from: '1950-06', to: '0099', label: 'long' }), { 'skos:prefLabel': 'long', 'edm:begin': '1950-06', 'edm:end': '0099' });
   assert.deepEqual(of({ from: '2000-02-29' }), { 'skos:prefLabel': '2000-02-29', 'edm:begin': '2000-02-29' });

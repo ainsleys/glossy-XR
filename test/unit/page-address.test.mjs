@@ -8,7 +8,7 @@ test('the name is taken out of an address, and every other parameter stays as it
   assert.equal(withoutName('/?project=ab12&name=Someone&mode=visitor'), '/?project=ab12&mode=visitor');
   assert.equal(withoutName('/?name=Someone&focus=a%20b&trail'), '/?focus=a%20b&trail');
   assert.equal(withoutName('/index.html?name=Someone'), '/index.html');
-  assert.equal(withoutName('https://host:5173/?lang=tr&name=Someone'), 'https://host:5173/?lang=tr');
+  assert.equal(withoutName('https://host.example:5173/?lang=tr&name=Someone'), 'https://host.example:5173/?lang=tr');
 });
 test('also in another letter case, written with percent signs, given twice, empty, or with a value that cannot be decoded', () => {
   for (const q of ['NAME=Someone', 'Name=Someone', '%6Eame=Someone', 'n%41me=Someone', '+name=Someone', 'name=Some%20one', 'name=S%C3%B6meone', 'name=Someone%', 'name=Someone&name=Someone', 'name=a=Someone', 'name=a?Someone', 'name', 'name=']) {
@@ -28,7 +28,7 @@ test('the part after # is left out: it can hold anything', () => {
 // ---- the log itself, with the few things of a page that it uses ---------------------------------------------------
 
 const heard = {}, search = '?project=ab12&name=Someone%20Real&mode=visitor';
-const stand = { addEventListener: (kind, fn) => { heard[kind] = fn; }, location: { pathname: '/', search, href: `https://host/${search}` }, innerWidth: 800, innerHeight: 600 };
+const stand = { addEventListener: (kind, fn) => { heard[kind] = fn; }, location: { pathname: '/', search, href: `https://host.example/${search}` }, innerWidth: 800, innerHeight: 600 };
 const had = Object.fromEntries(Object.keys(stand).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
 before(() => { for (const [k, value] of Object.entries(stand)) Object.defineProperty(globalThis, k, { value, configurable: true, writable: true }); });
 after(() => { for (const [k, d] of Object.entries(had)) if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; });

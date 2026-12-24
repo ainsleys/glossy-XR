@@ -19,18 +19,18 @@ test('each audio WebResource carries the media type of its file extension', () =
 
 const project = { id: 'p1', name: 'Room', createdAt: '2030-01-01T00:00:00Z', updatedAt: '2030-01-01T00:00:00Z', assets: [] };
 const note = (id, more = {}) => ({ id, audioUrl: `/audio/${id}.webm`, author: 'A', createdAt: '2030-01-01T00:00:00Z', durationMs: 1000, anchor: { x: 0, y: 0, z: 0 }, ...more });
-const graphOf = (notes, p = project) => toEdm(p, notes, { base: 'http://h', provider: 'test', rights: 'http://r' })['@graph'];
+const graphOf = (notes, p = project) => toEdm(p, notes, { base: 'http://h.example', provider: 'test', rights: 'http://r.example' })['@graph'];
 
 test('the length of a recording is a number of milliseconds, and an ISO duration as its extent; an unknown length is not given as zero', () => {
   const graph = graphOf([note('a', { durationMs: 1200 }), note('b', { durationMs: 61000 }), note('c', { durationMs: null }), note('d', { durationMs: 1250 }), note('e', { durationMs: 1001 }), note('f', { durationMs: 1234.5 }), note('g', { durationMs: 7 }), note('h', { durationMs: 100000 })]);
-  const of = (id) => { const n = graph.find((x) => x['@id'] === `http://h/audio/${id}.webm`); return [n['ebucore:duration'], n['dcterms:extent']]; };
+  const of = (id) => { const n = graph.find((x) => x['@id'] === `http://h.example/audio/${id}.webm`); return [n['ebucore:duration'], n['dcterms:extent']]; };
   assert.deepEqual([of('a'), of('b'), of('c')], [[1200, 'PT1.2S'], [61000, 'PT61S'], [undefined, undefined]]);
   assert.deepEqual(['d', 'e', 'f', 'g', 'h'].map(of), [[1250, 'PT1.25S'], [1001, 'PT1.001S'], [1235, 'PT1.235S'], [7, 'PT0.007S'], [100000, 'PT100S']]);
 });
 
 test('dc:type says in words what a file is, never in a word of edm:type, and edm:type is only on the things themselves', () => {
   const file = (name, type, mode) => ({ id: name, url: `/models/p1/${name}`, name, type, createdAt: '', options: mode ? { mode } : {} });
-  const graph = graphOf([note('a', { links: [{ kind: 'image', url: '/models/p1/loom.png' }, { kind: 'url', url: 'http://x/' }] })], { ...project, assets: [file('room.glb', 'gltf'), file('pot.obj', 'obj'), file('scan.ply', 'ply'), file('dots.pcd', 'pcd'), file('room.spz', 'splat'), file('wall.jpg', 'image', 'plane'), file('old.jpg', 'image'), file('sky.jpg', 'image', 'sphere'), file('film.mp4', 'video'), file('round.mp4', 'video', 'sphere')] });
+  const graph = graphOf([note('a', { links: [{ kind: 'image', url: '/models/p1/loom.png' }, { kind: 'url', url: 'http://x.example/' }] })], { ...project, assets: [file('room.glb', 'gltf'), file('pot.obj', 'obj'), file('scan.ply', 'ply'), file('dots.pcd', 'pcd'), file('room.spz', 'splat'), file('wall.jpg', 'image', 'plane'), file('old.jpg', 'image'), file('sky.jpg', 'image', 'sphere'), file('film.mp4', 'video'), file('round.mp4', 'video', 'sphere')] });
   const kinds = graph.filter((n) => n['@type'] === 'edm:WebResource').map((n) => [n['@id'].split('/').pop(), n['dc:type']]);
   assert.deepEqual(kinds, [['room.glb', '3D model'], ['pot.obj', '3D model'], ['scan.ply', '3D model, point cloud or Gaussian splat'], ['dots.pcd', 'point cloud'], ['room.spz', 'Gaussian splat'], ['wall.jpg', 'image'], ['old.jpg', 'image'], ['sky.jpg', 'panorama'], ['film.mp4', 'video'], ['round.mp4', 'panorama video'], ['a.webm', undefined], ['loom.png', 'image'], ['', undefined]]);
   for (const [, kind] of kinds) assert.ok(!['3D', 'IMAGE', 'VIDEO', 'SOUND', 'TEXT'].includes(kind));
@@ -40,7 +40,7 @@ test('dc:type says in words what a file is, never in a word of edm:type, and edm
 test('a period keeps its address in every export, whatever notes come before it, and two periods never share one', () => {
   const fifties = { from: '1950', to: '1959' }, mill = { label: 'the mill years' }, a = note('a', { period: fifties }), b = note('b', { period: mill }), c = note('c', { period: { ...mill } });
   const at = (notes, id) => graphOf(notes).find((n) => n['@id'].endsWith(`/annotations/${id}`))['dcterms:temporal'];
-  assert.match(at([a, b], 'b'), /^http:\/\/h\/api\/projects\/p1\/export#timespan-[0-9a-f]{16}$/);
+  assert.match(at([a, b], 'b'), /^http:\/\/h\.example\/api\/projects\/p1\/export#timespan-[0-9a-f]{16}$/);
   assert.equal(at([a, b], 'b'), at([a, b], 'b')); assert.equal(at([a, b], 'b'), at([b], 'b')); assert.equal(at([note('new', { period: { from: '1900' } }), a, b, c], 'a'), at([a], 'a')); assert.equal(at([a, b, c], 'c'), at([b], 'b'));
   const every = [fifties, mill, { from: '1950' }, { to: '1950' }, { label: '1950' }, { from: '1950', label: '1959' }].map((period) => at([note('x', { period })], 'x'));
   assert.equal(new Set(every).size, every.length); assert.equal(graphOf([a, b, c]).filter((n) => n['@type'] === 'edm:TimeSpan').length, 2);
