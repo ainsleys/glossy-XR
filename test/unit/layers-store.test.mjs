@@ -71,7 +71,7 @@ test('a database from before layers opens with every row of every table as it wa
   const n = note({ assetId: a.id, layer: 'a word of my own', period: { from: '1950' }, transcript: 'hello' }); note({ parent: n });
   db.steps.change(p, a.id, { transform: { x: 2 } }, s); db.chat.add(p, { role: 'visitor', text: 'hi' }); db.events.add(p, 's1', [{ t: 1, at: '2030-01-01T00:00:00.000Z', kind: 'stats', data: { fps: 72 } }]);
   db.steps.remove(p, asset(), s); db.close();
-  raw((d) => d.exec(`DROP TABLE time_layers; DROP TABLE perspectives; ${['annotations', 'assets'].flatMap((t) => ['time_layers', 'perspectives'].map((c) => `ALTER TABLE ${t} DROP COLUMN ${c};`)).join(' ')}`));
+  raw((d) => d.exec(`DROP TABLE time_layers; DROP TABLE perspectives; ${['annotations', 'assets'].flatMap((t) => ['time_layers', 'perspectives'].map((c) => `ALTER TABLE ${t} DROP COLUMN ${c};`)).join(' ')} ALTER TABLE annotations DROP COLUMN updated_at;`));
   const { rows, was } = raw((d) => {
     const tables = d.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).all().map((t) => t.name);
     const cols = tables.map((t) => [t, d.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name).join(', ')]);
@@ -82,7 +82,13 @@ test('a database from before layers opens with every row of every table as it wa
   for (let i = 0; i < 2; i++) { openDb(dir).close(); assert.deepEqual(raw(rows), was); }
   db = openDb(dir);
   assert.deepEqual([...db.annotations.list(p), ...db.assets.list(p)].map((r) => [r.timeLayers, r.perspectives]), [[null, null], [null, null], [null, null]]);
-  assert.deepEqual(db.timeLayers.list(p), []);
+  assert.deepEqual(db.timeLayers.list(p), []); assert.deepEqual(db.annotations.list(p).map((r) => r.updatedAt), [null, null]);
+});
+
+test('the words of a note, and a place that the words give it or take back, are changes of the note', () => {
+  const id = note({ transcriptStatus: 'pending', objectId: 'wall' }), at = () => db.annotations.get(p, id).updatedAt, clear = () => raw((d) => d.exec('UPDATE annotations SET updated_at = NULL'));
+  assert.equal(at(), null);
+  for (const change of [() => db.annotations.setTranscript(p, id, { transcript: 'the lamp', status: 'done' }), () => db.annotations.moveAnchor(p, id, { x: 1, y: 1, z: 1, objectId: 'lamp' }), () => db.annotations.restoreAnchor(p, id)]) { change(); assert.ok(at(), String(change)); clear(); }
 });
 
 test('a read-only store has the layers and writes nothing; an older database is refused', () => {

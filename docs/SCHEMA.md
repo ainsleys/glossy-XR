@@ -26,6 +26,7 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 | `project` | string | never | server | The project's id. |
 | `author` | string | never | client | Who spoke: the name the contributor gave, up to 120 characters. Required. |
 | `createdAt` | string | never | server | When the clip was saved, ISO 8601. |
+| `updatedAt` | string | null when the record has not changed since it was saved, and on records from before this field until they change | server | When the record last changed, ISO 8601: a field that a reviewer changed, consent, the words when they arrive, the place when the note moves, the end of a reply's parent. A request that changes nothing does not move it. |
 | `layer` | string | never | client, reviewer | A free label (draft, review, a period name), up to 120 characters; `default` when none is given. |
 | `consent` | boolean | never | client, reviewer | The contributor's consent. A clip can only be created with `true`; a reviewer sets `false` when consent is withdrawn. |
 | `cloudConsent` | boolean | never | client, server | The contributor also agreed to cloud transcription. Set at creation only: `true` when the client sent `cloudConsent: true` and the project's `cloudFallback` was on at that moment, otherwise `false`. The annotation `PATCH` cannot change it. |
@@ -606,7 +607,7 @@ The names this document describes, checked against the code by `test/unit/schema
 ```json
 {
   "record": [
-    "id", "project", "author", "createdAt", "layer", "consent", "cloudConsent",
+    "id", "project", "author", "createdAt", "updatedAt", "layer", "consent", "cloudConsent",
     "audioUrl", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
     "anchor.by", "anchor.size", "anchor.background", "anchor.assetId", "anchor.itemGone",

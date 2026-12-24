@@ -84,6 +84,21 @@ test('a layer or a perspective that cannot be read is refused with a reason, and
   }
 });
 
+test('one that is used is not deleted: 409 with the counts', async () => {
+  const r = await room();
+  for (const [at, key] of KINDS) {
+    const id = await r.make(at, 'used'), n = (await r.note({ [key]: [id] })).body, a = (await r.upload({ [key]: [id] })).body, gone = (await r.upload({ [key]: [id] })).body;
+    await r.on('DELETE', `/assets/${gone.id}`);                                   // removed and kept
+    const refused = await r.on('DELETE', `${at}/${id}`);
+    assert.equal(refused.status, 409); const { error, ...counts } = refused.body; assert.match(error, /in use/); assert.deepEqual(counts, { notes: 1, assets: 1, removedAssets: 1 });
+    assert.equal((await r.on('GET', `${at}/${id}`)).status, 200);
+    await r.on('PATCH', `/annotations/${n.id}`, { [key]: null }); await r.on('PATCH', `/assets/${a.id}`, { [key]: null });
+    assert.equal((await r.on('DELETE', `${at}/${id}`)).status, 409);
+    await r.on('DELETE', `/assets/${gone.id}?purge=1`);
+    assert.equal((await r.on('DELETE', `${at}/${id}`)).status, 204);
+  }
+});
+
 test('the pages of the project are told of every change, with the whole list in its order', async () => {
   const r = await room(), socket = io(base, { transports: ['websocket'] }), got = [];
   try {
@@ -97,4 +112,66 @@ test('the pages of the project are told of every change, with the whole list in 
     for (let i = 0; i < 50 && got.length < want.length; i++) await new Promise((d) => setTimeout(d, 50));
     assert.deepEqual(got, want);
   } finally { socket.close(); }
+});
+
+const values = (x) => [x.timeLayers, x.perspectives];
+test('a list, the empty list and null stay three values in the routes, when a thing is made and when it is changed', async () => {
+  const r = await room(), l = await r.make('/time-layers', 'Morning'), l2 = await r.make('/time-layers', 'Evening'), v = await r.make('/perspectives', 'Kitchen');
+  for (const [make, at] of [[r.note, '/annotations'], [r.upload, '/assets']]) {
+    const read = async (id) => values((await r.on('GET', at)).body.find((x) => x.id === id));
+    for (const [sent, want] of [[{}, [null, null]], [{ timeLayers: 'null', perspectives: 'null' }, [null, null]], [{ timeLayers: [], perspectives: [] }, [[], []]], [{ timeLayers: [l2, l, l2], perspectives: [v] }, [[l2, l], [v]]], [{ timeLayers: [] }, [[], null]]]) {
+      const { status, body } = await make(sent);
+      assert.equal(status, 201); assert.deepEqual(values(body), want, JSON.stringify(sent)); assert.deepEqual(await read(body.id), want);
+    }
+    const { id } = (await make()).body;
+    for (const [sent, want] of [[{ timeLayers: [l] }, [[l], null]], [{ perspectives: [] }, [[l], []]], [{ timeLayers: [] }, [[], []]], [{ timeLayers: null }, [null, []]], [{ timeLayers: [l, l2], perspectives: [v] }, [[l, l2], [v]]], [{}, [[l, l2], [v]]], [{ perspectives: null }, [[l, l2], null]]]) {
+      const { status, body } = await r.on('PATCH', `${at}/${id}`, sent);
+      assert.equal(status, 200); assert.deepEqual(values(body), want, JSON.stringify(sent)); assert.deepEqual(await read(id), want);
+    }
+  }
+});
+
+test('a note that arrives with a label that cannot be used is saved without it, and the server says so', async () => {
+  const r = await room(), other = await room(), l = await r.make('/time-layers', 'Morning'), foreign = await other.make('/time-layers', 'Morning');
+  const many = []; for (let i = 0; i < 51; i++) many.push(await r.make('/perspectives', `${i}`));
+  for (const [sent, want, said] of [
+    [{ timeLayers: [l, 'gone1234'] }, [[l], null], /timeLayers: 1 of its ids left out: \["gone1234"\]/], [{ timeLayers: [foreign] }, [null, null], new RegExp(`left out: \\["${foreign}"\\]`)],   // null and not []: nobody said "always"
+    [{ timeLayers: '{oops', perspectives: '5' }, [null, null], /perspectives: it is no list of ids/], [{ timeLayers: [5, null, [l]] }, [null, null], /3 of its ids left out/], [{ perspectives: many }, [null, many.slice(0, 50)], /perspectives: 1 of its ids left out/],
+  ]) {
+    logged = '';
+    const { status, body } = await r.note(sent);
+    assert.equal(status, 201); assert.deepEqual(values(body), want); assert.ok(fs.existsSync(path.join(dir, body.audioUrl)));
+    for (let i = 0; i < 20 && !said.test(logged); i++) await new Promise((d) => setTimeout(d, 25));
+    assert.match(logged, said);
+  }
+});
+
+test('an asset that arrives, and any change, with a label that cannot be used is refused, and nothing is stored', async () => {
+  const r = await room(), l = await r.make('/time-layers', 'Morning'), n = (await r.note({ timeLayers: [l] })).body, a = (await r.upload({ timeLayers: [l] })).body;
+  const many = []; for (let i = 0; i < 51; i++) many.push(await r.make('/perspectives', `${i}`));
+  const folders = () => fs.readdirSync(path.join(dir, 'models', r.id)).length, was = folders();
+  for (const bad of [{ timeLayers: [l, 'gone1234'] }, { perspectives: [l] }, { timeLayers: '{oops' }, { timeLayers: '5' }, { timeLayers: { 0: l } }, { timeLayers: [5] }, { timeLayers: [null] }, { perspectives: many }]) {
+    const said = JSON.stringify(bad).slice(0, 60), up = await r.upload(bad);
+    assert.equal(up.status, 400, said); assert.match(up.body.error, /timeLayers|perspectives/);
+    for (const at of [`/annotations/${n.id}`, `/assets/${a.id}`]) assert.equal((await r.on('PATCH', at, { ...bad, period: { from: '1900' }, name: 'changed' })).status, 400, `${at} ${said}`);
+  }
+  assert.equal(folders(), was);
+  const [note] = await r.notes(), assets = await r.assets();
+  assert.deepEqual([values(note), note.period, assets.length, values(assets[0]), assets[0].name], [[[l], null], null, 1, [[l], null], 'a.obj']);
+  assert.equal((await r.on('PATCH', `/assets/${a.id}`, { perspectives: many.slice(1) })).status, 200);
+});
+
+test('a note tells when it last changed: nothing at first, then with each change of it, and not with a request that changes nothing', async () => {
+  const r = await room(), l = await r.make('/time-layers', 'Morning'), a = (await r.upload()).body, n = (await r.note({ assetId: a.id })).body, still = (await r.note()).body, reply = (await r.note({ parent: still.id })).body;
+  assert.equal(n.updatedAt, null);
+  const at = async (id = n.id) => (await r.notes()).find((x) => x.id === id).updatedAt;
+  let last = '';
+  const moves = async (what, fn) => { await new Promise((d) => setTimeout(d, 5)); const before = new Date().toISOString(); await fn(); const now = await at(); assert.ok(now >= before && now > last, `${what}: ${last} then ${now}`); last = now; };
+  const patch = (body) => r.on('PATCH', `/annotations/${n.id}`, body);
+  for (const body of [{ layer: 'draft' }, { period: { from: '1950' } }, { consent: false }, { links: [{ url: 'https://example.org/' }] }, { language: 'tr' }, { timeLayers: [l] }, { timeLayers: [] }, { timeLayers: null }, { perspectives: [] }]) await moves(JSON.stringify(body), () => patch(body));
+  await moves('its model moves', () => r.on('PATCH', `/assets/${a.id}`, { transform: { x: 3 } }));
+  await moves('that move is taken back', () => r.on('POST', '/steps/undo', {}));
+  for (const body of [{}, { layer: 'draft' }, { period: { from: '1950' } }, { consent: false }, { language: 'tr' }, { perspectives: [] }]) { await patch(body); assert.equal(await at(), last, JSON.stringify(body)); }
+  assert.equal(await at(still.id), null); assert.equal(await at(reply.id), null);
+  await r.on('DELETE', `/annotations/${still.id}`); assert.ok(await at(reply.id));   // it is no reply any more
 });

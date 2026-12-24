@@ -227,7 +227,8 @@ function validateAnnotation(body, projectId) {
   const mode = body.mode === 'interview' ? 'interview' : 'walk';
   const language = body.language && LANG_RE.test(String(body.language)) ? String(body.language) : null;
   const poseSource = body.poseSource === 'xr' ? 'xr' : 'desktop';
-  return { errors, ...at, author, layer, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, levels, nearObjects, anchorBy, objectSize, objectBackground, assetId, prompt, mode, language };
+  const [timeLayers, perspectives] = [db.timeLayers, db.perspectives].map((g) => g.arriving(projectId, body[g.field], (why) => console.warn(`annotation in project ${projectId}: ${g.field}: ${why}`)));
+  return { errors, ...at, author, timeLayers, perspectives, layer, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, levels, nearObjects, anchorBy, objectSize, objectBackground, assetId, prompt, mode, language };
 }
 
 // ---- http ------------------------------------------------------------------
@@ -405,7 +406,8 @@ app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: '
     transform = sanitizeTransform(transform);
   }
   let meta;
-  try { meta = parseMeta(req.body?.step); } catch (e) { return refuse(e.message); }
+  let lists;
+  try { meta = parseMeta(req.body?.step); lists = listsOf(req); } catch (e) { return refuse(e.message); }
   const name = (typeof req.body?.name === 'string' && req.body.name.trim().slice(0, 120)) || main.originalname;
   const sent = [main, ...(req.files?.files || [])], names = sent.map((f) => f.filename);
   const twice = names.find((n, i) => names.findIndex((m) => m.toLowerCase() === n.toLowerCase()) !== i);   // the second took the place of the first
@@ -425,7 +427,7 @@ app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: '
       (_m, key, opts, file) => `${key}${opts || ' '}${safeName(file.trim().split(/[\\/]/).pop())}`);
     fs.writeFileSync(f.path, mtl);
   }
-  const { asset, step } = db.steps.add(req.params.id, { url: `/models/${req.params.id}/${req.uploadId}/${main.filename}`, type, name, transform, options }, meta);
+  const { asset, step } = db.steps.add(req.params.id, { url: `/models/${req.params.id}/${req.uploadId}/${main.filename}`, type, name, transform, options, ...lists }, meta);
   sendChange(req.params.id, step);
   res.status(201).json({ ...asset, step: brief(step), ...(files ? { files } : {}) });
 });
@@ -440,6 +442,7 @@ app.patch('/api/projects/:id/assets/:aid', projectOr404, (req, res) => {
   }
   if (req.body?.options !== undefined && typeof req.body.options === 'object') patch.options = req.body.options;
   if (req.body?.visible !== undefined) patch.visible = !!req.body.visible;
+  Object.assign(patch, listsOf(req));
   if (req.body?.sort !== undefined) patch.sort = Number(req.body.sort) || 0;
   if (req.body?.ifUnplaced === true && !Object.keys(patch).length) {     // nothing to change, so nobody is told and no step is written
     const cur = db.assets.get(req.params.id, req.params.aid);
@@ -509,7 +512,8 @@ app.get('/api/projects/:id/steps.jsonl', projectOr404, (req, res) => {
 });
 
 // time layers and perspectives (server/layers.js). The address of a single one is lasting: the EDM file names it by that.
-function groupRoutes(at, groups, key) {
+function groupRoutes(at, groups) {
+  const key = groups.field;
   const tell = (projectId) => io.to(projectId).emit(`${key}:updated`, { project: projectId, [key]: groups.list(projectId) });   // the whole list, in its order
   const missing = (res) => res.status(404).json({ error: `${groups.word} not found` });
   app.get(at, projectOr404, (req, res) => res.json(groups.list(req.params.id)));
@@ -533,8 +537,10 @@ function groupRoutes(at, groups, key) {
     res.status(204).end();
   });
 }
-groupRoutes('/api/projects/:id/time-layers', db.timeLayers, 'timeLayers');
-groupRoutes('/api/projects/:id/perspectives', db.perspectives, 'perspectives');
+/** The lists of time layers and perspectives that a request sent for a note or an asset, checked. A list that was not sent has no key. */
+const listsOf = (req) => Object.fromEntries([db.timeLayers, db.perspectives].map((g) => [g.field, g.asked(req.params.id, req.body?.[g.field])]).filter(([, ids]) => ids !== undefined));
+groupRoutes('/api/projects/:id/time-layers', db.timeLayers);
+groupRoutes('/api/projects/:id/perspectives', db.perspectives);
 
 function sanitizeTransform(t) {
   if (!t || typeof t !== 'object' || Object.keys(t).length === 0) return {};   // {} means "not set yet": client auto-fits on first load
@@ -563,7 +569,7 @@ app.post('/api/projects/:id/annotations', projectOr404, audioUpload.single('audi
     audioUrl: `/audio/${req.file.filename}`, durationMs: Number(req.body.durationMs) || null, consent: true,
     cloudConsent: v.cloudConsent && req.project.cloudFallback === true,   // a project switched on later never applies to this clip
     transcriptStatus: transcriber.enabled ? 'pending' : 'skipped',
-    parent: v.parent, period: v.period, pose: v.pose, poseSource: v.poseSource, hands: v.hands, levels: v.levels, nearObjects: v.nearObjects, anchorBy: v.anchorBy, objectSize: v.objectSize, objectBackground: v.objectBackground, assetId: v.assetId, prompt: v.prompt, mode: v.mode, language: v.language,
+    parent: v.parent, period: v.period, pose: v.pose, poseSource: v.poseSource, hands: v.hands, levels: v.levels, nearObjects: v.nearObjects, anchorBy: v.anchorBy, objectSize: v.objectSize, objectBackground: v.objectBackground, assetId: v.assetId, timeLayers: v.timeLayers, perspectives: v.perspectives, prompt: v.prompt, mode: v.mode, language: v.language,
   });
   io.to(req.params.id).emit('annotation:new', record);     // the record we just saved, to everyone in the project
   if (record.parent) io.to(req.params.id).emit('annotation:updated', db.annotations.get(req.params.id, record.parent));   // its reply count moved
@@ -571,7 +577,7 @@ app.post('/api/projects/:id/annotations', projectOr404, audioUpload.single('audi
   queueTranscription(record);
 });
 
-// edit the fields a reviewer may change after the fact: layer, period (temporal reference), consent, links (photos and documents attached to the clip), language (for the next transcription)
+// edit the fields a reviewer may change after the fact: layer, period (temporal reference), consent, links (photos and documents attached to the clip), language (for the next transcription), timeLayers, perspectives
 app.patch('/api/projects/:id/annotations/:aid', projectOr404, (req, res) => {
   const patch = {};
   if (req.body?.layer !== undefined) patch.layer = String(req.body.layer).trim().slice(0, 120) || 'default';
@@ -579,6 +585,7 @@ app.patch('/api/projects/:id/annotations/:aid', projectOr404, (req, res) => {
   try { if (req.body?.period !== undefined) patch.period = parsePeriod(req.body.period); } catch (e) { return res.status(400).json({ error: 'period: ' + e.message }); }
   try { if (req.body?.links !== undefined) patch.links = parseLinks(req.body.links); } catch (e) { return res.status(400).json({ error: 'links: ' + e.message }); }
   if (req.body?.language !== undefined) patch.language = req.body.language && LANG_RE.test(String(req.body.language)) ? String(req.body.language) : null;
+  Object.assign(patch, listsOf(req));
   const a = db.annotations.update(req.params.id, req.params.aid, patch);
   if (!a) return res.status(404).end();
   io.to(req.params.id).emit('annotation:updated', a);

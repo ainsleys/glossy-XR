@@ -169,6 +169,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     ['asset_id', 'TEXT'],           // the asset the anchor lies on: the note moves with it; NULL = on no asset, or saved before the column. Kept when the asset is removed
     ['time_layers', 'TEXT'],        // the time layers the note belongs to: JSON [id]; [] = always, NULL = nobody has said
     ['perspectives', 'TEXT'],       // the same for perspectives
+    ['updated_at', 'TEXT'],         // when the note last changed; NULL = never, or not since the column
   ]);
   addCols('projects', [
     ['language', 'TEXT'],           // default transcription language for the project; NULL = detect
@@ -216,19 +217,19 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     listAllAnnotations: db.prepare(`${ANN} ORDER BY a.project_id, a.created_at`),
     getAnnotation: db.prepare(`${ANN} WHERE a.id = ? AND a.project_id = ?`),
     listChildren: db.prepare(`SELECT id FROM annotations WHERE parent_id = ? AND project_id = ?`),
-    detachChildren: db.prepare(`UPDATE annotations SET parent_id = NULL WHERE parent_id = ? AND project_id = ?`),
+    detachChildren: db.prepare(`UPDATE annotations SET parent_id = NULL, updated_at = ? WHERE parent_id = ? AND project_id = ?`),
     insertAnnotation: db.prepare(`
       INSERT INTO annotations (id, project_id, author, created_at, x, y, z, object_id, layer, audio_url, duration_ms, transcript, transcript_status, consent,
                                parent_id, period, pose, pose_source, prompt, mode, language, hands, cloud_consent, levels, near_objects,
                                anchor_by, object_size, object_background, asset_id, time_layers, perspectives)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-    updateAnnotation: db.prepare(`UPDATE annotations SET layer = ?, period = ?, consent = ?, links = ?, language = ?, time_layers = ?, perspectives = ? WHERE id = ? AND project_id = ?`),
-    setTranscript: db.prepare(`UPDATE annotations SET transcript = ?, transcript_status = ?, transcript_meta = ? WHERE id = ? AND project_id = ?`),
-    moveAnchor: db.prepare(`UPDATE annotations SET x = ?, y = ?, z = ?, object_id = ?, anchor_by = 'words', object_size = ?, object_background = 0, asset_id = ?, anchor_original = ? WHERE id = ? AND project_id = ?`),
-    restoreAnchor: db.prepare(`UPDATE annotations SET x = ?, y = ?, z = ?, object_id = ?, anchor_by = ?, object_size = ?, object_background = ?, asset_id = ?, anchor_original = NULL WHERE id = ? AND project_id = ?`),
+    updateAnnotation: db.prepare(`UPDATE annotations SET layer = ?, period = ?, consent = ?, links = ?, language = ?, time_layers = ?, perspectives = ?, updated_at = ? WHERE id = ? AND project_id = ?`),
+    setTranscript: db.prepare(`UPDATE annotations SET transcript = ?, transcript_status = ?, transcript_meta = ?, updated_at = ? WHERE id = ? AND project_id = ?`),
+    moveAnchor: db.prepare(`UPDATE annotations SET x = ?, y = ?, z = ?, object_id = ?, anchor_by = 'words', object_size = ?, object_background = 0, asset_id = ?, anchor_original = ?, updated_at = ? WHERE id = ? AND project_id = ?`),
+    restoreAnchor: db.prepare(`UPDATE annotations SET x = ?, y = ?, z = ?, object_id = ?, anchor_by = ?, object_size = ?, object_background = ?, asset_id = ?, anchor_original = NULL, updated_at = ? WHERE id = ? AND project_id = ?`),
     listOnAsset: db.prepare(`SELECT id FROM annotations WHERE project_id = ? AND asset_id = ?`),
     listNaming: db.prepare(`SELECT id, x, y, z, asset_id, anchor_original, near_objects FROM annotations WHERE project_id = ?1 AND (asset_id = ?2 OR instr(anchor_original, ?2) OR instr(near_objects, ?2))`),
-    setPlaces: db.prepare(`UPDATE annotations SET x = ?, y = ?, z = ?, anchor_original = ?, near_objects = ? WHERE id = ? AND project_id = ?`),
+    setPlaces: db.prepare(`UPDATE annotations SET x = ?, y = ?, z = ?, anchor_original = ?, near_objects = ?, updated_at = ? WHERE id = ? AND project_id = ?`),
     listByTranscriptStatus: db.prepare(`${ANN} WHERE a.transcript_status = ? ORDER BY a.created_at`),
     deleteAnnotation: db.prepare(`DELETE FROM annotations WHERE id = ? AND project_id = ?`),
     countAnnotations: db.prepare(`SELECT COUNT(*) AS n FROM annotations`),
@@ -289,7 +290,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     ...(r.annotation_count !== undefined ? { annotationCount: Number(r.annotation_count) } : {}),
   });
   const annotationRow = (r) => r && ({
-    id: r.id, project: r.project_id, author: r.author, createdAt: r.created_at,
+    id: r.id, project: r.project_id, author: r.author, createdAt: r.created_at, updatedAt: r.updated_at,
     anchor: {
       x: r.x, y: r.y, z: r.z, ...(r.object_id ? { objectId: r.object_id } : {}), ...(r.anchor_by ? { by: r.anchor_by } : {}),
       ...(r.object_size ? { size: r.object_size } : {}), ...(r.object_background ? { background: true } : {}), ...(r.asset_id ? { assetId: r.asset_id } : {}), ...(r.item_gone ? { itemGone: true } : {}), ...(r.anchor_original ? { original: safeJson(r.anchor_original) } : {}),
@@ -324,7 +325,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
       const original = r.anchor_original && JSON.stringify(on(JSON.parse(r.anchor_original)));
       const near = r.near_objects && JSON.stringify(JSON.parse(r.near_objects).map(on));
       if (at.x === r.x && at.y === r.y && at.z === r.z && original === r.anchor_original && near === r.near_objects) continue;
-      q.setPlaces.run(at.x, at.y, at.z, original, near, r.id, projectId);
+      q.setPlaces.run(at.x, at.y, at.z, original, near, now(), r.id, projectId);
       ids.push(r.id);
     }
     return ids;
@@ -429,14 +430,18 @@ export function openDb(dataDir, { readOnly = false } = {}) {
         const period = patch.period === undefined ? cur.period : patch.period;
         const links = patch.links === undefined ? cur.links : patch.links;
         const language = patch.language === undefined ? cur.language : patch.language;
-        q.updateAnnotation.run(patch.layer ?? cur.layer, period ? JSON.stringify(period) : null, (patch.consent ?? cur.consent) ? 1 : 0, links?.length ? JSON.stringify(links) : null, language,
-          json(listFor(patch.timeLayers, cur.timeLayers)), json(listFor(patch.perspectives, cur.perspectives)), id, projectId);
+        const next = {
+          layer: patch.layer ?? cur.layer, period: period ? JSON.stringify(period) : null, consent: (patch.consent ?? cur.consent) ? 1 : 0, links: links?.length ? JSON.stringify(links) : null, language,
+          time_layers: json(listFor(patch.timeLayers, cur.timeLayers)), perspectives: json(listFor(patch.perspectives, cur.perspectives)),
+        };
+        const row = q.getAnnotation.get(id, projectId), changed = Object.keys(next).some((k) => next[k] !== row[k]);
+        q.updateAnnotation.run(...Object.values(next), changed ? now() : row.updated_at, id, projectId);
         q.touchProject.run(now(), projectId);
         return api.annotations.get(projectId, id);
       },
       /** status: pending | done | failed | skipped; meta holds words, model, backend, language, ms, or error */
       setTranscript: (projectId, id, { transcript, status, meta = {} }) => {
-        q.setTranscript.run(transcript ?? null, status, JSON.stringify(meta), id, projectId);
+        q.setTranscript.run(transcript ?? null, status, JSON.stringify(meta), now(), id, projectId);
         return api.annotations.get(projectId, id);
       },
       /** Moves the note to `to` {x, y, z, objectId, size, assetId} and keeps the anchor it was saved with in `original`. Returns the record, or null when there is no such note. */
@@ -444,7 +449,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
         const cur = api.annotations.get(projectId, id);
         if (!cur) return null;
         const { original, itemGone, ...was } = cur.anchor;                 // a note moved before keeps the anchor it was saved with
-        const n = q.moveAnchor.run(to.x, to.y, to.z, to.objectId ?? null, to.size ?? null, to.assetId ?? null, JSON.stringify(original || was), id, projectId).changes;
+        const n = q.moveAnchor.run(to.x, to.y, to.z, to.objectId ?? null, to.size ?? null, to.assetId ?? null, JSON.stringify(original || was), now(), id, projectId).changes;
         return n ? api.annotations.get(projectId, id) : null;
       },
       /** Puts back the anchor the note was saved with, before the words moved it. Returns the record, or null when it was not moved. */
@@ -452,7 +457,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
         const cur = api.annotations.get(projectId, id);
         const o = cur?.anchor.original;
         if (!o) return null;
-        q.restoreAnchor.run(o.x, o.y, o.z, o.objectId ?? null, o.by ?? null, o.size ?? null, o.background ? 1 : 0, o.assetId ?? null, id, projectId);
+        q.restoreAnchor.run(o.x, o.y, o.z, o.objectId ?? null, o.by ?? null, o.size ?? null, o.background ? 1 : 0, o.assetId ?? null, now(), id, projectId);
         return api.annotations.get(projectId, id);
       },
       listByTranscriptStatus: (status) => q.listByTranscriptStatus.all(status).map(annotationRow),
@@ -461,7 +466,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
         const row = api.annotations.get(projectId, id);
         if (!row) return null;
         const detached = q.listChildren.all(id, projectId).map((c) => c.id);
-        q.detachChildren.run(id, projectId);
+        q.detachChildren.run(now(), id, projectId);
         q.deleteAnnotation.run(id, projectId);
         return { ...row, detached };
       },
@@ -567,8 +572,8 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     close: () => db.close(),
   };
   const touch = (projectId) => q.touchProject.run(now(), projectId);
-  api.timeLayers = createGroups({ db, tx, touch, table: 'time_layers', word: 'time layer', own: { key: 'period', column: 'period', read: parsed, write: json } });
-  api.perspectives = createGroups({ db, tx, touch, table: 'perspectives', word: 'perspective', own: { key: 'description', column: 'description', read: (t) => t, write: (v) => v ?? null } });
+  api.timeLayers = createGroups({ db, tx, touch, table: 'time_layers', word: 'time layer', field: 'timeLayers', own: { key: 'period', column: 'period', read: parsed, write: json } });
+  api.perspectives = createGroups({ db, tx, touch, table: 'perspectives', word: 'perspective', field: 'perspectives', own: { key: 'description', column: 'description', read: (t) => t, write: (v) => v ?? null } });
   api.steps = createSteps({ db, tx, assets: api.assets, notesOn: api.annotations.onAsset, now });
   return api;
 }

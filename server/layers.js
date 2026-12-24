@@ -14,6 +14,11 @@ const NAME_MAX = 120, DESCRIPTION_MAX = 2000, LANGUAGES_MAX = 20;
 
 export const json = (v) => (v === null || v === undefined ? null : JSON.stringify(v));
 export const parsed = (t) => (t === null || t === undefined ? null : JSON.parse(t));
+/** A list as a request gives it, also as JSON text: null, or its entries, each once. undefined when it is neither. */
+function idsOf(v) {
+  if (typeof v === 'string') try { v = JSON.parse(v); } catch { return undefined; }
+  return v === null ? null : Array.isArray(v) ? [...new Set(v)] : undefined;
+}
 /** Whether two lists name the same groups, in any order. null and the empty list differ. */
 export const sameGroups = (a, b) => (a === null || b === null ? a === b : a.length === b.length && a.every((id) => b.includes(id)));
 
@@ -66,9 +71,10 @@ export function parseGroup(key, body, { whole = false } = {}) {
  * @param {(projectId: string) => void} o.touch marks the project as changed
  * @param {'time_layers' | 'perspectives'} o.table also the name of the column with the list, on annotations and on assets
  * @param {string} o.word what one is called in a message
+ * @param {string} o.field the name of the list in a request and in a record
  * @param {{ key: string, column: string, read: (t: string | null) => any, write: (v: any) => string | null }} o.own the field that the other kind does not have
  */
-export function createGroups({ db, tx, touch, table, word, own }) {
+export function createGroups({ db, tx, touch, table, word, field, own }) {
   const using = (rows) => `SELECT COUNT(*) AS n FROM ${rows} t WHERE t.project_id = ?1 AND EXISTS (SELECT 1 FROM json_each(t.${table}) WHERE value = ?2)`;
   const q = {
     list: db.prepare(`SELECT * FROM ${table} WHERE project_id = ? ORDER BY sort, created_at, id`),
@@ -111,14 +117,31 @@ export function createGroups({ db, tx, touch, table, word, own }) {
       if (deleted) { q.remove.run(id, projectId); touch(projectId); }
       return { deleted, uses };
     }),
-    /** The ids of a list that the project does not have. */
-    unknown: (projectId, ids) => (ids || []).filter((id) => !q.get.get(id, projectId)),
     /** The list without the ids that the project does not have. When none is left the answer is null: an empty list would say "always", and nobody said that. */
     known: (projectId, ids) => {
-      const kept = ids && ids.filter((id) => q.get.get(id, projectId));
+      const kept = ids && ids.filter((id) => typeof id === 'string' && q.get.get(id, projectId));
       return ids?.length && !kept.length ? null : kept;
     },
-    word,
+    /** The list of a change or an upload, checked: undefined when none was sent. One id that the project does not have refuses it. */
+    asked: (projectId, v) => {
+      if (v === undefined) return undefined;
+      const ids = idsOf(v);
+      if (ids === undefined) throw new LayerError(`${field} must be a list of ids, or null`);
+      if (ids?.length > PER_THING) throw new LayerError(`${field} may hold at most ${PER_THING} ids`);
+      const strange = ids?.find((id) => typeof id !== 'string' || !q.get.get(id, projectId));
+      if (strange !== undefined) throw new LayerError(`${field}: this project has no ${word} ${String(JSON.stringify(strange)).slice(0, 80)}`);
+      return ids;
+    },
+    /** The list of a note that arrives. A recording is not lost for a label: what cannot be used is left out, and `ignored` is told about it. */
+    arriving: (projectId, v, ignored) => {
+      if (v === undefined || v === '') return null;
+      const ids = idsOf(v);
+      if (ids === undefined) { ignored('it is no list of ids'); return null; }
+      const kept = groups.known(projectId, ids)?.slice(0, PER_THING) ?? null, left = (ids || []).filter((id) => !kept?.includes(id));
+      if (left.length) ignored(`${left.length} of its ids left out: ${JSON.stringify(left).slice(0, 200)}`);
+      return kept;
+    },
+    word, field,
   };
   return groups;
 }
