@@ -10,11 +10,17 @@ import { audioOf, partOf } from './proposals.js';
 import { carry } from '../shared/transform.js';
 import { createSteps } from './steps.js';
 
-export function openDb(dataDir) {
-  const db = new DatabaseSync(path.join(dataDir, 'glossy.db'));
-  db.exec(`
+/**
+ * Opens the store in `dataDir`, creates what is missing and brings an older database up to date. With `readOnly` the
+ * database file is not changed: a missing database, or one from before a column that the queries below read, is an error.
+ * SQLite still puts its helper files `glossy.db-shm` and `glossy.db-wal` beside a closed database, so the folder must be writable.
+ */
+export function openDb(dataDir, { readOnly = false } = {}) {
+  const db = new DatabaseSync(path.join(dataDir, 'glossy.db'), { readOnly });
+  const change = readOnly ? () => {} : (sql) => db.exec(sql);   // everything that creates or upgrades goes through here
+  db.exec('PRAGMA busy_timeout = 5000');   // wait for a competing writer (a seeding script, a checkpoint) instead of failing with 'database is locked'
+  change(`
     PRAGMA journal_mode = WAL;
-    PRAGMA busy_timeout = 5000;   -- wait for a competing writer (a seeding script, a checkpoint) instead of failing with 'database is locked'
     PRAGMA foreign_keys = ON;
     CREATE TABLE IF NOT EXISTS projects (
       id          TEXT PRIMARY KEY,
@@ -119,7 +125,7 @@ export function openDb(dataDir) {
   // columns added after the first release
   const addCols = (table, defs) => {
     const have = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
-    for (const [name, decl] of defs) if (!have.includes(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${decl}`);
+    for (const [name, decl] of defs) if (!have.includes(name)) change(`ALTER TABLE ${table} ADD COLUMN ${name} ${decl}`);
   };
   addCols('annotations', [
     ['transcript_status', 'TEXT'], ['transcript_meta', 'TEXT'],
@@ -159,14 +165,14 @@ export function openDb(dataDir) {
     ['blind_review', 'TEXT'],                    // the first review that was stored as blind: JSON; written once, never changed or cleared
     ['in_file', 'INTEGER NOT NULL DEFAULT 1'],   // 0 for a reviewed remark that the session's latest file no longer holds
   ]);
-  db.exec(`UPDATE proposals SET blind_review = review WHERE blind_review IS NULL AND json_extract(review, '$.shownFirst') = 'blind'`);   // reviews from before the column
-  db.exec(`CREATE INDEX IF NOT EXISTS annotations_parent ON annotations(project_id, parent_id)`);
+  change(`UPDATE proposals SET blind_review = review WHERE blind_review IS NULL AND json_extract(review, '$.shownFirst') = 'blind'`);   // reviews from before the column
+  change(`CREATE INDEX IF NOT EXISTS annotations_parent ON annotations(project_id, parent_id)`);
 
   // every annotation read carries its reply count in one query
   const ANN = `SELECT a.*, (SELECT COUNT(*) FROM annotations r WHERE r.project_id = a.project_id AND r.parent_id = a.id) AS reply_count,
     (a.asset_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM assets s WHERE s.id = a.asset_id AND s.project_id = a.project_id AND s.removed_at IS NULL)) AS item_gone FROM annotations a`;
   // migrate single-model projects into the assets table
-  for (const r of db.prepare(`SELECT id, model_url, model_type, model_name, transform, created_at FROM projects WHERE model_url IS NOT NULL`).all()) {
+  for (const r of readOnly ? [] : db.prepare(`SELECT id, model_url, model_type, model_name, transform, created_at FROM projects WHERE model_url IS NOT NULL`).all()) {
     db.prepare(`INSERT INTO assets (id, project_id, url, type, name, transform, options, visible, sort, created_at) VALUES (?, ?, ?, ?, ?, ?, '{}', 1, 0, ?)`)
       .run(randomUUID().slice(0, 8), r.id, r.model_url, r.model_type, r.model_name, r.transform || '{}', r.created_at);
     db.prepare(`UPDATE projects SET model_url = NULL, model_type = NULL, model_name = NULL, transform = '{}' WHERE id = ?`).run(r.id);
@@ -182,6 +188,7 @@ export function openDb(dataDir) {
     setModel: db.prepare(`UPDATE projects SET model_url = ?, model_type = ?, model_name = ?, updated_at = ? WHERE id = ?`),
     deleteProject: db.prepare(`DELETE FROM projects WHERE id = ?`),
     listAnnotations: db.prepare(`${ANN} WHERE a.project_id = ? ORDER BY a.created_at`),
+    listNoteFacts: db.prepare(`SELECT id, author, created_at, consent, parent_id FROM annotations WHERE project_id = ? ORDER BY created_at`),
     listAllAnnotations: db.prepare(`${ANN} ORDER BY a.project_id, a.created_at`),
     getAnnotation: db.prepare(`${ANN} WHERE a.id = ? AND a.project_id = ?`),
     listChildren: db.prepare(`SELECT id FROM annotations WHERE parent_id = ? AND project_id = ?`),
@@ -368,6 +375,8 @@ export function openDb(dataDir) {
     },
     annotations: {
       list: (projectId) => q.listAnnotations.all(projectId).map(annotationRow),
+      /** Who left each note, when, with what consent and in reply to what: without the transcripts and the recorded movements, which are large. */
+      facts: (projectId) => q.listNoteFacts.all(projectId).map((r) => ({ id: r.id, author: r.author, createdAt: r.created_at, consent: !!r.consent, parent: r.parent_id || null })),
       listAll: () => q.listAllAnnotations.all().map(annotationRow),
       get: (projectId, id) => annotationRow(q.getAnnotation.get(id, projectId)),
       /** The ids of the notes on an asset, also after it was removed. */
