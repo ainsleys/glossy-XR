@@ -116,6 +116,9 @@ export function openDb(dataDir) {
       UNIQUE (project_id, n)
     );
   `);
+  // Deleted text is overwritten in the file, not only taken out of the tables. A setting of this connection: it writes nothing.
+  // Its cost, on a database of 315 MB: 0.2 ms more for each stored transcript or erased note, nothing measurable for a new note or for events.
+  db.exec('PRAGMA secure_delete = ON');
   // columns added after the first release
   const addCols = (table, defs) => {
     const have = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
@@ -336,6 +339,14 @@ export function openDb(dataDir) {
       deleting: () => q.listDeleted.all().map((r) => r.id),
       /** Deletes the row of a marked project, and with it every row of every table that belongs to it. */
       forget: (id) => { q.deleteProject.run(id); },
+      /**
+       * Writes the log beside the database (`glossy.db-wal`) into it and empties the log, which else keeps deleted text.
+       * Returns false when another program is reading just now. It does not wait for that one: the server would stand still.
+       */
+      emptyLog: () => {
+        db.exec('PRAGMA busy_timeout = 0');
+        try { return !db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy; } finally { db.exec('PRAGMA busy_timeout = 5000'); }
+      },
       /** The addresses of the sounds of a project's notes and messages, also of a marked one. */
       sounds: (id) => q.projectSounds.all(id).map((r) => r.url),
       /** The same of all projects that are not marked. */

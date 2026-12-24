@@ -170,6 +170,8 @@ test('a deleted project leaves no row, no file and no address, and another proje
 
   for (const text of [a.id, 'zebrafirst']) { assert.deepEqual(rowsWith(text), [], text); assert.deepEqual(filesWith(text), [], text); }
   for (const f of files) assert.equal(fs.existsSync(path.join(dir, f)), false, f);
+  // nor are its texts left in the free space of the database, or in the log beside it
+  for (const f of fs.readdirSync(dir).filter((n) => n.startsWith('glossy.db'))) assert.equal(fs.readFileSync(path.join(dir, f)).includes('zebrafirst'), false, f);
   for (const u of a.urls) assert.equal(await status(u), 404, u);
   assert.ok(!(await send('GET', '/api/projects')).some((p) => p.id === a.id)); assert.doesNotMatch(JSON.stringify(await send('GET', '/api/export')), /zebrafirst/);
   const socket = connect(), refused = once(socket, 'error:project');
@@ -290,6 +292,20 @@ test('an id in the address cannot lead out of the data folder', async () => {
   assert.ok(fs.existsSync(outside)); assert.deepEqual(tree(), before);
 });
 
+test('another program that reads the database puts off emptying its log, without a wait and without failing the deletion', () => apart(async ({ db, files, project, note, said }) => {
+  const at = db.projects.create({ name: 'zebralog' }).id, wal = () => fs.readFileSync(path.join(db.dir, 'glossy.db-wal'));
+  note(at, '/audio/a.webm'); db.projects.markDeleted(at);
+  const reader = new DatabaseSync(path.join(db.dir, 'glossy.db'), { readOnly: true });
+  try {
+    reader.exec('BEGIN'); reader.prepare('SELECT * FROM projects').all();
+    const t = performance.now(); assert.equal(await files().finish(), true); assert.ok(performance.now() - t < 2000, 'it waited for the reader');
+    assert.match(said.join(), /glossy\.db-wal is in use/); assert.ok(wal().includes('zebralog'));
+    reader.exec('COMMIT');
+  } finally { reader.close(); }
+  assert.equal(await files().finish(), true); assert.equal(wal().length, 0);
+  project('still'); assert.ok(db.projects.get('still'));
+}));
+
 // ---- without a server: rows that no route makes ----------------------------------------------------------------------
 
 async function apart(fn) {
@@ -300,7 +316,7 @@ async function apart(fn) {
   const raw = new DatabaseSync(path.join(at, 'glossy.db'));
   const project = (id) => { raw.prepare(`INSERT INTO projects (id, name, created_at, updated_at) VALUES (?, 'x', '', '')`).run(id); return id; };
   const note = (id, audioUrl) => db.annotations.create(id, { author: 'x', x: 0, y: 0, z: 0, audioUrl, consent: true });
-  try { await fn({ db, put, has, files, project, note, said }); } finally { raw.close(); db.close(); }
+  try { await fn({ db: { ...db, dir: at }, put, has, files, project, note, said }); } finally { raw.close(); db.close(); }
 }
 
 test('a file that another project names as well stays, until that project is deleted too', () => apart(async ({ db, put, has, files, project, note }) => {
@@ -314,6 +330,9 @@ test('a file that another project names as well stays, until that project is del
   db.projects.markDeleted(a);
   assert.deepEqual(['/own.webm', '/both.webm', '/chat.webm'].map((u) => f.heldBack('audio', u)), [true, false, false]);
   assert.deepEqual([f.heldBack('models', `/${a}/one.obj`), f.heldBack('models', `/${a}/aaaaaaaa/x.obj`), f.heldBack('models', `/${b}/one.obj`)], [true, false, false]);
+  let reads = 0; const all = db.projects.liveSounds; db.projects.liveSounds = () => { reads++; return all(); };
+  assert.equal(f.heldBack('audio', '/nobody.webm'), false); assert.equal(reads, 0, 'every sound address was read for a file that is not the deleted project\'s');
+  db.projects.liveSounds = all;
   assert.equal(await f.finish(), true);
   assert.deepEqual(['own.webm', 'both.webm', 'chat.webm', 'nobody.webm'].map((n) => has('audio', n)), [false, true, true, true]);
   assert.deepEqual(['one.obj', 'one.png', 'aaaaaaaa/x.obj', 'bbbbbbbb'].map((n) => has('models', a, n)), [false, false, true, false]);

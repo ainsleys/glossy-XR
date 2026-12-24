@@ -47,6 +47,7 @@ export function createProjectFiles({ dataDir, projects, modelFiles, rm = fsp.rm,
       for (const id of ids) {
         try { await dropAll(id); projects.forget(id); } catch (e) { all = false; warn(`projects: ${id} is not deleted completely yet (${e.message})`); }
       }
+      try { if (!projects.emptyLog()) warn('projects: glossy.db-wal is in use, and may hold deleted text until the next run'); } catch (e) { warn(`projects: glossy.db-wal is not emptied (${e.message})`); }
       return all;
     },
     /** Whether a file under `/audio` or `/models` must not answer, because its project is deleted and the file is not yet. */
@@ -54,7 +55,8 @@ export function createProjectFiles({ dataDir, projects, modelFiles, rm = fsp.rm,
       const gone = projects.deleting();
       if (!gone.length) return false;
       const at = path.posix.normalize(pathname).split('/').filter(Boolean).map(low);
-      if (kind === 'audio') return gone.some((id) => soundsOf(id).some((n) => low(n) === at[0]));
+      // the sounds of all other projects are read only for a name that is the deleted project's
+      if (kind === 'audio') return gone.some((id) => projects.sounds(id).some((u) => low(nameOf(u)) === at[0]) && soundsOf(id).some((n) => low(n) === at[0]));
       return gone.some((id) => low(id) === at[0]) && !modelFiles.usedBy(at, projects.liveModelUrls());
     },
   };
