@@ -30,6 +30,7 @@ import { parseNearObjects } from '../shared/name-words.js';
 import { carry, isPlaced } from '../shared/transform.js';
 import { applyWords } from './words.js';
 import { parseMeta, StepError } from './steps.js';
+import { LayerError, parseGroup, parsePeriod } from './layers.js';
 import { createModelFiles, gatherGltf } from './models.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
@@ -118,18 +119,6 @@ const LANG_RE = /^[a-z]{2,3}$/;             // Whisper takes bare ISO codes (tr,
 const MAX_POSE_SAMPLES = 6000;                  // 10 Hz for ten minutes
 const MAX_HAND_FRAMES = 2400;                   // 20 Hz for two minutes
 const MAX_HAND_JOINTS = 25;                     // WebXR hand joints
-
-/** Temporal reference: { from, to, label } with free-form strings (years, dates, "always"); null clears it. */
-function parsePeriod(v) {
-  if (v === undefined) return undefined;
-  if (v === null || v === '' || v === 'null') return null;
-  const o = typeof v === 'string' ? JSON.parse(v) : v;
-  if (!o || typeof o !== 'object') throw new Error('period must be an object');
-  const str = (k) => (o[k] === undefined || o[k] === null ? undefined : String(o[k]).trim().slice(0, 60) || undefined);
-  const out = { from: str('from'), to: str('to'), label: str('label') };
-  if (!out.from && !out.to && !out.label) return null;
-  return out;
-}
 
 /** Links: up to 20 attachments, each { kind: image|document|url, asset?: project asset id, url?, title? }. */
 function parseLinks(v) {
@@ -519,6 +508,34 @@ app.get('/api/projects/:id/steps.jsonl', projectOr404, (req, res) => {
   res.type('application/x-ndjson').send(jsonLines(vf ? lines.map((l, i) => ({ ...(i ? {} : { form: formOf(req).name }), ...vf.step(l) })) : lines));   // the first line is the session's header
 });
 
+// time layers and perspectives (server/layers.js). The address of a single one is lasting: the EDM file names it by that.
+function groupRoutes(at, groups, key) {
+  const tell = (projectId) => io.to(projectId).emit(`${key}:updated`, { project: projectId, [key]: groups.list(projectId) });   // the whole list, in its order
+  const missing = (res) => res.status(404).json({ error: `${groups.word} not found` });
+  app.get(at, projectOr404, (req, res) => res.json(groups.list(req.params.id)));
+  app.post(at, projectOr404, (req, res) => {
+    const g = groups.create(req.params.id, parseGroup(key, req.body, { whole: true }));
+    tell(req.params.id);
+    res.status(201).json(g);
+  });
+  app.get(`${at}/:gid`, projectOr404, (req, res) => { const g = groups.get(req.params.id, req.params.gid); if (g) res.json(g); else missing(res); });
+  app.patch(`${at}/:gid`, projectOr404, (req, res) => {
+    const g = groups.update(req.params.id, req.params.gid, parseGroup(key, req.body));
+    if (!g) return missing(res);
+    tell(req.params.id);
+    res.json(g);
+  });
+  app.delete(`${at}/:gid`, projectOr404, (req, res) => {
+    const done = groups.remove(req.params.id, req.params.gid);
+    if (!done) return missing(res);
+    if (!done.deleted) return res.status(409).json({ error: `this ${groups.word} is in use: take it off the notes and assets that belong to it first (removedAssets are out of the room and kept for a while)`, ...done.uses });
+    tell(req.params.id);
+    res.status(204).end();
+  });
+}
+groupRoutes('/api/projects/:id/time-layers', db.timeLayers, 'timeLayers');
+groupRoutes('/api/projects/:id/perspectives', db.perspectives, 'perspectives');
+
 function sanitizeTransform(t) {
   if (!t || typeof t !== 'object' || Object.keys(t).length === 0) return {};   // {} means "not set yet": client auto-fits on first load
   const n = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
@@ -859,7 +876,7 @@ if (process.env.NODE_ENV === 'production') {
 
 // multer and other errors as JSON
 app.use((err, _req, res, _next) => {
-  const code = err.code === 'LIMIT_FILE_SIZE' || err.type === 'entity.too.large' ? 413 : err instanceof StepError || err.type === 'entity.parse.failed' ? err.status : 500;
+  const code = err.code === 'LIMIT_FILE_SIZE' || err.type === 'entity.too.large' ? 413 : err instanceof StepError || err instanceof LayerError || err.type === 'entity.parse.failed' ? err.status : 500;
   res.status(code).json({ error: err.message || 'server error' });
 });
 
