@@ -240,6 +240,9 @@ export function createVoiceFree({ notes, others = [], assets = [], pastTies = []
   const groupIds = (o) => Object.fromEntries(['timeLayers', 'perspectives'].filter((k) => idList(o[k])).map((k) => [k, o[k] && o[k].map(ident)]));
   /** A point of a note without the id and the name of a thing that this file leaves out: it only says that the thing is gone. A mesh without a name of its own is called after the thing's file, so the name goes with the id. */
   const pointOf = ({ assetId, objectId, ...p }) => (goneThings.has(assetId) ? { ...p, itemGone: true } : { ...(objectId === undefined ? {} : { objectId }), ...p, ...(assetId === undefined ? {} : { assetId }) });
+  // The line of the log in which a page says that it saved a note names the thing the note was saved on, before its words moved it.
+  const savedOnGone = new Set(notes.filter((n) => goneThings.has((n.anchor?.original ?? n.anchor)?.assetId)).map((n) => n.id));
+  const savedLine = (e) => (e.kind === 'record:saved' && savedOnGone.has(e.data?.id) ? { ...e, data: Object.fromEntries(Object.entries(e.data).filter(([k]) => k !== 'objectId')) } : e);
   const givenIds = new Set(notes.filter((n) => n.consent).map((n) => n.id));
   const asset = (a) => ({ ...a, noteId: givenIds.has(a.noteId) ? a.noteId : null, name: thingName(a.name, a.id, true), url: address(a.url, a.project, a.id), on: text(a.on), relation: text(a.relation), options: options(a.options) });
   const state = (s, id, ofRoom) => (isObject(s) ? { ...walk(only(s, OF_STATE, { pos: numbers(3), rot: numbers(3), timeLayers: idList, perspectives: idList })), ...groupIds(s), ...(typeof s.name === 'string' ? { name: thingName(s.name, id, ofRoom) } : {}) } : still ? null : walk(s));
@@ -280,7 +283,7 @@ export function createVoiceFree({ notes, others = [], assets = [], pastTies = []
     /** The session log without the voice samples and without the lines that name a withdrawn or an erased note. */
     events: (list) => list.filter((e) => e.kind !== 'session:voice-sample' && !speaksOfGone(e.data))
       .filter((e) => !still || e.kind === 'setting' || Object.hasOwn(OF_EVENT, e.kind))
-      .map((e) => ({ ...e, session: ident(e.session), kind: Object.hasOwn(OF_EVENT, e.kind) || MOVES.test(e.kind) ? e.kind : text(e.kind), data: walk(eventData(e)) })),
+      .map(savedLine).map((e) => ({ ...e, session: ident(e.session), kind: Object.hasOwn(OF_EVENT, e.kind) || MOVES.test(e.kind) ? e.kind : text(e.kind), data: walk(eventData(e)) })),
     session: (s) => walk(only(s, OF_SESSION, { viewport: numbers(2) })),
     /** A step. One about a thing that went with a withdrawn note keeps its number and its time, and tells nothing else. */
     step: (s) => {

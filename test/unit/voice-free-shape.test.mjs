@@ -311,6 +311,26 @@ test('nothing that stays points by id at a thing that went with a withdrawn note
   assert.deepEqual([n.anchor, n.nearObjects], [{ x: 1, y: 1, z: 1, assetId: 'a-lamp', original: { x: 2, y: 2, z: 2, itemGone: true } }, [{ x: 3, itemGone: true }, { objectId: 'bulb', assetId: 'a-lamp', x: 4 }, { objectId: 'wall', x: 5 }]]);
 });
 
+test('the log line of a note that stays does not name the thing it was left on when that thing went with a withdrawn note', async () => {
+  const r = await room(), note = await r.note('Wil Drawn'), attic = await r.asset('zzattic.obj', { noteId: note.id }), lamp = await r.asset('lamp.obj');
+  const on = await r.note('Ann Other', { objectId: 'zzattic', assetId: attic.id }), beside = await r.note('Ann Other', { objectId: 'lamp of Ann Other', assetId: lamp.id });   // a mesh without a name is called after the file
+  await r.log('s1', [[on, 'zzattic'], [beside, 'lamp of Ann Other']].map(([n, objectId]) => ['record:saved', { id: n.id, source: 'pinch', durationMs: 1200, objectId }]));
+  await r.log('s2', [['record:saved', { id: note.id, objectId: 'zzattic' }]]);
+  await r.on('PATCH', `/annotations/${note.id}`, { consent: false });
+  for (const when of ['withdrawn', 'and deleted for good']) {
+    for (const query of [FREE, STILL]) {
+      for (const file of FILES.filter((f) => /events|sessions/.test(f))) assert.ok(!(await r.text(file, query)).includes('zzattic'), `${when}: ${file} ${query}`);
+      assert.deepEqual((await r.get('/events', query)).events.map((e) => e.data), [{ id: on.id, source: 'pinch', durationMs: 1200 }, { id: beside.id, source: 'pinch', durationMs: 1200, objectId: 'lamp of P1' }], `${when} ${query}`);
+    }
+    if (when === 'withdrawn') await r.on('DELETE', `/assets/${attic.id}?purge=1`);
+  }
+  assert.equal((await r.get('/events'))[0].data.objectId, 'zzattic');
+  // the line says where the note was saved, also when its words moved it to another thing since
+  const at = (assetId, original) => ({ x: 1, y: 1, z: 1, assetId, ...(original ? { original: { x: 2, y: 2, z: 2, assetId: original } } : {}) }), n = (id, more) => ({ id, project: 'p', author: 'B', createdAt: '2', consent: true, links: [], ...more });
+  const vf = createVoiceFree({ sessionOf: () => 's', assets: [{ id: 'a-attic', project: 'p', name: 'zzattic.obj', url: '/models/p/z.obj', noteId: 'gone-note' }], notes: [n('gone-note', { consent: false, anchor: {} }), n('note-from', { anchor: at('a-lamp', 'a-attic') }), n('note-to', { anchor: at('a-attic', 'a-lamp') })] });
+  assert.deepEqual(vf.events(['note-from', 'note-to'].map((id) => ({ kind: 'record:saved', session: 's', data: { id, objectId: 'x' } }))).map((e) => e.data), [{ id: 'note-from' }, { id: 'note-to', objectId: 'x' }]);
+});
+
 test('a header cannot say which form a file is', async () => {
   const r = await room();
   for (const form of ['voice-free', 'everything']) await r.on('POST', '/steps/header', { form, session: 's', wearer: 'Real Person', n: 1, at: 'x', kind: 'end' });
