@@ -1,44 +1,55 @@
+// The joystick reader (ThumbJoystick) over traces of thumb strokes.
+// The traces are made up by test/fixtures/make-thumb-traces.mjs: no person and no headset made them. They show that the
+// reader reports the strokes the script put there and no others. They prove nothing about a real headset or a real hand.
+// With GLOSSY_TEST_TRACES set, the last test runs over a recorded trace kept outside the repository (README, "Testing").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import zlib from 'node:zlib';
-import { ThumbJoystick, thumbInFingerFrame } from '../../shared/thumb-joystick.js';
+import { ThumbJoystick } from '../../shared/thumb-joystick.js';
+import { joystickTrace } from '../fixtures/make-thumb-traces.mjs';
+import { framesOf, within, recorded, noRecording } from '../fixtures/read-traces.mjs';
 
-// A wearer's left thumb, 21 Oct 2026, labelled blocks (seconds): see the fixture's first line.
-const lines = zlib.gunzipSync(fs.readFileSync(new URL('../fixtures/traces/2026-10-21-dd16d028-thumb.ndjson.gz', import.meta.url))).toString().trim().split('\n');
-const meta = JSON.parse(lines[0]), frames = lines.slice(1).map((l) => JSON.parse(l));
-const J = Object.fromEntries(meta.joints.map((n, i) => [n, i]));
-const pick = (a, n) => [a[3 * J[n]], a[3 * J[n] + 1], a[3 * J[n] + 2]];
-function excursionsIn(a, z) {
-  const joy = new ThumbJoystick(), out = [];
-  for (const f of frames) {
-    if (f.t < a * 1000 || f.t >= z * 1000) continue;
-    if (!f.l) { joy.reset(); continue; }
-    const ff = thumbInFingerFrame({ wrist: pick(f.l, 'wrist'), indexMeta: pick(f.l, 'index-finger-metacarpal'), indexProx: pick(f.l, 'index-finger-phalanx-proximal'), indexTip: pick(f.l, 'index-finger-tip'), pinkyMeta: pick(f.l, 'pinky-finger-metacarpal'), thumbTip: pick(f.l, 'thumb-tip') });
-    const e = joy.sample(f.t, ff.along, ff.across, ff.off);
-    if (e) out.push(e.dir);
+const made = joystickTrace(), frames = framesOf(made.text);
+/** What the reader reports over some frames, counted per direction. `tell`: a lost hand resets the reader, as a page would. */
+function excursions(some, { tell = true } = {}) {
+  const joy = new ThumbJoystick(), count = {};
+  for (const f of some) {
+    if (!f.seen) { if (tell) joy.reset(); continue; }
+    const e = joy.sample(f.t, f.along, f.across, f.off);
+    if (e) count[e.dir] = (count[e.dir] || 0) + 1;
   }
-  return out;
+  return count;
 }
-const count = (xs) => xs.reduce((m, x) => ((m[x] = (m[x] || 0) + 1), m), {});
+const total = (c) => Object.values(c).reduce((a, b) => a + b, 0);
 const dominant = (c) => Object.entries(c).sort((a, b) => b[1] - a[1])[0];
-test('one direction dominates each recorded block, the way back never counts, and left and right are opposite ends of the finger', () => {
-  const fwd = count(excursionsIn(520, 575)), left = count(excursionsIn(614, 633)), right = count(excursionsIn(633, 648));
-  for (const [name, c] of [['forward', fwd], ['left', left], ['right', right]]) {
-    const [dir, n] = dominant(c); const total = Object.values(c).reduce((a, b) => a + b, 0);
-    assert.ok(total >= 8, `${name}: too few excursions ${JSON.stringify(c)}`);
-    assert.ok(n / total >= 0.7, `${name}: no dominant direction ${JSON.stringify(c)}`);
-    console.log(`  ${name}: ${dir} ${n}/${total}`);
+
+// What holds for a trace of these four blocks, whoever or whatever made it.
+function oneDirectionEach({ forward, left, right }) {
+  for (const [name, c] of Object.entries({ forward, left, right })) {
+    assert.ok(total(c) >= 8, `${name}: too few excursions ${JSON.stringify(c)}`);
+    assert.ok(dominant(c)[1] / total(c) >= 0.7, `${name}: no dominant direction ${JSON.stringify(c)}`);
   }
   const l = dominant(left)[0], r = dominant(right)[0];
   assert.ok((l === 'tip' && r === 'knuckle') || (l === 'knuckle' && r === 'tip'), `left ${l} vs right ${r}`);
+}
+const flicksGoAcross = (c) => assert.ok((c['across+'] || 0) + (c['across-'] || 0) >= 12, JSON.stringify(c));
+const all = (trace) => Object.fromEntries(Object.entries(trace.blocks).map(([name, b]) => [name, excursions(within(trace.frames, b))]));
+
+test('each made-up stroke is reported once and in its own direction; the way back, small moves, a floating thumb and a lost hand report nothing', () => {
+  for (const [name, b] of Object.entries(made.blocks)) assert.deepEqual(excursions(within(frames, b)), b.fires, name);
 });
-test('a quick flick goes across the finger, not along it', () => {
-  const c = count(excursionsIn(575, 614));
-  assert.ok(((c['across+'] || 0) + (c['across-'] || 0)) >= 12, JSON.stringify(c));
+test('a reader that is not told of a lost hand starts over by itself after the gap', () => {
+  assert.deepEqual(excursions(within(frames, made.blocks.forward), { tell: false }), made.blocks.forward.fires);
+});
+test('one direction dominates each made-up block, left and right are opposite ends of the finger, and a quick flick goes across it', () => {
+  const c = all({ frames, blocks: made.blocks });
+  oneDirectionEach(c); flicksGoAcross(c.flick);
 });
 test('a still thumb fires nothing', () => {
   const joy = new ThumbJoystick(); let fired = 0;
   for (let t = 0; t < 5000; t += 50) if (joy.sample(t, 0.05 + 0.002 * Math.sin(t / 300), 0.01 + 0.001 * Math.cos(t / 200), 0.03)) fired++;
   assert.equal(fired, 0);
+});
+test('recorded strokes: one direction dominates each block, left and right are opposite ends of the finger, and a quick flick goes across it', { skip: noRecording }, () => {
+  const c = all(recorded('joystick'));
+  oneDirectionEach(c); flicksGoAcross(c.flick);
 });
