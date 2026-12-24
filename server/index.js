@@ -314,6 +314,8 @@ const VOICE_FREE_AT = /^\/(export|projects\/[^/]+\/(export|events|sessions|chat|
 const TRACES_AT = /\/traces(\/|$)/i;                                            // nothing but movement
 app.use('/api', (req, res, next) => {
   const { voice, movement } = req.query, no = (error) => res.status(400).json({ error });
+  const near = Object.keys(req.query).find((k) => !['voice', 'movement'].includes(k) && ['voice', 'movement'].includes(k.toLowerCase().replace(/[^a-z]/g, '')));
+  if (near) return no(`${near} is not understood: write voice=0 or voice=0&movement=0`);   // else the full form would go out without a word
   if (voice === undefined && movement === undefined) return next();
   if (movement !== undefined && movement !== '0') return no('movement must be 0, for the form without the movement of head and hands, or be left out');
   if (voice === undefined) return no('movement=0 needs voice=0 beside it: there is no form with the voice and without the movement');
@@ -330,7 +332,8 @@ function voiceFreeOf(req, ...projectIds) {
   const notes = projectIds.flatMap((id) => db.annotations.list(id));
   const reviewers = projectIds.flatMap((id) => db.proposals.list(id).flatMap((p) => [p.blindReview?.by, p.review?.by]));
   const inAddresses = projectIds.flatMap((id) => namesInAddresses(db.events.sessions(id)));
-  return createVoiceFree({ notes, others: [...reviewers, ...inAddresses], assets: projectIds.flatMap((id) => db.assets.all(id)), sessionOf: (n) => db.events.sessionOfNote(n.project, n.id), still: req.query.movement === '0' });
+  const recordings = [...notes.map((n) => n.audioUrl), ...projectIds.flatMap((id) => [...db.chat.list(id, { limit: -1 }).map((m) => m.audioUrl), ...db.proposals.files(id).flatMap((f) => [f.audio].flat().map((a) => a.file))])];
+  return createVoiceFree({ notes, recordings, erased: projectIds.flatMap((id) => db.events.erasedNotes(id)), others: [...reviewers, ...inAddresses], assets: projectIds.flatMap((id) => db.assets.all(id)), sessionOf: (n) => db.events.sessionOfNote(n.project, n.id), still: req.query.movement === '0' });
 }
 /** What a voice-free file says at its head: the first keys of a JSON file, the first line of JSON lines. */
 const voiceFreeHead = (req, what, projectId) => ({ form: formOf(req).name, schema: `glossy-xr/${what}/${formOf(req).name}/0.1`, exportedAt: new Date().toISOString(), ...(projectId ? { project: projectId } : {}) });
@@ -515,8 +518,9 @@ app.post('/api/projects/:id/steps/:n/drawn', projectOr404, (req, res) => {   // 
 app.get('/api/projects/:id/steps.jsonl', projectOr404, (req, res) => {
   const lines = db.steps.session(req.params.id, req.query.session ? String(req.query.session) : undefined);
   if (!lines) return res.status(404).json({ error: req.query.session ? 'no header names this session' : 'no header was posted' });
-  const vf = voiceFreeOf(req, req.params.id);
-  res.type('application/x-ndjson').send(jsonLines(vf ? lines.map((l, i) => ({ ...(i ? {} : { form: formOf(req).name }), ...vf.step(l) })) : lines));   // the first line is the session's header
+  // The first line is the session's header. `form` is the server's word: one that a program put into a header is not given out as if it were.
+  const vf = voiceFreeOf(req, req.params.id), own = ({ form, ...h }) => (form === undefined ? h : { ...h, form_as_sent: form });
+  res.type('application/x-ndjson').send(jsonLines(lines.map(({ header, line }, i) => (!header ? (vf ? vf.step(line) : line) : vf ? { ...(i ? {} : { form: formOf(req).name }), ...vf.header(line) } : own(line)))));
 });
 
 function sanitizeTransform(t) {
@@ -637,11 +641,17 @@ app.post('/api/projects/:id/traces', projectOr404, (req, res) => {
 app.get('/api/projects/:id/traces', projectOr404, (req, res) => {
   const dir = path.join(TRACE_DIR, req.params.id);
   if (!fs.existsSync(dir)) return res.json([]);
-  res.json(fs.readdirSync(dir).filter((f) => f.endsWith('.ndjson')).map((f) => { const st = fs.statSync(path.join(dir, f)); return { session: f.replace(/\.ndjson$/, ''), bytes: st.size, modified: st.mtime.toISOString() }; }));
+  const vf = voiceFreeOf(req, req.params.id), list = fs.readdirSync(dir).filter((f) => f.endsWith('.ndjson')).map((f) => { const st = fs.statSync(path.join(dir, f)); return { session: f.replace(/\.ndjson$/, ''), bytes: st.size, modified: st.mtime.toISOString() }; });
+  res.json(vf ? list.map((t) => ({ ...t, session: vf.ident(t.session) })) : list);
 });
 app.get('/api/projects/:id/traces/:session', projectOr404, (req, res) => {
   const file = path.join(TRACE_DIR, req.params.id, `${String(req.params.session).replace(/[^a-z0-9-]/gi, '').slice(0, 40)}.ndjson`);
   if (!fs.existsSync(file)) return res.status(404).json({ error: 'no trace for that session' });
+  const vf = voiceFreeOf(req, req.params.id);
+  if (vf) {                                                          // the frames are stored as sent, so each is read; what the page writes comes out as it is
+    const frames = fs.readFileSync(file, 'utf8').split('\n').flatMap((l) => { try { return l ? [vf.frame(JSON.parse(l))] : []; } catch { return []; } });
+    return res.type('application/x-ndjson').send(jsonLines(frames));
+  }
   res.type('application/x-ndjson').sendFile(path.resolve(file), { dotfiles: 'allow' });   // as the session-audio route: GLOSSY_DATA may be relative or under a dot directory
 });
 
@@ -791,7 +801,7 @@ app.post('/api/projects/:id/control', projectOr404, (req, res) => {
   res.status(202).json({ sent: n });
 });
 app.get('/api/projects/:id/sessions', projectOr404, (req, res) => {
-  const sessions = db.events.sessions(req.params.id), vf = voiceFreeOf(req, req.params.id);
+  const sessions = db.events.sessions(req.params.id, { strict: !!formOf(req) }), vf = voiceFreeOf(req, req.params.id);
   res.json(vf ? { ...voiceFreeHead(req, 'sessions', req.params.id), sessions: sessions.map(vf.session) } : sessions);
 });
 app.get('/api/projects/:id/events', projectOr404, (req, res) => {

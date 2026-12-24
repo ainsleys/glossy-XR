@@ -1,0 +1,220 @@
+// node --test: the forms without the voice and without movement (server/voice-free.js) keep the shape of the full file, and
+// nothing goes out unread. Each project here holds one kind of trouble: authors named like a key or a number, names in other
+// spellings, data of a program in shapes that nobody expects, notes that were withdrawn or erased.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const OBJ = 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n';
+const FREE = 'voice=0', STILL = 'voice=0&movement=0';
+let dir, server, base;
+before(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-voice-free-shape-'));
+  const port = await new Promise((resolve, reject) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }).on('error', reject); });
+  base = `http://127.0.0.1:${port}`;
+  server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'server/index.js')], { env: { ...process.env, PORT: String(port), GLOSSY_DATA: dir, GLOSSY_TRANSCRIBE: 'none', NODE_ENV: 'test' }, stdio: 'ignore' });
+  let up = false;
+  for (let i = 0; i < 100 && !up && server.exitCode === null; i++) { up = await fetch(`${base}/api/health`).then((r) => r.ok, () => false); if (!up) await new Promise((r) => setTimeout(r, 100)); }
+  assert.ok(up, 'the server answers');
+});
+after(() => { server?.kill(); if (dir) fs.rmSync(dir, { recursive: true, force: true }); });
+
+/** A fresh project and what a page or a program can do with it. */
+async function room(name = 'room') {
+  const send = async (method, at, body) => {
+    const form = body instanceof FormData, res = await fetch(`${base}/api/projects${at}`, { method, headers: body && !form ? { 'content-type': 'application/json' } : {}, body: form ? body : body && JSON.stringify(body) });
+    const text = await res.text(); assert.ok(res.ok, `${method} ${at}: ${res.status} ${text}`);
+    return text ? JSON.parse(text) : null;
+  };
+  const id = (await send('POST', '', { name })).id, on = (method, at, body) => send(method, `/${id}${at}`, body);
+  const fields = (o) => { const fd = new FormData(); for (const [k, v] of Object.entries(o)) if (v[0] instanceof Blob) fd.append(k, v[0], v[1]); else fd.append(k, typeof v === 'string' ? v : JSON.stringify(v)); return fd; };
+  const text = async (at, query) => { const r = await fetch(`${base}/api/projects/${id}${at}${query ? (at.includes('?') ? '&' : '?') + query : ''}`); assert.equal(r.status, 200, `${at} ${query}`); return r.text(); };
+  return {
+    id, on, text,
+    get: async (at, query) => { const t = await text(at, query); return /jsonl|ndjson|labels|\/traces\//.test(at) ? t.split('\n').filter(Boolean).map((l) => JSON.parse(l)) : JSON.parse(t); },
+    note: (author, more = {}) => on('POST', '/annotations', fields({ audio: [new Blob([new Uint8Array(64)], { type: 'audio/webm' }), 'c.webm'], author, x: '1.5', y: '2.5', z: '3.5', consent: 'true', durationMs: '1200', ...more })),
+    asset: (file, more = {}, body = OBJ) => on('POST', '/assets', fields({ model: [new Blob([body]), file], transform: { x: 1, y: 2, z: 3 }, ...more })),
+    log: (session, events) => on('POST', '/events', { session, events: events.map(([kind, data], i) => ({ t: 1000 + i, at: '2030-01-01T08:00:00.000Z', kind, data })) }),
+    remarks: (session, remarks, more = {}) => on('POST', '/proposals', { schema: 'glossy-xr/proposals/0', project: id, session, audio: { file: `${session}-0.webm`, t0: 0 }, ...more, remarks: remarks.map((r) => ({ t0: 1000, t1: 2000, text: 'a remark', ...r, proposal: { kind: 'note', keep: true, object: 'lamp', ...r.proposal } })) }),
+  };
+}
+const FILES = ['/export', '/export?format=edm', '/events', '/events?format=ndjson', '/sessions', '/steps', '/steps.jsonl', '/chat', '/proposals/labels', '/traces', '/traces/s1'];
+const kindOf = (v) => (v === null ? 'null' : Array.isArray(v) ? 'list' : typeof v);
+
+/**
+ * Walks a reduced value beside the full one. A key may only be missing when `may` names it; every key that is there was
+ * there, with a value of the same kind; numbers and yes-or-no values are the same. Lists of things with an id (or a number
+ * `n`) are laid side by side by it. Returns what differs, as readable lines.
+ */
+function differs(full, less, may, at = '$', out = []) {
+  if (kindOf(full) !== kindOf(less)) { out.push(`${at}: ${kindOf(full)} became ${kindOf(less)}`); return out; }
+  if (['number', 'boolean'].includes(kindOf(full))) { if (full !== less) out.push(`${at}: ${full} became ${less}`); return out; }
+  if (kindOf(full) === 'list') {
+    const key = ['id', '@id', 'n', 'remark'].find((k) => full.length && full.every((v) => v && typeof v === 'object' && k in v));
+    if (key && full.length !== less.length) full = less.map((l) => full.find((f) => f[key] === l[key]));
+    if (full.length !== less.length) out.push(`${at}: ${full.length} became ${less.length}`); else less.forEach((v, i) => differs(full[i], v, may, `${at}[${key ? less[i][key] : i}]`, out));
+    return out;
+  }
+  if (kindOf(full) === 'object') {
+    for (const k of Object.keys(less)) if (!Object.hasOwn(full, k)) out.push(`${at}.${k}: is new`); else differs(full[k], less[k], may, `${at}.${k}`, out);
+    for (const k of Object.keys(full)) if (!Object.hasOwn(less, k) && !may.includes(k)) out.push(`${at}.${k}: is gone`);
+  }
+  return out;
+}
+
+const SHORT = ['x', 't', 'n', 'id', 'true', 'null', '1', 'Ann', 'Ann Bee', 'pos', String(new Date().getFullYear()), 'edited'];   // names that are also a key, a number, a part of a time or of another name
+test('a name can never change a key, a number or the shape of a file', async () => {
+  const r = await room();
+  const hands = { joints: ['wrist'], rate: 20, frames: [{ t: 0, l: [1, 1, 1], r: null }, { t: 50, l: null, r: null }, { t: 100, l: [1, 1, 1], r: null }] }, notes = [];
+  const lamp = await r.asset('lamp 1.obj', { name: 'x lamp', step: { request: 'r1', on: 'id', relation: 'n', knew: { x: 1, t: 2, id: 'a1', near: ['x'], pos: [1, 2] } } });
+  for (const name of SHORT) notes.push(await r.note(name, { objectId: `${name} chair`, assetId: lamp.id, layer: `${name} layer`, period: { from: '1950', label: `${name} years` }, pose: [{ t: 0, p: [1, 2, 3], q: [0, 0, 0, 1] }], hands, prompt: 'x or t?', levels: { mean: 0.1, peak: 0.2, floor: 0 }, parent: notes[0]?.id ?? '' }));
+  await r.on('PATCH', `/annotations/${notes[1].id}`, { links: [{ kind: 'image', asset: 'none', url: 'https://example.org/x.png', title: 't' }] });
+  await r.on('PATCH', '', { script: { questions: [{ id: 'x', text: 'what is x?', tr: 'x ne?', n: 4 }], id: 'x', t: 3 } });
+  await r.on('PATCH', `/assets/${lamp.id}`, { transform: { x: 4, y: 2, z: 3, rotY: 90 }, step: { who: 'person', knew: { n: 1 } } });
+  await r.log('s1', [['session:start', { ua: 'x 1', visitor: false, viewport: [100, 200], href: '/?id=x&t=1' }], ['record:saved', { id: notes[0].id, durationMs: 1200, objectId: 'x' }], ['stats', { presenting: true, fps: 72, x: 1, hands: { l: { seen: 1, of: 2 } } }], ['error', { message: 'null is 1' }], ['move', { kind: 'step', by: 1, dir: [1, 0] }]]);
+  await r.on('POST', '/steps/header', { session: 's1', clock: 'page', t: 1, id: 'x' });
+  await r.on('POST', '/steps', { kind: 'heard', who: 'person', t: 5, text: 'x', n1: 3, knew: { true: true, null: null, 1: 2 } }); await r.on('POST', '/steps', { kind: 'end' });
+  await r.on('POST', '/chat', { text: 'x', session: 's1' });
+  await r.on('POST', '/traces', { session: 's1', frames: [{ t: 1, head: [0, 1.6, 0, 0, 0, 0, 1], rig: [0, 0, 0, 0], l: null, r: Array(75).fill(0.5), lray: null, rray: [0, 0, 0, 1, 0, 0], push: 0 }] });
+  await r.remarks('s1', SHORT.map((name, i) => ({ id: `${name}-${i}`, words: [{ w: name, t: 1, t1: 2 }], x: 1, n: name, proposal: { ranked: ['x', 'lamp'] } })), { made_by: { pipeline: '1', cut: 'x', t: 1 } });
+  for (const p of await r.get('/proposals')) await r.on('PATCH', `/proposals/${encodeURIComponent(p.id)}`, { action: 'edit', rev: p.rev, text: 'other words', by: SHORT[3], seconds: 1 });
+
+  const SOUND = ['audio', 'audioUrl', 'levels', 'level', 'clip'], EDM = ['edm:isShownBy'];
+  const MOVEMENT = ['pose', 'poseSource', 'hands', 'knew', 'glossy:gesture', 'x', 't', 'n', 'n1', 'dir', 'clock', 'id'];   // `x`, `t`, `n` and `id` only where they are a program's own: the places are compared below
+  for (const file of FILES) for (const query of [FREE, STILL]) {
+    if (file.startsWith('/traces') && query === STILL) continue;
+    let full = await r.get(file), less = await r.get(file, query);
+    if (/ndjson|labels/.test(file)) { assert.ok(less[0].form); less = less.slice(1); }                 // the head has a line of its own
+    else if (Array.isArray(full) && !Array.isArray(less)) less = less[{ '/events': 'events', '/sessions': 'sessions', '/chat': 'messages' }[file]];
+    if (file.includes('edm')) {
+      const drop = ['dcterms:provenance', 'glossy:form'], strip = (n) => Object.fromEntries(Object.entries(n).filter(([k]) => !drop.includes(k)));
+      full = full['@graph'].filter((n) => !n['ebucore:duration']).map(strip); less = less['@graph'].map(strip); assert.equal(less.length, full.length);
+    }
+    if (file === '/steps.jsonl') { assert.equal(less[0].form.length > 0, true); delete less[0].form; }
+    for (const k of ['form', 'schema', 'exportedAt', 'withheldForConsent', 'proposalsWithheld']) if (!Array.isArray(less) && !(k in full)) delete less[k]; else if (!Array.isArray(less)) { delete less[k]; delete full[k]; }
+    if (!Array.isArray(less) && typeof less.project === 'string') delete less.project;
+    // the codes stand in ids that a program chose; the lists are in the same order, so they are laid side by side by place
+    const idless = (v) => (Array.isArray(v) ? v.map(idless) : v && typeof v === 'object' && !v['@id'] ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, idless(x)])) : v);
+    if (query === STILL && /events/.test(file)) full = full.filter((e) => e.kind !== 'move');
+    assert.deepEqual(differs(idless(full), idless(less), [...SOUND, ...EDM, ...(query === STILL ? MOVEMENT : [])]), [], `${file} ${query}`);
+  }
+  // the places, keys and numbers in full, at both levels
+  for (const query of [FREE, STILL]) {
+    const doc = await r.get('/export', query), was = await r.get('/export');
+    assert.deepEqual(doc.contributions.map((c) => c.attribution), SHORT.map((_n, i) => `P${i + 1}`));
+    assert.deepEqual(doc.contributions.map(({ anchor: { objectId, ...a } }) => a), was.contributions.map(({ anchor: { objectId, ...a } }) => a));
+    assert.deepEqual(doc.contributions.map((c) => c.id), notes.map((n) => n.id)); assert.deepEqual(doc.contributions.map((c) => c.timestamp), was.contributions.map((c) => c.timestamp));
+    assert.equal(doc.contributions[0].anchor.objectId, 'P1 chair'); assert.equal(doc.contributions[8].anchor.objectId, 'P9 chair'); assert.equal(doc.contributions[7].anchor.objectId, 'P8 chair');
+    assert.deepEqual(doc.project.assets[0].transform, was.project.assets[0].transform); assert.equal(doc.project.script.questions[0].text, 'what is x?'); assert.equal(doc.project.script.questions[0].tr, 'x ne?');
+    assert.deepEqual(doc.proposals.map((p) => [p.t0, p.review.at, p.kind, p.proposal.kind]), was.proposals.map((p) => [p.t0, p.review.at, p.kind, p.proposal.kind]));
+    assert.deepEqual(doc.proposals.map((p) => p.state), SHORT.map(() => 'edited'));
+    const anchors = (g) => g['@graph'].filter((n) => n['glossy:anchor']).map((n) => { const { objectId, ...a } = n['glossy:anchor']; return a; });
+    assert.deepEqual(anchors(await r.get('/export?format=edm', query)), anchors(await r.get('/export?format=edm')));
+    const steps = (await r.get('/steps', query)).steps, before = (await r.get('/steps')).steps, bare = ({ n, t, at, kind, who, item, before, after }) => ({ n, t, at, kind, who, item, pos: [before?.pos, after?.pos, after?.rot, after?.scale] });
+    assert.deepEqual(steps.map(bare), before.map(bare));
+  }
+});
+
+test('a known name goes in every spelling: letters taken apart, any letter case, a file name read in another encoding', async () => {
+  const r = await room(), people = ['Åsa Törnö', 'Işıl Çağlar', 'İnci Özgüş', 'Weiß', 'Zoë'];
+  const spelt = (n) => [n, n.normalize('NFD'), n.toUpperCase(), n.toLowerCase(), n.toLocaleUpperCase('tr'), n.toLocaleLowerCase('tr'), n.toLocaleUpperCase('tr').normalize('NFD')];
+  await r.log('s1', people.flatMap((n) => spelt(n).map((s) => ['error', { message: `of ${s}, and ${s}'s` }])));
+  for (const n of people) {
+    await r.note(n, { layer: `of ${n}`.normalize('NFD') });
+    for (const file of [`rug ${n}.obj`, `rug ${n} 2.obj`, `rug ${n.normalize('NFD')}.obj`, `rug ${n.toLocaleUpperCase('tr')}.obj`]) await r.asset(file);
+    await r.asset(`film ${n}.webm`, {}, 'x');
+  }
+  await r.note('IŞIL ÇAĞLAR'); await r.note('inci özgüş');                     // the same people again
+  const plain = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').replace(/[Iıİ]/g, 'i').replace(/ß/g, 'ss').toLowerCase();
+  const parts = [...new Set(people.flatMap((n) => plain(n).split(' ')))];
+  for (const query of [FREE, STILL]) {
+    const doc = await r.get('/export', query);
+    assert.deepEqual(doc.contributions.map((c) => c.attribution), ['P1', 'P2', 'P3', 'P4', 'P5', 'P2', 'P3']);
+    assert.deepEqual(doc.contributions.slice(0, 5).map((c) => c.layer), ['of P1', 'of P2', 'of P3', 'of P4', 'of P5']);
+    assert.deepEqual(doc.project.assets.map((a) => a.name), people.flatMap((_n, i) => [`rug P${i + 1}.obj`, `rug P${i + 1} 2.obj`, `rug P${i + 1}.obj`, `rug P${i + 1}.obj`, `film P${i + 1}.webm`]));
+    for (const a of doc.project.assets) assert.match(a.url, new RegExp(`^/models/${r.id}/${a.id}\\.(obj|webm)$`));      // each file name held a name
+    for (const file of ['/export', '/export?format=edm', '/steps', '/events']) {
+      const text = await r.text(file, query);
+      for (const form of [text, Buffer.from(text, 'latin1').toString('utf8'), text.replace(/[\w%.-]*%[0-9a-f]{2}[\w%.-]*/gi, (m) => { try { return decodeURIComponent(m); } catch { return m; } })]) assert.deepEqual(parts.filter((p) => plain(form).includes(p)), [], `${file} ${query}`);
+    }
+  }
+  const { events } = await r.get('/events', FREE); assert.deepEqual([...new Set(events.map((e) => e.data.message))], people.map((_n, i) => `of P${i + 1}, and P${i + 1}'s`));
+});
+
+test('nothing goes out unread: options, lists where an object belongs, and values below a listed key', async () => {
+  const r = await room(), who = 'Kwibert Zaal', MARK = 6.1237, note = await r.note(who), a = await r.asset('chair.obj');
+  await r.on('PATCH', `/assets/${a.id}`, { options: { mode: 'sphere', note: `made by ${who}`, audio: '/audio/optrecording.webm', level: 0.829, gaze: [MARK] } });
+  await r.log('s1', [['session:start', { ua: 'b', viewport: { head: [MARK] }, started: `${who}`, form: 'full' }], ['stats', [[MARK]]], ['setting', [MARK, who]], ['stats', { fps: [MARK] }], ['record:end', MARK], ['error', `by ${who}`], [who, { x: MARK }]]);
+  await r.on('POST', '/steps', { kind: 'heard', before: { pos: { head: [MARK] }, on: { gaze: MARK }, visible: [MARK] }, after: { pos: [MARK, 1], rot: [1, 2, MARK, 4] }, state: [{ pos: { head: MARK } }, [MARK], MARK], text: { ray: MARK }, closes: [MARK] });
+  await r.on('POST', '/steps', { kind: who, knew: { type: who, state: '/audio/typed.webm', kind: who, action: '/audio/typed.webm', [who]: 1, text: 'see /audio/typed.webm' } });
+  await r.remarks('s1', [{ id: 'r1', words: [{ w: 'a', t: 1, t1: { ray: [MARK] } }], blind: true }], { made_by: [{ ray: [MARK], by: who }] });
+  await r.on('PATCH', '', { script: { questions: [{ id: 'q1', text: 'What was here?', askedBy: who, at: { ray: MARK } }], notes: [{ ray: MARK }] } });
+  await r.on('POST', '/traces', { session: 's1', frames: [{ t: 1, head: [0, 1, 2, 0, 0, 0, 1], who, audio: '/audio/typed.webm', rig: who }, [who]] });
+  for (const query of [FREE, STILL]) for (const file of FILES) {
+    if (query === STILL && file.startsWith('/traces')) continue;
+    if (file === '/steps.jsonl') continue;                                      // no header here
+    const text = await r.text(file, query);
+    assert.ok(!/kwibert|optrecording|typed|\.webm|0\.829/i.test(text), `${file} ${query}: ${text}`);
+    if (query === STILL) assert.ok(!text.includes(String(MARK)), `${file} has the marked movement: ${text}`);
+  }
+  for (const query of [FREE, STILL]) assert.deepEqual((await r.get('/export', query)).project.assets[0].options, { mode: 'sphere' });
+  const { events } = await r.get('/events', STILL); assert.deepEqual(events.map((e) => e.data), [{ ua: 'b' }, null, null, {}, null, null]);
+  const { steps } = await r.get('/steps', STILL), mine = steps.find((s) => s.kind === 'heard'); assert.deepEqual([mine.before, mine.after, mine.state], [{}, {}, [{}, null, null]]);
+  const doc = await r.get('/export', STILL); assert.deepEqual([doc.proposals[0].words, doc.proposals[0].madeBy], [[{ w: 'a', t: 1 }], null]);
+  assert.equal((await r.get('/sessions', FREE)).sessions[0].started, '2030-01-01T08:00:00.000Z');   // what the server says of a session stands
+  assert.equal(doc.contributions[0].id, note.id); assert.deepEqual(doc.project.script.questions, [{ id: 'q1', text: 'What was here?', askedBy: 'P1' }]);
+});
+
+test('a header cannot say which form a file is', async () => {
+  const r = await room();
+  for (const form of ['voice-free', 'everything']) await r.on('POST', '/steps/header', { form, session: 's', wearer: 'Real Person', n: 1, at: 'x', kind: 'end' });
+  await r.on('POST', '/steps', { kind: 'end' });
+  const full = await r.get('/steps.jsonl'), free = await r.get('/steps.jsonl', FREE), still = await r.get('/steps.jsonl', STILL);
+  assert.deepEqual(full.map((l) => [l.form, l.form_as_sent]), [[undefined, 'voice-free'], [undefined, 'everything'], [undefined, undefined]]); assert.equal(full[0].wearer, 'Real Person');
+  assert.deepEqual(free.map((l) => l.form), ['voice-free', undefined, undefined]); assert.deepEqual(still.map((l) => l.form), ['voice-and-movement-free', undefined, undefined]);
+  assert.equal(Object.keys(free[0])[0], 'form'); assert.deepEqual(still[0], { form: 'voice-and-movement-free', session: 's' });
+});
+
+test('a recording is found by every ending of a sound or a video, and by the names the server knows', async () => {
+  const r = await room(), n = await r.note('Ann Bee'), film = await r.asset('film.webm', {}, 'x');
+  await r.remarks('s1', [{ id: 'r1' }], { audio: { file: 'reel-without-ending', t0: 0 } });
+  const urls = ['https://example.org/models/talk.mp3', 'https://example.org/models/talk.webm', '/models/talk.wav', 'https://example.org/talk.aiff', 'https://example.org/talk.AIF?x=1', 'https://example.org/talk.wma', 'https://example.org/talk.amr', 'https://example.org/talk.weba', 'https://example.org/talk.mp4', `/audio/${n.id}`, 'reel-without-ending', `/x?u=/audio/${n.id}.webm`];
+  await r.on('PATCH', `/annotations/${n.id}`, { links: [...urls.map((url) => ({ kind: 'url', url })), { kind: 'document', asset: film.id, url: film.url, title: 'the film' }, { kind: 'url', url: 'https://example.org/page.html' }] });
+  await r.log('s1', urls.map((u) => ['error', { message: `no "${u}" here`, why: { type: u, list: [u] } }]));
+  for (const query of [FREE, STILL]) {
+    const doc = await r.get('/export', query); assert.deepEqual(doc.contributions[0].links.map((l) => l.url), [film.url, 'https://example.org/page.html']); assert.equal(doc.project.assets[0].name, 'film.webm');
+    const text = await r.text('/events', query); for (const u of urls) assert.ok(!text.includes(u.split('/').pop()), u);
+  }
+});
+
+test('the photograph of a withdrawn note goes with it, and the remarks of a session with an erased note are left out', async () => {
+  const r = await room();
+  const attach = async (n, file) => { const a = await r.asset(file, { mode: 'plane' }, 'x'); await r.on('PATCH', `/assets/${a.id}`, { name: `${file} (${n.author})` }); await r.on('PATCH', `/annotations/${n.id}`, { links: [{ kind: 'image', asset: a.id, url: a.url, title: file }] }); return a; };
+  const stays = await r.note('Kay Stays'), gone = await r.note('Wil Drawn'), erased = await r.note('Eva Rased');
+  const a = await attach(stays, 'shelf.png'), b = await attach(gone, 'attic.png'), shared = await attach(stays, 'both.png'), chair = await r.asset('chair.obj'), back = await attach(gone, 'removed.png');
+  await r.on('PATCH', `/annotations/${stays.id}`, { links: [a, shared].map((x) => ({ kind: 'image', asset: x.id, url: x.url, title: 't' })) });
+  await r.on('PATCH', `/annotations/${gone.id}`, { consent: false, links: [b, shared, chair, back].map((x) => ({ kind: x === chair ? 'url' : 'image', asset: x.id, url: x.url, title: 'attic.png' })) });
+  await r.on('PATCH', `/assets/${b.id}`, { transform: { x: 77.125, y: 1, z: 1 } }); await r.on('DELETE', `/assets/${back.id}`);
+  await r.log('s1', [['record:saved', { id: stays.id }], ['model:load', { asset: b.id }], ['xr:end', {}]]); await r.log('s2', [['record:saved', { id: gone.id }]]); await r.log('s3', [['record:saved', { id: erased.id }], ['play:start', { id: erased.id }]]);
+  for (const s of ['s1', 's2', 's3']) await r.remarks(s, [{ id: `${s}-r`, text: `words of ${s}`, speaker: 'Eva Rased' }]);
+  await r.on('DELETE', `/annotations/${erased.id}`); await r.on('POST', '/steps/header', { session: 's1' }); await r.on('POST', '/steps', { kind: 'end' });
+  for (const query of [FREE, STILL]) {
+    const doc = await r.get('/export', query);
+    assert.deepEqual(doc.project.assets.map((x) => x.id), [a.id, shared.id, chair.id]); assert.equal(doc.contributions[0].links.length, 2);
+    assert.deepEqual(doc.proposals.map((p) => p.text), ['words of s1']); assert.equal(doc.proposalsWithheld, 2); assert.equal(doc.withheldForConsent, 1);
+    const { steps } = await r.get('/steps', query); assert.deepEqual(steps.map((s) => s.n), (await r.get('/steps')).steps.map((s) => s.n)); assert.equal(steps.at(-1).state.length, 3);
+    for (const file of FILES.filter((f) => !f.startsWith('/traces'))) { const text = await r.text(file, query); for (const word of [b.id, back.id, gone.id, erased.id, 'attic', '77.125', 'words of s2', 'words of s3']) assert.ok(!text.includes(word), `${file} ${query} has ${word}`); }
+  }
+});
+
+test('a switch in another spelling is refused, so that the full file never goes out for it', async () => {
+  const r = await room(), status = async (q) => (await fetch(`${base}/api/projects/${r.id}/export?${q}`)).status;
+  for (const q of ['VOICE=0', 'Voice=0&Movement=0', 'voice[]=0', 'voice[0]=0', 'voice%20=0', 'voice=0&MOVEMENT=0', 'voice=0&movement[]=0', 'movement=0', 'voice', 'voice=00', 'voice=0&voice=0', 'voice-=1']) assert.equal(await status(q), 400, q);
+  for (const q of ['', 'voices=1', FREE, STILL]) assert.equal(await status(q), 200, q);
+});
