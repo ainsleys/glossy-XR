@@ -6,15 +6,12 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { copyPage } from '../fixtures/page-copy.mjs';
+import { copyPage, startPage } from '../fixtures/page-copy.mjs';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-let dir, marker, editor, server, port, output = '';
+let dir, marker, editor, page, port;
 
 before(async () => {
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-page-control-')));
@@ -23,19 +20,13 @@ before(async () => {
   marker = path.join(dir, 'editor-was-started.txt');
   editor = path.join(dir, 'editor.sh');
   fs.writeFileSync(editor, `#!/bin/sh\necho "$@" > '${marker}'\n`, { mode: 0o755 });
-  fs.writeFileSync(path.join(dir, 'run.mjs'), `import { createServer } from 'vite';
-const server = await createServer({ cacheDir: '.cache', server: { port: Number(process.argv[2]), host: '127.0.0.1' } });
-await server.listen();
-console.log('READY');\n`);
-  port = await new Promise((resolve, reject) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }).on('error', reject); });
-  // LAUNCH_EDITOR is the setting Vite asks first, before it looks for a running editor
-  server = spawn(process.execPath, ['run.mjs', String(port)], { cwd: dir, env: { ...process.env, LAUNCH_EDITOR: editor, GLOSSY_DATA: path.join(dir, 'data'), CLAUDECODE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });   // with CLAUDECODE Vite also takes console lines from the page
-  for (const stream of [server.stdout, server.stderr]) stream.on('data', (d) => { output += d; });
-  for (let i = 0; i < 200 && !output.includes('READY') && server.exitCode === null; i++) await wait(50);
-  assert.match(output, /READY/, 'the page server starts');
+  // LAUNCH_EDITOR is the setting Vite asks first, before it looks for a running editor. With CLAUDECODE Vite also takes
+  // console lines from the page.
+  page = await startPage(dir, { env: { LAUNCH_EDITOR: editor, GLOSSY_DATA: path.join(dir, 'data'), CLAUDECODE: '1' }, logLevel: 'info' });
+  port = page.port;
 });
 after(async () => {
-  if (server && server.exitCode === null && server.signalCode === null) { server.kill(); await once(server, 'exit'); }
+  await page?.stop();
   if (dir) fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -66,11 +57,11 @@ test('the live-reload WebSocket still speaks, does nothing it is told, and no me
     await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error(`no connection for ${JSON.stringify(message)}`)); });
     socket.send(JSON.stringify({ type: 'custom', ...message }));
     await wait(200);
-    assert.equal(server.exitCode, null, `the page server lives after ${JSON.stringify(message)}`);
+    assert.equal(page.child.exitCode, null, `the page server lives after ${JSON.stringify(message)}`);
     assert.deepEqual(heard, ['connected'], `no answer to ${JSON.stringify(message)}`);
     socket.close();
   }
-  assert.ok(!output.includes('WRITTEN-BY-A-VISITOR'), 'nothing a visitor sends is written to the log');
+  assert.ok(!page.output.includes('WRITTEN-BY-A-VISITOR'), 'nothing a visitor sends is written to the log');
   assert.match(await text('/@vite/client'), /forwardConsole = \{"enabled":false/, 'the page is not told to send its console lines');
   assert.equal(await get('/src/main.js'), 200);
 
