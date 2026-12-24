@@ -96,7 +96,7 @@ export function connect(handlers) {
   socket.on('annotation:updated', handlers.onUpdated);
   socket.on('proposal:updated', (p) => handlers.onProposal?.(p));
   socket.on('proposals:loaded', (f) => handlers.onProposalsLoaded?.(f));
-  socket.on('project:updated', handlers.onProjectUpdated);
+  socket.on('project:updated', (p, step) => { if (p) handlers.onProjectUpdated(p, step); });   // without one there is nothing to update
   socket.on('project:created', handlers.onProjectsChanged);
   socket.on('project:deleted', handlers.onProjectsChanged);
   socket.on('control', (c) => handlers.onControl?.(c));
