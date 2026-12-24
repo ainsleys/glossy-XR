@@ -13,4 +13,8 @@ The files in `../draco/` and `../basis/` are third-party builds, copied unchange
 
 Neither Draco nor Basis Universal has a `NOTICE` file at its tag. The versions of Emscripten and of the Closure Compiler that made the builds are not known; `THIRD-PARTY.md` at the root of the repository says what that leaves open.
 
+`SHA256SUMS` holds the checksum of each text and each decoder file. Check them in this folder with `shasum -a 256 -c SHA256SUMS`.
+
+`vite build` adds seven more decoder files to the built page, in `assets/`. Four are copies of files here under new names. Three are Draco's default build, also from tag 1.5.6. The texts here are those of the same projects.
+
 The page does not load anything in this folder.

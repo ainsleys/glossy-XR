@@ -9,9 +9,10 @@ This file lists the material in and around this repository that was not written 
 1. **Three speech clips** (`test/fixtures/*.wav`): may clips made with the built-in macOS voices be in a public repository? See [The speech clips](#the-speech-clips).
 2. **The default speech model** (`onnx-community/whisper-base_timestamped`): under which licence is this converted copy published? Its page states none. See [Fetched when the tool runs](#fetched-when-the-tool-runs).
 3. **The 2016 prototype**: who holds the rights in it, and does any of its code remain here? See [The 2016 prototype](#the-2016-prototype).
-4. **The compiler versions behind the decoder builds** (`client/public/decoders/`): which versions of Emscripten and of the Closure Compiler made them? The licence texts now stand beside the files; this one detail is not known. See [The decoder files](#the-decoder-files).
-5. **Chrome for Testing**, fetched for the tests: which terms of service cover this build? See [Fetched for the tests](#fetched-for-the-tests).
+4. **Compiler code inside the decoder builds** (`client/public/decoders/`): which versions of Emscripten and of the Closure Compiler made them, and does the text of the LLVM licence belong beside them too? See [The decoder files](#the-decoder-files).
+5. **The two Chrome builds** fetched for the tests (Chrome Headless Shell and Chrome for Testing): which terms cover each build as a whole? See [Fetched for the tests](#fetched-for-the-tests).
 6. **This project's own notice**: which copyright line, and where? See [The notice the EUPL describes](#the-notice-the-eupl-describes).
+7. **Code bundled inside `three` and `@sparkjsdev/spark`**: which notices does the built page need for it, beyond those it now carries? See [The built page](#the-built-page).
 
 ## Files in the repository
 
@@ -22,7 +23,7 @@ This file lists the material in and around this repository that was not written 
 | Zstandard (Facebook) | inside `basis_transcoder.wasm` | the Basis Universal source, `zstd/zstddeclib.c` | 1.4.9 | BSD-3-Clause | [`zstd/LICENSE` at tag v1_50_0](https://github.com/BinomialLLC/basis_universal/blob/v1_50_0/zstd/LICENSE) | confirmed |
 | Emscripten support code, and parts of the musl C library that it links | inside the decoder files | the Emscripten compiler | not known | MIT or NCSA; musl is MIT | [LICENSE](https://github.com/emscripten-core/emscripten/blob/3.1.30/LICENSE) and [musl's COPYRIGHT](https://github.com/emscripten-core/emscripten/blob/3.1.30/system/lib/libc/musl/COPYRIGHT) | licence confirmed; version open |
 | Closure Compiler helper code (Google) | inside `draco_wasm_wrapper.js` | the Closure Compiler | not known | Apache-2.0 | [COPYING](https://github.com/google/closure-compiler/blob/v20230206/COPYING) | licence confirmed; version open |
-| Licence texts for the decoders | `client/public/decoders/LICENSES/`, eight texts | the projects above | see the `README.md` there | each is the licence or copyright notice itself | the files themselves | confirmed |
+| Licence texts for the decoders | `client/public/decoders/LICENSES/`, eight texts with their checksums | the projects above | see the `README.md` there | each is the licence or copyright notice itself | the files themselves | confirmed |
 | Three speech clips | `test/fixtures/lyre-censer.wav`, `thank-you.wav`, `turkish-clip.wav` | the macOS `say` command | see below | no SPDX name | the macOS licence agreement | **open** |
 | Text of the EUPL | `LICENSE` | the European Union | 1.2 | the text states its own terms | the file itself: article 5 asks for a copy of the licence with every copy of the work | confirmed |
 
@@ -42,14 +43,14 @@ This file lists the material in and around this repository that was not written 
 
 **What the licences ask for.** Section 4 of the Apache licence asks anyone who passes the work on to give a copy of the licence with it. The BSD licence asks that copies in binary form carry its copyright notice and terms. The MIT licence asks for its notice in all copies. The texts are in `client/public`, so `vite build` copies them into the built page beside the decoders. A server that sends the decoders to browsers therefore offers the texts too, for example at `/decoders/LICENSES/README.md`. The licences do not name that place: they ask for the texts to go with the copies. The page never loads them, so they cost nothing at run time.
 
-**What is still open.** The builds do not say which versions of Emscripten and the Closure Compiler made them. For Emscripten, the licence file is the same in versions 2.0.0, 3.1.0, 3.1.30, 3.1.67 and 4.0.0. Musl's notice is the same in the last four; 2.0.0 has an older one with earlier years and fewer names. For the Closure Compiler, the file is the same in the versions of February 2018, April 2020 and February 2023. So the texts are very likely the right ones. A word from the two projects about their build tools would settle it. Which parts of musl are in the builds was not checked. Emscripten also links the LLVM C++ library, whose licence has an exception for code that a compiler embeds in a build, so its text is not included.
+**What is still open.** The builds do not say which versions of Emscripten and the Closure Compiler made them. For Emscripten, the licence file is the same in versions 2.0.0, 3.1.0, 3.1.30, 3.1.67 and 4.0.0. Musl's notice is the same in the last four; 2.0.0 has an older one with earlier years and fewer names. For the Closure Compiler, the file is the same in the versions of February 2018, April 2020 and February 2023. A word from the two projects about their build tools would answer it. Which parts of musl are in the builds was not checked. Emscripten also links the LLVM C++ library, and names from it stand in both `.wasm` files. Its licence is Apache-2.0 with the LLVM exception ([text](https://github.com/emscripten-core/emscripten/blob/3.1.30/system/lib/libcxx/LICENSE.TXT)). The exception speaks about parts that end up in a build because source code was compiled, and says that those may be passed on without meeting sections 4(a), 4(b) and 4(d). The text is not included here. Whether the exception covers these builds is open.
 
 ### How the files were checked
 
 - Every path from `git ls-files` was accounted for: 121 files when this register was begun. The files added since are this register, its script and test, and the licence texts.
 - The files that are not text are the two `.wasm` files, the three `.wav` clips and the two `.gz` files in `test/fixtures/traces/`. The `.gz` files are movement recordings made with this tool for its own tests. They are not third-party material.
 - There are no fonts, pictures or 3D models in the repository. The test scenes in `test/fixtures/scenes.mjs`, `make-interiors.mjs` and `tone.js` are generated by code.
-- Each line of 35 characters or more in the project's own files was compared with every text file in `node_modules`. 17 lines matched, each a single common call such as setting the size of a renderer. No block was copied. This does not find copied code that was reworded, or code from a source that is not in `node_modules`.
+- Each line of 35 characters or more in the project's own files was compared with the files in `node_modules` that end in `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.css`, `.html`, `.glsl` or `.md`. Files of 8 MB or more were skipped, and so were package lines over 4,000 characters, which leaves out most minified code. 17 lines matched, each a single line, and no block of lines. One is in `loadMeshes` in `client/src/hands.js`, which takes some of the same steps as `XRHandMeshModel.js` in `three` (MIT): the same model address, and the same search for the hand's mesh. This check does not find copied code that was reworded, or code from a source that is not in `node_modules`.
 - The project's own files hold no copyright line or credit that points to another author's code.
 
 ### The 2016 prototype
@@ -58,7 +59,7 @@ The README says that this tool rebuilds a prototype from 2016, and the message o
 
 Six source files of the 2016 copy were compared line by line with the files here: `index.html`, `index.js`, `encoder.html`, `recorder-clean.js`, `public/recorder.js` and `public/socket.io-stream.js`. Four lines match, each a common three.js call. Lines that were reworded would not be found this way.
 
-**Open.** The questions are who holds the rights in the 2016 code, and whether anything from it that is more than an idea remains here. A statement from its author, and from the organisation if it holds rights, would settle both.
+**Open.** The questions are who holds the rights in the 2016 code, and whether anything from it that is more than an idea remains here. A statement from its author, and from the organisation if it holds rights, would answer both.
 
 ### The speech clips
 
@@ -70,11 +71,20 @@ Six source files of the 2016 copy were compared line by line with the files here
 
 The terms are in the macOS licence agreement, section 2F, "Voices; Live Captions". Read in the [agreement for macOS Tahoe 26](https://www.apple.com/legal/sla/docs/macOSTahoe.pdf) (EA1955). In short, it lets a person use the system voices while running the software, and to make their own content for personal, non-commercial use. It says that no other use is permitted, and it names publishing, redistribution and "public sharing" among the examples, for non-profit purposes too. The clips were added to the repository in November and December 2026. The macOS version they were made on is not recorded, so another edition of the agreement may apply to them.
 
-**Open.** The exact question: does section 2F allow these three recordings to be published in a public repository under the EUPL, which also allows commercial use? Written permission from Apple, or advice from a lawyer, would settle it. Replacing the clips would remove the question for later versions. The old clips would stay in the Git history.
+**Open.** The exact question: does section 2F allow these three recordings to be published in a public repository under the EUPL, which also allows commercial use? Written permission from Apple, or advice from a lawyer, would answer it. If the clips are replaced, later versions no longer hold them. The old clips stay in the Git history.
 
 **One way to replace them.** Make the clips with Piper, a speech program that runs on the local machine, and a voice with open terms. For English, the [`en_US-ljspeech-medium`](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/ljspeech/medium/MODEL_CARD) voice was trained on recordings that its card calls public domain, and the voice collection states MIT. For Turkish, the only voice in that collection was trained on data under CC BY-NC-SA 4.0, so it raises a new question. A person could read the Turkish sentence instead and agree to its publication. The tests would have to be run again, because they depend on what the speech model hears.
 
-**The same voices are used in two other places, and nothing from them is in the repository.** On macOS, `playwright.config.js` makes its microphone sound with `say` in the temporary folder when the tests start. `server/speech.js` makes spoken replies with `say` and stores them in the audio folder of the installation. The same section of the agreement speaks about those uses.
+**Other places that use a system voice.** No sound from them is in the repository.
+
+| Where | What it does |
+|---|---|
+| `playwright.config.js` | On macOS it makes the tests' microphone sounds with `say`, in the temporary folder, when the tests start. |
+| `test/fixtures/sweep.mjs` | It makes a sentence with `say`, in a voice the caller chooses, in a new temporary folder that it removes at the end. |
+| `server/speech.js` | On macOS it makes spoken replies with `say`, in the voice named by `GLOSSY_TTS_VOICE` or the system's own, and stores them in the audio folder of the installation. |
+| `client/src/main.js`, `speak` | It asks the browser to read a question aloud. The browser chooses the voice, which may be one of the system's. The page stores no sound file of it. |
+
+Section 2F of the macOS agreement speaks about the use of the system voices in general, so it is the place to read for the `say` uses too. `test/unit/speech.test.mjs` names a voice but replaces `say` with a stand-in and makes no sound.
 
 ## npm packages
 
@@ -102,7 +112,7 @@ The repository holds no package files. `package.json` and `package-lock.json` na
 | three | 0.186.1 | dev dependency | MIT | `package.json`, `LICENSE` | confirmed |
 | vite | 8.3.4 | dev dependency | MIT | `package.json`, `LICENSE.md` | confirmed |
 
-The versions are those in `package-lock.json`. `test/unit/third-party.test.mjs` fails when a package is missing from this table or when a version differs.
+The versions are those in `package-lock.json`. `test/unit/third-party.test.mjs` fails when a package is missing from this table, or when a version or a licence differs from what the package states.
 
 ### The packages they pull in
 
@@ -125,7 +135,7 @@ On 24 December 2026 the lock file named 249 packages, the direct ones included. 
 | Apache-2.0 AND LGPL-3.0-or-later | 3 |
 | Apache-2.0 AND LGPL-3.0-or-later AND MIT | 1 |
 | 0BSD | 1 |
-| MIT OR CC0-1.0 | 1 |
+| (MIT OR CC0-1.0) | 1 |
 
 No package lacks a licence statement, and no licence file that was read contradicts the statement beside it. These need a second look:
 
@@ -139,7 +149,32 @@ No package lacks a licence statement, and no licence file that was read contradi
 | `@img/sharp-win32-*` and `@img/sharp-wasm32` 0.35.5 | They combine Apache-2.0 with LGPL-3.0-or-later. Read from `package-lock.json` only. |
 | `lightningcss` 1.33.0 and its builds | MPL-2.0. It comes with `vite` and is used to build the page. |
 
-**What this list does not show.** Some packages carry code from other projects inside their own files, for example `vite` (`LICENSE.md`) and `playwright-core` (`ThirdPartyNotices.txt`). The script reads the package's own statement only. `vite build` puts parts of the client packages into one page, and whether that page keeps their notices was not checked. No built page is in the repository.
+**What this list does not show.** Some packages carry code from other projects inside their own files, for example `vite` (`LICENSE.md`) and `playwright-core` (`ThirdPartyNotices.txt`). The script reads the package's own statement only.
+
+## The built page
+
+`npm run build` writes a page to `dist/`. No built page is in the repository. This section is for a person who hosts one. It was checked on 24 December 2026.
+
+**Code in it.** Code from ten packages: `three`, `three-mesh-bvh`, `@sparkjsdev/spark`, `socket.io-client`, `socket.io-parser`, `engine.io-client`, `engine.io-parser`, `@socket.io/component-emitter`, and a few lines each from `vite` and `rolldown`. All ten state MIT.
+
+**Notices in it.** The build drops comments. A search of every script in `dist/assets/` and both HTML files for "copyright", "@license", "licensed under" and "permission is hereby" found nothing. The MIT licence asks for its copyright and permission notice in all copies. Since this was found, a build step (`noticesPlugin` in `scripts/third-party.mjs`) writes `THIRD-PARTY-NOTICES.txt` into the page's folder. It holds the licence file of each of the ten packages, and the copyright comments in the modules used. The page has no link to it.
+
+**Decoder files in it.** `DRACOLoader.js` and `KTX2Loader.js` in `three` name their own decoder files, so the build copies seven more into `dist/assets/`, beside the five in `dist/decoders/`. The page sets its own paths to `/decoders/`.
+
+| File in `dist/assets/` (the build adds a code to each name) | Named by | What it is |
+|---|---|---|
+| `draco_wasm_wrapper` `.js`, `draco_decoder` `.wasm` (192,420 bytes) | `DRACOLoader.js` | the same as in `client/public/decoders/draco/` |
+| `basis_transcoder` `.js`, `basis_transcoder` `.wasm` | `KTX2Loader.js` | the same as in `client/public/decoders/basis/` |
+| `draco_decoder` `.js`, `draco_wasm_wrapper` `.js`, `draco_decoder` `.wasm` (285,747 bytes) | `DRACOLoader.js` | Draco's default build. Byte for byte the files in `javascript/` at [Draco's tag 1.5.6](https://github.com/google/draco/tree/1.5.6/javascript) |
+
+The texts for Draco, Basis Universal, Zstandard, Emscripten, musl and the Closure Compiler in `dist/decoders/LICENSES/` are those of the projects behind these seven files too. `THIRD-PARTY-NOTICES.txt` points to that folder. The open points about compiler code are the same as for the five.
+
+**Open.** Two of the packages carry code of others whose notice is not in the new file, because the package does not include it:
+
+- `three`: `motion-controllers` 1.0.0, `ktx-parse` and `zstddec`, in `examples/jsm/libs/`. `zstddec` also holds a compiled decoder for Zstandard data. Their files have no licence line. The fourth, `meshoptimizer`, has one, and it is in the notices.
+- `@sparkjsdev/spark`: `fflate`, and a compiled Rust program with the Rust libraries it uses. Its `LICENSE` names none of them.
+
+The question is which licences and copyright lines these parts have, at the versions bundled. A list from the two projects would answer it. The smallest next step is to take the licence texts from the projects of `motion-controllers`, `ktx-parse`, `zstddec` and `fflate`, and let the build step add them. The Rust libraries need Spark's own lock file.
 
 ## Fetched when the tool runs
 
@@ -152,7 +187,7 @@ None of these files is in the repository.
 | Controller and hand models, `@webxr-input-profiles/assets` 1.0.x (1.0.20 on 24 December 2026) | when a controller or a hand is drawn as a model | `cdn.jsdelivr.net`; the address is in `client/src/hands.js` and in the `three` package | MIT, "Copyright (c) 2019 Amazon" ([LICENSE.md](https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets@1.0.20/LICENSE.md)). The README adds that some models show trademarks, which the licence does not cover | confirmed |
 | GPU libraries for `onnxruntime-node` | `npm install` on Linux x64 only | NuGet, `Microsoft.ML.OnnxRuntime.Gpu.Linux` 1.30.0 | MIT ([licence shown by NuGet](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime.Gpu.Linux/1.30.0/License)) | confirmed |
 
-**The speech model.** The page names `openai/whisper-base` as the model it was converted from. [That page](https://huggingface.co/openai/whisper-base) states Apache-2.0. [OpenAI's own repository](https://github.com/openai/whisper#license) says that Whisper's code and weights are under the MIT licence. So the original has a stated licence, in two different forms, and the converted copy has none. The question for the publisher: is the converted copy under the licence of the original, and which one? A licence line on the model's page would settle it.
+**The speech model.** The page names `openai/whisper-base` as the model it was converted from. [That page](https://huggingface.co/openai/whisper-base) states Apache-2.0. [OpenAI's own repository](https://github.com/openai/whisper#license) says that Whisper's code and weights are under the MIT licence. So the original has a stated licence, in two different forms, and the converted copy has none. The question for the publisher: is the converted copy under the licence of the original, and which one? A licence line on the model's page would answer it.
 
 **Services and programs the user supplies.** With `GLOSSY_TRANSCRIBE=openai` or the cloud fallback, clips go to OpenAI's service under the terms of the user's own account. Both are off by default. `ffmpeg` and Node are installed by the user. [FFmpeg](https://ffmpeg.org/legal.html) is LGPL-2.1-or-later, or GPL-2.0-or-later when it is built with certain parts.
 
@@ -161,11 +196,11 @@ None of these files is in the repository.
 | Item | Fetched by | From | Licence stated there | State |
 |---|---|---|---|---|
 | Models and textures for the assembled rooms, listed in `test/fixtures/assemble-interiors.mjs` | `node test/fixtures/fetch-polyhaven.mjs` | Poly Haven | CC0-1.0 for all assets ([licence page](https://polyhaven.com/license)) | confirmed |
-| Chrome Headless Shell 156.0.8078.4 | `npx playwright install chromium` | Playwright's download server | BSD-3-Clause for the browser's own code, in `LICENSE.headless_shell` in the download, which also lists the code it includes | confirmed |
-| Chrome for Testing 156.0.8078.4 | the same command | the same server | all rights reserved by Google, with a pointer to the browser's terms of service (`ABOUT` in the download); no open licence for the build as a whole | **open** |
+| Chrome Headless Shell 156.0.8078.4 | `npx playwright install chromium` | Playwright's download server | two statements: `LICENSE.headless_shell` opens with the BSD-3-Clause text of the Chromium project and lists the code it includes; `ABOUT` says all rights reserved by Google and points to the browser's terms of service | **open** |
+| Chrome for Testing 156.0.8078.4 | the same command | the same server | the same `ABOUT` file; no licence file for the browser as a whole was found | **open** |
 | Playwright's `ffmpeg` build | the same command | the same server | LGPL-2.1, in `COPYING.LGPLv2.1` in the download | confirmed |
 
-The question for Chrome for Testing is which terms of service cover this build. The `ABOUT` file sends the reader to a page inside the browser, which was not read. Reading that page would settle it. The tests run without a window by default, so they use the headless shell. Installing only that build (`npx playwright install --only-shell chromium`) would avoid the other one.
+The question for both Chrome builds is which terms cover the build as a whole. The `ABOUT` file is the same in both. It sends the reader to a page inside the browser, `chrome://terms`, which was not read. The tests run without a window by default, so they use the headless shell. `npx playwright install --only-shell chromium` fetches that build alone. That leaves out Chrome for Testing, but the question for the headless shell stays.
 
 The README also names sample models that were tried by hand. They are not in the repository and no script fetches them.
 
