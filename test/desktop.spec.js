@@ -172,11 +172,13 @@ test('a reply is a clip anchored to another clip', async ({ page, request, brows
   await expect(page.locator('#annList .badge')).toHaveText(/1/);
   await expect(other.locator('#annList .badge')).toHaveText(/1/);           // the count reached the other client too
   await expect(other.locator('#annList li.reply')).toHaveCount(1);
-  // a reply to a missing parent is refused
+  // a reply whose parent is gone is kept, as a note of its own
   const clip = { audio: { name: 'c.webm', mimeType: 'audio/webm', buffer: Buffer.from('x') }, x: '0', y: '0', z: '0', author: 'x', consent: 'true' };
-  const bad = await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, parent: 'nope' } });
-  expect(bad.status()).toBe(400);
-  expect((await bad.json()).error).toMatch(/parent/);
+  const orphan = await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, parent: 'nope' } });
+  expect(orphan.status()).toBe(201);
+  const alone = await orphan.json();
+  expect(alone.parent).toBeNull();
+  expect((await request.delete(`${API}/api/projects/${project.id}/annotations/${alone.id}`)).status()).toBe(204);
   // a reply to a reply attaches to the original: one level deep
   const nested = await (await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, parent: reply.id } })).json();
   expect(nested.parent).toBe(first.id);
