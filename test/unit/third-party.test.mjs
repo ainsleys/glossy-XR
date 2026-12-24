@@ -1,7 +1,7 @@
 // node --test: THIRD-PARTY.md against package.json and package-lock.json. Every direct dependency and dev dependency
 // has one row in the register's table of packages, with the version that the lock file installs, and no row is left
 // over from a package that is gone, and with the licence that the package states. Every decoder build has its licence
-// texts beside it, unchanged. No other file is served from client/public, and the code names no web address that is not
+// texts beside it, unchanged. No other file is served from client/public, and the code fetches from no address that is not
 // listed here. The built page carries the licence texts of the packages in it. The licence script lists every package of
 // the lock file.
 import { test } from 'node:test';
@@ -15,6 +15,7 @@ import { licenceOfText, packageOf, packages } from '../../scripts/third-party.mj
 
 const read = (f) => fs.readFileSync(new URL(`../../${f}`, import.meta.url), 'utf8');
 const pkg = JSON.parse(read('package.json')), lock = JSON.parse(read('package-lock.json')).packages;
+const list = (dir) => fs.readdirSync(dir).filter((f) => f !== '.DS_Store');   // Finder writes such files
 const direct = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).sort();
 
 /** The cells of the table under one heading of the register, without the table's own head. */
@@ -44,7 +45,7 @@ test('the register gives each direct package the licence that the package states
 
 test('every decoder file is in the register and has its licence texts beside it', () => {
   const folder = new URL('../../client/public/decoders/', import.meta.url), names = (cell) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
-  const files = fs.readdirSync(folder).filter((d) => d !== 'LICENSES').flatMap((d) => fs.readdirSync(new URL(`${d}/`, folder)).map((f) => `${d}/${f}`));
+  const files = list(folder).filter((d) => d !== 'LICENSES').flatMap((d) => list(new URL(`${d}/`, folder)).map((f) => `${d}/${f}`));
   const listed = table('### The decoder files').map(([file, texts]) => [names(file)[0], names(texts)]);
   assert.deepEqual(listed.map(([file]) => file).sort(), files.sort());
   const text = (name) => { const at = new URL(`LICENSES/${name}`, folder); return fs.existsSync(at) ? fs.readFileSync(at, 'utf8') : ''; };
@@ -56,41 +57,72 @@ test('every decoder file is in the register and has its licence texts beside it'
 test('the decoder files and their licence texts are the ones whose checksums are recorded', () => {
   const folder = new URL('../../client/public/decoders/LICENSES/', import.meta.url);
   const sums = Object.fromEntries(fs.readFileSync(new URL('SHA256SUMS', folder), 'utf8').trim().split('\n').map((l) => l.split(/\s+/).reverse()));
-  const files = fs.readdirSync(new URL('../', folder)).flatMap((d) => fs.readdirSync(new URL(`../${d}/`, folder)).map((f) => (d === 'LICENSES' ? f : `../${d}/${f}`)));
+  const files = list(new URL('../', folder)).flatMap((d) => list(new URL(`../${d}/`, folder)).map((f) => (d === 'LICENSES' ? f : `../${d}/${f}`)));
   const now = Object.fromEntries(files.filter((f) => !['README.md', 'SHA256SUMS'].includes(f)).map((f) => [f, crypto.createHash('sha256').update(fs.readFileSync(new URL(f, folder))).digest('hex')]));
   assert.deepEqual(now, sums);
 });
 
-// Every host in an address in the code: a new one is either a thing that is fetched, which belongs in the register, or
-// a name in a data format, which goes in the second list.
-test('the code names no web address that is not accounted for', () => {
-  const fetched = ['api.openai.com', 'api.polyhaven.com', 'cdn.jsdelivr.net', 'polyhaven.com'];
-  const names = ['creativecommons.org', 'github.com', 'localhost', 'purl.org', 'www.ebu.ch', 'www.europeana.eu', 'www.openarchives.org', 'www.w3.org'];
-  const root = fileURLToPath(new URL('../../', import.meta.url)), found = new Set();
-  const dirs = ['client', 'client/src', 'server', 'shared', 'test/fixtures'];
-  const files = ['vite.config.js', ...dirs.flatMap((d) => fs.readdirSync(path.join(root, d)).map((f) => `${d}/${f}`))].filter((f) => /\.(m?js|html|css)$/.test(f));
-  for (const f of files) for (const [, host] of read(f).matchAll(/(?:https?|wss?):\/\/([a-z0-9][a-z0-9.-]*[a-z0-9])/gi)) found.add(host);
-  assert.deepEqual([...found].sort(), [...fetched, ...names].sort());
-  for (const word of ['OpenAI', 'Poly Haven', 'cdn.jsdelivr.net']) assert.ok(read('THIRD-PARTY.md').includes(word), word);
+// Addresses that the code can fetch: those in its strings. Comments do not count, nor do this machine and the names that
+// are reserved for examples. It does not see an address that is put together from parts.
+const FETCHED = ['api.openai.com', 'api.polyhaven.com', 'cdn.jsdelivr.net'];               // in the register, under what is fetched
+const NAMES = ['creativecommons.org', 'github.com', 'polyhaven.com', 'purl.org', 'www.ebu.ch', 'www.europeana.eu', 'www.openarchives.org', 'www.w3.org'];   // names in a data format, or links that are only written out
+const LOCAL = /^(localhost|127\.0\.0\.1|(.+\.)?(example\.(org|com|net)|example|test|localhost|invalid))$/i;
+const vite = fs.existsSync(new URL('../../node_modules/vite', import.meta.url)) ? await import('vite') : null, skip = vite ? false : 'the packages are not installed';
+
+/** The hosts in the strings of a script, or in a page outside its comments, that are neither local nor listed. */
+function newHosts(file, code) {
+  const texts = [];
+  const walk = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (n.type === 'Literal' && typeof n.value === 'string') texts.push(n.value);
+    if (n.type === 'TemplateElement') texts.push(n.value.cooked ?? n.value.raw);
+    for (const v of Object.values(n)) walk(v);
+  };
+  if (/\.m?js$/.test(file)) walk(vite.parseAst(code)); else texts.push(code.replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, ''));
+  const hosts = texts.flatMap((t) => [...t.matchAll(/(?:https?|wss?):\/\/([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)/gi)].map((m) => m[1].toLowerCase()));
+  return [...new Set(hosts)].filter((h) => !LOCAL.test(h) && ![...FETCHED, ...NAMES].includes(h));
+}
+
+test('the code fetches from no address that is not in the register', { skip }, () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const files = [...fs.readdirSync(root).filter((f) => /\.config\.m?js$/.test(f)), ...['client', 'server', 'shared', 'scripts', 'test'].flatMap((d) => fs.readdirSync(path.join(root, d), { recursive: true }).map((f) => path.join(d, f)))]
+    .filter((f) => /\.(m?js|html|css)$/.test(f) && !f.startsWith(path.join('client', 'public')));
+  assert.ok(files.length > 50, 'the files were not found');
+  const found = files.flatMap((f) => newHosts(f, read(f)).map((h) => `${f}: ${h}`));
+  assert.deepEqual(found, [], 'a new address: put what is fetched from it in THIRD-PARTY.md and its host in FETCHED, or in NAMES if nothing is fetched');
+  const register = read('THIRD-PARTY.md');
+  for (const word of ['OpenAI', 'Poly Haven', 'cdn.jsdelivr.net']) assert.ok(register.includes(word), word);
+  const model = /GLOSSY_WHISPER_MODEL \|\| '([^']+)'/.exec(read('server/transcribe.js'))?.[1];
+  assert.ok(model && register.includes(model), `the default speech model ${model} is not in the register`);
+});
+
+test('a new address in a string is found; one in a comment, on this machine or reserved for examples is not', { skip }, () => {
+  const other = 'https:' + '//cdn.new-host.io/a.js';                       // in two parts, so that the test above does not find it here
+  assert.deepEqual(newHosts('a.js', `fetch('${other}')`), ['cdn.new-host.io']);
+  assert.deepEqual(newHosts('a.mjs', `const u = \`${other}?v=\${1}\`;`), ['cdn.new-host.io']);
+  assert.deepEqual(newHosts('a.html', `<script src="${other}"></script>`), ['cdn.new-host.io']);
+  assert.deepEqual(newHosts('a.js', `// see ${other}\n/* and ${other} */ const quote = /["'\`]/;`), []);
+  assert.deepEqual(newHosts('a.html', `<!-- ${other} -->`), []);
+  assert.deepEqual(newHosts('a.js', "fetch('http://127.0.0.1:3000'); fetch('http://localhost:1'); fetch('https://example.org/a'); fetch('https://cdn.jsdelivr.net/a')"), []);
 });
 
 test('client/public holds the decoders and nothing else', () => {
-  assert.deepEqual(fs.readdirSync(new URL('../../client/public/', import.meta.url)).filter((f) => f !== '.DS_Store'), ['decoders']);
+  assert.deepEqual(list(new URL('../../client/public/', import.meta.url)), ['decoders']);
 });
 
-test('the built page carries the licence text of every package in it', { skip: fs.existsSync(new URL('../../node_modules/vite', import.meta.url)) ? false : 'the packages are not installed' }, async () => {
-  const { build } = await import('vite');
+test('the built page carries the licence text of every package in it', { skip }, async () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
-  const { output } = await build({ configFile: path.join(root, 'vite.config.js'), root: path.join(root, 'client'), logLevel: 'error', build: { write: false } });
+  const { output } = await vite.build({ configFile: path.join(root, 'vite.config.js'), root: path.join(root, 'client'), logLevel: 'error', build: { write: false } });
   const inside = new Set(output.flatMap((o) => (o.type === 'chunk' ? Object.keys(o.modules) : o.originalFileNames)).map(packageOf).filter(Boolean));
   assert.ok(inside.has('three') && inside.has('socket.io-client'), 'the build shows no packages, so there is nothing to check');
   const notices = String(output.find((o) => o.fileName === 'THIRD-PARTY-NOTICES.txt')?.source ?? '');
   for (const name of inside) {
-    const dir = path.join(root, 'node_modules', name), text = fs.readdirSync(dir).filter((f) => /^licen[cs]e/i.test(f)).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
-    const holder = /^.*copyright (?:\(c\)|©).*$/im.exec(text)?.[0].trim();
-    assert.ok(holder && notices.includes(holder), `${name}: its copyright line is not in the notices`);
+    const dir = path.join(root, 'node_modules', name), texts = fs.readdirSync(dir).filter((f) => /^licen[cs]e/i.test(f)).map((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n# Licenses of bundled')[0].trim());
+    assert.ok(notices.includes(`${name} ${JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version} (`), `${name} is not in the notices`);
+    assert.ok(texts.length && texts.every((t) => notices.includes(t)), `${name}: the text of its licence file is not in the notices`);
   }
-  assert.ok(notices.includes('Arseny Kapoulkine'), 'the notice inside a module that three bundles is not in the notices');
+  // comments inside the modules used: a bundled project's notice, a "(c) year" without the word copyright, and an import
+  for (const line of ['by Arseny Kapoulkine', '(c) 2005 Elsevier Inc.', 'imported from https://github.com/galkn/parseuri', 'Steven Levithan']) assert.ok(notices.includes(line), `not in the notices: ${line}`);
 });
 
 test('the licence script lists every package of the lock file with a licence', () => {

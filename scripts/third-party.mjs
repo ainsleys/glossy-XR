@@ -35,7 +35,10 @@ export function licenceOfText(text) {
 // the older ways to write the field: {type} and a list of {type}. A list does not say whether it means "or" or "and".
 const named = (l) => (Array.isArray(l) ? l.map(named).filter(Boolean).join(', ') : typeof l === 'object' && l ? l.type : l) || null;
 
-const licenceFiles = (dir) => fs.readdirSync(dir).filter((f) => /^(licen[cs]e|copying)/i.test(f) && fs.statSync(path.join(dir, f)).isFile());
+const licenceFiles = (dir, names = /^(licen[cs]e|copying)/i) => fs.readdirSync(dir).filter((f) => names.test(f) && fs.statSync(path.join(dir, f)).isFile());
+
+// a comment that names a copyright, a licence or the place that the code was imported from
+const CREDIT = /copyright|\(c\)\s*\d{4}|@license|licensed under|terms of .{0,20}licen[cs]e|\(MIT licen[cs]e\)|imported from https?:/i;
 
 /** One row for each package in the lock file: {name, version, licence, installed, notes[]}. */
 export function packages(root = ROOT) {
@@ -72,8 +75,8 @@ export function packageOf(id) {
 
 /**
  * A Vite plugin for the build only. It writes THIRD-PARTY-NOTICES.txt into the built page: for each package with code or
- * files in the build, its name, version, stated licence and licence file, and the comments with a copyright or licence
- * line in the modules used, which the build itself drops.
+ * files in the build, its name, version, stated licence and its licence and notice files, and the comments in the modules used
+ * that name a copyright, a licence or the place the code was imported from, which the build itself drops.
  */
 export function noticesPlugin(root = ROOT) {
   return {
@@ -88,14 +91,14 @@ export function noticesPlugin(root = ROOT) {
         const file = own && path.resolve(root, 'client', id.split('?')[0]);
         if (!file || !/\.[cm]?js$/.test(file) || !fs.existsSync(file)) return;
         for (const [c] of fs.readFileSync(file, 'utf8').matchAll(/\/\*[\s\S]*?\*\/|(?:^[ \t]*\/\/.*(?:\n|$))+/gm)) {
-          if (c.length < 4000 && /copyright|@license|licensed under|terms of .{0,20}licen[cs]e/i.test(c)) found.get(dir).comments.add(c.trim());
+          if (c.length < 4000 && CREDIT.test(c)) found.get(dir).comments.add(c.trim());
         }
       };
       for (const out of Object.values(bundle)) for (const id of out.type === 'chunk' ? Object.keys(out.modules) : out.originalFileNames ?? []) add(id);
       const parts = [...found].sort((a, b) => (a[1].name < b[1].name ? -1 : 1)).map(([dir, { name, comments }]) => {
         const own = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
         // Vite's file goes on with the licences of what the Vite program bundles, none of which is in the page
-        const texts = licenceFiles(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n# Licenses of bundled dependencies')[0].trim());
+        const texts = licenceFiles(dir, /^(licen[cs]e|copying|notice)/i).map((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n# Licenses of bundled dependencies')[0].trim());
         return [`${name} ${own.version} (${named(own.license) ?? named(own.licenses) ?? 'no licence stated'})`, ...(texts.length ? texts : ['The package holds no licence file.']), ...comments].join('\n\n');
       });
       const line = `\n\n${'='.repeat(80)}\n\n`;
