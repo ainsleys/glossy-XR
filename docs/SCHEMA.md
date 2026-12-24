@@ -266,7 +266,7 @@ A perspective says nothing about the order of its notes.
 
 ### In the database
 
-The tables are `time_layers` and `perspectives`. The lists are JSON text in the columns `time_layers` and `perspectives` of `annotations` and `assets`: `NULL`, `[]` or the ids. `annotations.updated_at` holds `updatedAt`, `assets.note_id` holds `noteId`, and `annotations.layer` holds the note's `stage`, under the field's older name. A database from before opens with every row as it was, and the new columns are `NULL`.
+The tables are `time_layers` and `perspectives`. The lists are JSON text in the columns `time_layers` and `perspectives` of `annotations` and `assets`: `NULL`, `[]` or the ids. `annotations.updated_at` holds `updatedAt`, `assets.note_id` holds `noteId`, `past_ties` remembers it for an asset that was deleted for good (only the reduced forms read it, and nothing gives it out; erasing the note removes it), and `annotations.layer` holds the note's `stage`, under the field's older name. A database from before opens with every row as it was, and the new columns are `NULL`.
 
 ## Steps
 
@@ -469,7 +469,7 @@ The id of a withdrawn or an erased note, or of a thing that is left out with one
 
 - A thing of the room keeps its places over time in the steps. When a program moves a thing along with somebody's head or hand, those steps are the path of that person's movement, and they stay with `movement=0`.
 - Movement that somebody wrote as text stays: in words, in an error message, or in a text of a program's own, such as a `setting` with the value `"6.1,2.3"`.
-- A photograph whose link was taken off a note before the note was withdrawn stays, with its address and its place, when nothing else says that the two belonged together: when it was attached before assets had a `noteId`, or its `noteId` was cleared. The steps about it stay as well when the photograph itself was deleted for good, because its `noteId` went with it.
+- A photograph whose link was taken off a note before the note was withdrawn stays, with its address, its place and its steps, when nothing else says that the two belonged together: when it was attached before assets had a `noteId`, or its `noteId` was cleared.
 - A listed key takes any single value. So `visible` in a `state` list that a program sent can hold a number.
 
 | Address, each with `voice=0` | What the option changes there |

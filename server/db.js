@@ -144,6 +144,11 @@ export function openDb(dataDir, { readOnly = false } = {}) {
       created_at  TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS perspectives_project ON perspectives(project_id, sort);
+    CREATE TABLE IF NOT EXISTS past_ties (   -- which note an asset belonged to whose row is deleted; read only to leave its steps out of a reduced form, and never given out
+      asset_id    TEXT PRIMARY KEY,
+      project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      note_id     TEXT NOT NULL
+    );
   `);
   // columns added after the first release
   const addCols = (table, defs) => {
@@ -185,7 +190,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     ['clearing_at', 'TEXT'],        // when it was deleted for good: it counts as gone, and the row goes once its files are deleted (server/models.js)
     ['on_thing', 'TEXT'], ['relation', 'TEXT'],   // what the asset goes with, and how, as the program that placed it says
     ['time_layers', 'TEXT'], ['perspectives', 'TEXT'],   // as on annotations
-    ['note_id', 'TEXT'],            // the note that a photograph was attached to; NULL = none
+    ['note_id', 'TEXT'],            // the note that the asset belongs to; NULL = none
   ]);
   addCols('proposals', [
     ['rev', 'INTEGER NOT NULL DEFAULT 1'],       // goes up by one when a load replaces the remark and when a review is stored or reopened
@@ -251,6 +256,9 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     insertAsset: db.prepare(`INSERT INTO assets (id, project_id, url, type, name, transform, options, visible, sort, created_at, time_layers, perspectives, note_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     updateAsset: db.prepare(`UPDATE assets SET name = ?, transform = ?, options = ?, visible = ?, sort = ?, time_layers = ?, perspectives = ?, note_id = ? WHERE id = ? AND project_id = ?`),
     untie: db.prepare(`UPDATE assets SET note_id = NULL WHERE note_id = ? AND project_id = ?`),
+    keepTie: db.prepare(`INSERT OR REPLACE INTO past_ties (asset_id, project_id, note_id) SELECT id, project_id, note_id FROM assets WHERE id = ? AND project_id = ? AND clearing_at IS NOT NULL AND note_id IS NOT NULL`),
+    pastTies: db.prepare(`SELECT asset_id, note_id FROM past_ties WHERE project_id = ?`),
+    forgetTies: db.prepare(`DELETE FROM past_ties WHERE note_id = ? AND project_id = ?`),
     deleteAsset: db.prepare(`DELETE FROM assets WHERE id = ? AND project_id = ? AND clearing_at IS NOT NULL`),
     countAssets: db.prepare(`SELECT COUNT(*) AS n FROM assets WHERE project_id = ?`),
     insertChat: db.prepare(`INSERT INTO chat (project_id, session, role, text, audio_url, status, created, t0, t1) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -401,8 +409,10 @@ export function openDb(dataDir, { readOnly = false } = {}) {
       purge: (projectId, id) => { q.markClearing.run(now(), id, projectId); },
       /** The assets of all projects that are marked, whose files are still to be deleted. */
       clearing: () => q.listClearing.all().map(assetRow),
-      /** Deletes the row of a marked asset. */
-      forget: (projectId, id) => { q.deleteAsset.run(id, projectId); },
+      /** Deletes the row of a marked asset. The note it belonged to is remembered. */
+      forget: (projectId, id) => tx(() => { q.keepTie.run(id, projectId); q.deleteAsset.run(id, projectId); }),
+      /** [{ id, noteId }] of the assets whose rows are deleted. */
+      pastTies: (projectId) => q.pastTies.all(projectId).map((r) => ({ id: r.asset_id, noteId: r.note_id })),
       liveUrls: (projectId) => q.liveUrls.all(projectId).map((r) => r.url),
       /** Every asset of a project, each with `removed`: whether it is out of the room, and `clearing`: whether for good. */
       all: (projectId) => q.allAssets.all(projectId).map((r) => ({ ...assetRow(r), removed: r.removed_at !== null, clearing: r.clearing_at !== null })),
@@ -474,6 +484,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
         const detached = q.listChildren.all(id, projectId).map((c) => c.id);
         q.detachChildren.run(now(), id, projectId);
         q.deleteAnnotation.run(id, projectId);
+        q.forgetTies.run(id, projectId);
         return { ...row, detached, untied: Number(q.untie.run(id, projectId).changes) };
       }),
     },

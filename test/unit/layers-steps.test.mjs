@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDb } from '../../server/db.js';
+import { createModelFiles } from '../../server/models.js';
 import { createVoiceFree } from '../../server/voice-free.js';
 
 let dir, db, p, l, l2, v;
@@ -121,4 +122,22 @@ test('random changes of assets with and without a place, and random undos: each 
     }
   }
   assert.ok(undos > 300 && combined > 15, `${undos} undos, ${combined} first placings with something else`);
+});
+
+test('the clearing after a day leaves the tie of an asset to its note where only the reduced forms read it, until the note is erased', async () => {
+  const note = (id) => db.annotations.create(p, { id, author: 'A', x: 0, y: 1, z: 0, audioUrl: `/audio/${id}.webm`, durationMs: 5, consent: true }).id, gone = note('note-gone'), stays = note('note-stays');
+  const a = add({ transform: T(77), noteId: gone }), b = add({ transform: T(66), noteId: stays }), c = add({ transform: T(55) });
+  for (const id of [a, b, c]) db.steps.remove(p, id, meta);
+  db.annotations.update(p, gone, { consent: false });
+  const files = createModelFiles({ dir, assets: db.assets, rm: async () => {} });
+  const seen = (still) => { const vf = createVoiceFree({ notes: db.annotations.list(p), assets: db.assets.all(p), pastTies: db.assets.pastTies(p), steps: db.steps.list(p).steps, sessionOf: () => 's', still }); return db.steps.list(p).steps.map(vf.step).filter((s) => s.kind === 'add').map((s) => s.after?.pos[0] ?? null); };
+  const steps = db.steps.list(p);
+  for (const when of ['before', 'after']) {
+    for (const still of [false, true]) assert.deepEqual(seen(still), [null, 66, 55], `${when} the clearing`);
+    if (when === 'before') { db.steps.clearOld(Date.now() + 25 * 60 * 60 * 1000); await files.finish(); assert.deepEqual(db.assets.all(p), []); }
+  }
+  assert.deepEqual(db.steps.list(p), steps);                                    // no step changed, and none has a new key
+  assert.deepEqual(db.assets.pastTies(p), [{ id: a, noteId: gone }, { id: b, noteId: stays }]);
+  db.annotations.remove(p, gone); assert.deepEqual(db.assets.pastTies(p), [{ id: b, noteId: stays }]);
+  db.projects.remove(p); assert.deepEqual(db.assets.pastTies(p), []);
 });

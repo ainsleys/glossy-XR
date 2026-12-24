@@ -257,6 +257,28 @@ test('a video or a model with the noteId of a withdrawn note goes like an image 
   }
 });
 
+test('what belonged to a withdrawn note stays out of the steps after it was deleted for good, by an end or at once, before the withdrawal or after', async () => {
+  for (const order of ['withdrawn first', 'deleted first']) for (const how of ['end', 'purge']) {
+    const r = await room(), note = await r.note('Wil Drawn'), stays = await r.note('Ann Other'), at = (x, more) => ({ transform: { x, y: 1, z: 1 }, ...more });
+    await r.on('POST', '/steps/header', { session: 's1' });
+    const things = [await r.asset('attic.png', at(77.125, { noteId: note.id }), 'x'), await r.asset('jug.obj', at(66.125, { noteId: note.id })), await r.asset('stable.png', at(44.125, { noteId: stays.id }), 'x')];
+    await r.on('POST', '/steps', { kind: 'say' });
+    const withdraw = () => r.on('PATCH', `/annotations/${note.id}`, { consent: false });
+    if (order === 'withdrawn first') await withdraw();
+    for (const t of things) await r.on('DELETE', `/assets/${t.id}${how === 'purge' ? '?purge=1' : ''}`);
+    if (how === 'end') await r.on('POST', '/steps', { kind: 'end' });
+    if (order === 'deleted first') await withdraw();
+    assert.deepEqual((await r.get('/export')).project.assets, []);
+    for (const query of [FREE, STILL]) {
+      for (const file of FILES.filter((f) => !f.startsWith('/traces'))) { const t = await r.text(file, query); for (const gone of [things[0].id, 'attic', '77.125', things[1].id, 'jug', '66.125']) assert.ok(!t.includes(gone), `${order}, ${how}: ${file} ${query} holds ${gone}`); }
+      assert.deepEqual((await r.get('/steps', query)).steps.filter((s) => s.kind === 'add').map((s) => s.after?.pos[0] ?? null), [null, null, 44.125], `${order}, ${how}, ${query}`);
+    }
+    const all = await r.get('/steps'); assert.equal(all.steps[0].after.pos[0], 77.125);                        // everything is still in the full form, in the shape it had
+    for (const s of all.steps) assert.ok(Object.keys(s).every((k) => ['n', 't', 'at', 'kind', 'who', 'request', 'item', 'before', 'after', 'undoes', 'knew', 'state', 'cleared'].includes(k)), Object.keys(s).join(' '));
+    for (const file of ['/steps', '/steps.jsonl', '/assets']) { const t = await r.text(file); assert.ok(!t.includes(note.id) && !/tie/i.test(t), `${file} says nothing of the tie`); }
+  }
+});
+
 test('a header cannot say which form a file is', async () => {
   const r = await room();
   for (const form of ['voice-free', 'everything']) await r.on('POST', '/steps/header', { form, session: 's', wearer: 'Real Person', n: 1, at: 'x', kind: 'end' });

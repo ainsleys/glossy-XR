@@ -89,13 +89,14 @@ export const namesInAddresses = (sessions) => sessions.flatMap((s) => (typeof s.
  * @param {object[]} o.notes every note that the file may speak of, as records; the codes follow the order of their times
  * @param {string[]} o.others other names that may occur: reviewers, and names in page addresses
  * @param {object[]} o.assets every asset of the projects, also the removed ones that are kept
+ * @param {{ id: string, noteId: string }[]} o.pastTies which note an asset belonged to that was deleted for good
  * @param {{ id: string, project: string, session: string }[]} o.erased notes that the session log says were saved and that are gone
  * @param {string[]} o.recordings addresses or file names of recordings that the server knows
  * @param {object[]} o.steps every step of the projects
  * @param {(note: object) => string | undefined} o.sessionOf the session in which a note was recorded, when the log tells
  * @param {boolean} o.still whether movement is left out too
  */
-export function createVoiceFree({ notes, others = [], assets = [], erased = [], recordings = [], steps = [], sessionOf, still = false }) {
+export function createVoiceFree({ notes, others = [], assets = [], pastTies = [], erased = [], recordings = [], steps = [], sessionOf, still = false }) {
   const withdrawn = notes.filter((n) => !n.consent), withdrawnIds = new Set(withdrawn.map((n) => n.id));
   const erasedIds = new Set(erased.map((n) => n.id));
   const codes = new Map(), known = new Map();                                 // folded name -> code; folded spelling -> { spelt, code, long, loose }
@@ -155,7 +156,7 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
   const byId = new Map(assets.map((a) => [a.id, a])), byUrl = new Map(assets.map((a) => [a.url, a]));
   const attached = (list) => new Map(list.flatMap((n) => (n.links || []).map((l) => [byUrl.get(l.url)?.id ?? l.asset, l])).filter(([id]) => id));
   const staying = attached(notes.filter((n) => n.consent));
-  const tied = new Map(assets.filter((a) => withdrawnIds.has(a.noteId)).map((a) => [a.id, {}]));
+  const tied = new Map([...assets, ...pastTies].filter((a) => withdrawnIds.has(a.noteId)).map((a) => [a.id, {}]));
   // What the server's own steps say of each thing outlives its row: the names and the places it had.
   const placeOf = (s) => (isObject(s) && s.pos ? JSON.stringify([s.pos, s.rot, s.scale]) : null);
   const told = steps.filter((s) => BY_ROOM.has(s.kind) && s.item).flatMap((s) => [s.before, s.after].filter(isObject).map((x) => ({ item: s.item, name: x.name, place: placeOf(x) })));

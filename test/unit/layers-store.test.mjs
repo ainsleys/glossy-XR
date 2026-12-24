@@ -86,7 +86,7 @@ test('a database from before layers opens with every row of every table as it wa
   const n = note({ assetId: a.id, stage: 'a word of my own', period: { from: '1950' }, transcript: 'hello' }); note({ parent: n });
   db.steps.change(p, a.id, { transform: { x: 2 } }, s); db.chat.add(p, { role: 'visitor', text: 'hi' }); db.events.add(p, 's1', [{ t: 1, at: '2030-01-01T00:00:00.000Z', kind: 'stats', data: { fps: 72 } }]);
   db.steps.remove(p, asset(), s); db.close();
-  raw((d) => d.exec(`DROP TABLE time_layers; DROP TABLE perspectives; ${['annotations', 'assets'].flatMap((t) => ['time_layers', 'perspectives'].map((c) => `ALTER TABLE ${t} DROP COLUMN ${c};`)).join(' ')} ALTER TABLE annotations DROP COLUMN updated_at; ALTER TABLE assets DROP COLUMN note_id;`));
+  raw((d) => d.exec(`DROP TABLE time_layers; DROP TABLE perspectives; DROP TABLE past_ties; ${['annotations', 'assets'].flatMap((t) => ['time_layers', 'perspectives'].map((c) => `ALTER TABLE ${t} DROP COLUMN ${c};`)).join(' ')} ALTER TABLE annotations DROP COLUMN updated_at; ALTER TABLE assets DROP COLUMN note_id;`));
   const { rows, was } = raw((d) => {
     const tables = d.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).all().map((t) => t.name);
     const cols = tables.map((t) => [t, d.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name).join(', ')]);
