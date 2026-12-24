@@ -34,13 +34,29 @@ const under = (p) => `${p}${path.sep}`.toLowerCase();   // some file systems ign
 const holder = served.find((dir) => [dir, real(dir)].some((d) => under(data).startsWith(under(d))));
 if (holder) throw new Error(`GLOSSY_DATA is inside ${path.basename(holder)}/, which the page server hands out to anyone who opens the page. Name another folder.`);
 
+// Two things a Vite server does on request that no visitor of the page has
+// business with. /__open-in-editor?file= starts an editor on this machine with
+// any file that exists here. It is refused for every caller, not only for other
+// machines: a headset on a USB cable, and any web page open in this machine's
+// browser, arrive from this machine's own address too. And the live-reload
+// WebSocket acts on messages, where one malformed message stops the server. The
+// page only listens there, so the server hears nothing; reloading still works.
+const noRemoteControl = {
+  name: 'no-remote-control',
+  configureServer(server) {
+    server.middlewares.use('/__open-in-editor', (_req, res) => { res.statusCode = 403; res.end('The page server does not open files in an editor.'); });
+    server.ws.on('connection', (socket) => { socket.removeAllListeners('message'); });   // runs after Vite's own listener for a new connection has added its message handler
+  },
+};
+
 export default defineConfig({
   root: path.join(here, 'client'),
-  plugins: useHttps ? [basicSsl()] : [],
+  plugins: [noRemoteControl, ...(useHttps ? [basicSsl()] : [])],
   server: {
     port,
     strictPort: true,
     fs: { allow: served },
+    forwardConsole: false,   // the page would send its console lines over that WebSocket
     proxy: {
       '/api': { target: api, changeOrigin: true },
       '/audio': { target: api, changeOrigin: true },
