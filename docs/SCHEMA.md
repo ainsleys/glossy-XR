@@ -167,7 +167,7 @@ The local transcriber also returns `retried` (it ran a second pass) and `fallbac
 | `assets` | array | empty array when none | The project's assets in display order, as below. |
 | `annotationCount` | integer | absent except in the list | Number of annotations. Only `GET /api/projects` (and so the all-projects export) carries it. |
 
-`DELETE /api/projects/:id` deletes a project for good: its rows in every table and its files under the data folder. The project is gone for every request at once; the answer comes when its files are deleted too. A file that another project names as well stays. The texts are overwritten in the database file and in `glossy.db-wal` as well; while another program reads the database, `glossy.db-wal` can keep them until the server's next hourly run. Copies that an earlier version of the server left in the free space of the database stay until somebody runs `VACUUM` on it.
+`DELETE /api/projects/:id` deletes a project for good: its rows in every table and its files under the data folder. The project is gone for every request at once; the answer comes when its files are deleted too. A file that another project names as well stays. The texts are overwritten in the database file and in `glossy.db-wal` as well; while another program reads the database, both files can keep them, also after the answer 204, until the first later run (after a deletion, at a start of the server, or hourly) that finds no reader. Copies that an earlier version of the server left in the free space of the database stay until somebody runs `VACUUM` on it.
 
 ### Asset
 

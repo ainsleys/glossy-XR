@@ -47,7 +47,7 @@ export function createProjectFiles({ dataDir, projects, modelFiles, rm = fsp.rm,
       for (const id of ids) {
         try { await dropAll(id); projects.forget(id); } catch (e) { all = false; warn(`projects: ${id} is not deleted completely yet (${e.message})`); }
       }
-      try { if (!projects.emptyLog()) warn('projects: glossy.db-wal is in use, and may hold deleted text until the next run'); } catch (e) { warn(`projects: glossy.db-wal is not emptied (${e.message})`); }
+      try { if (!projects.emptyLog()) warn('projects: glossy.db-wal is in use: it and glossy.db may hold deleted text until a later run finds no reader'); } catch (e) { warn(`projects: glossy.db-wal is not emptied (${e.message})`); }
       return all;
     },
     /** Whether a file under `/audio` or `/models` must not answer, because its project is deleted and the file is not yet. */

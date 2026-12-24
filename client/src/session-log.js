@@ -35,10 +35,11 @@
 //   error              { message, source? }
 //   control            { action, args }      an operator message received (POST /api/projects/:id/control)
 // `t` is ms since the page loaded, `at` the client clock; the server adds `received`.
-// Nothing here carries audio or transcript text, or the wearer's name. Texts that somebody typed are in it in four places:
-// the project's name (project:open); the layer (record:start); the args of a control message (the text of a `say`); and the
-// name of an asset, or of its file, where the thing aimed at or walked into has no name of its own in the model
-// (record:end about, record:saved objectId, move blockedBy). A photo has one: it is always called `image`.
+// Nothing here carries audio or transcript text, or the wearer's name. Texts that somebody typed are in it in five places:
+// the project's name (project:open); the layer (record:start); the args of a control message (the text of a `say`); the
+// name of an object inside a model file (GLB, glTF, OBJ) that was aimed at or walked into; and, where that object has no
+// name, the name of the asset or of its file, for aiming also where the name is an exporter's, such as mesh_0. The last two
+// are in record:end (about), record:saved (objectId) and move (blockedBy). A photo's object is always called `image`.
 
 import { withoutName } from '../../shared/page-address.js';
 
