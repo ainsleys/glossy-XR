@@ -180,6 +180,12 @@ test('a page whose clock is corrected in the middle of a turn is one sitting on 
   }
 });
 
+test('a page clock that is set back just before the end of a turn leaves the turn on its day', () => {
+  const s = store();                                          // a day ahead until the last minute, whose lines come in one post
+  s.load('2026-01-05T10:00', 10, [[2, 'Ada']], { ahead: (m) => (m < 10 ? 24 * 60 * MIN : 0) });
+  assert.deepEqual(s.json().days.map((d) => pick(d, 'day', 'sittings')), [['2026-01-05', 1]]);
+});
+
 test('lines that reach the server late count when they were logged', () => {
   const asleep = store();                                     // the last two readings before the headset slept arrive when it wakes, three hours later
   asleep.load('2026-01-05T10:00', 10, [[2, 'Ada']], { asleep: [[10, 190, 9]], closed: 191 });
