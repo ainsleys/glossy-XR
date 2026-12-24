@@ -85,13 +85,13 @@ test('a change that gives an asset its first place and other lists at once is ta
   assert.throws(() => undo(fit.n), /first placing/); undo(); assert.ok(!db.assets.get(p, e));
 });
 
-test('random changes of assets with and without a place, and random undos: each undo gives exactly the state before what it took back', () => {
+test('random changes of assets with and without a place, and random undos: each undo takes back what the asset is in now, and gives exactly the state before it', () => {
   let seed = 11; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648, pick = (list) => list[Math.floor(rnd() * list.length)];
   let undos = 0, combined = 0;
   for (let run = 0; run < 25; run++) {
-    const L = [l, l2], V = [v], items = [], was = new Map();
+    const L = [l, l2], V = [v], items = [], was = new Map(), then = new Map();            // step -> [asset, state before it]; step -> state after it
     const snap = (id) => { const a = db.assets.get(p, id); return !a ? null : { x: a.transform.x ?? null, visible: a.visible, on: a.on, lists: lists(a) }; };
-    for (let i = 0; i < 3; i++) { const { asset, step } = db.steps.add(p, { url: `/models/${p}/u/a.obj`, type: 'obj', name: 'a.obj', transform: rnd() < 0.7 ? {} : T(0) }, meta); items.push(asset.id); was.set(step.n, [asset.id, null]); }
+    for (let i = 0; i < 3; i++) { const { asset, step } = db.steps.add(p, { url: `/models/${p}/u/a.obj`, type: 'obj', name: 'a.obj', transform: rnd() < 0.7 ? {} : T(0) }, meta); items.push(asset.id); was.set(step.n, [asset.id, null]); then.set(step.n, snap(asset.id)); }
     for (let i = 0; i < 70; i++) {
       const id = pick(items), before = snap(id), all = Object.fromEntries(items.map((k) => [k, snap(k)]));
       if (before && rnd() < 0.55) {
@@ -102,15 +102,16 @@ test('random changes of assets with and without a place, and random undos: each 
         if (rnd() < 0.2) patch.visible = rnd() < 0.5;
         if (rnd() < 0.2) m.on = pick([null, 'table', 'shelf']);
         const step = change(id, patch, m);
-        if (step) { was.set(step.n, [id, before]); if (before.x === null && patch.transform && Object.keys(patch).length > 1) combined++; } else assert.deepEqual(snap(id), before);
-      } else if (before && rnd() < 0.1) was.set(db.steps.remove(p, id, meta).step.n, [id, before]);
+        if (step) { was.set(step.n, [id, before]); then.set(step.n, snap(id)); if (before.x === null && patch.transform && Object.keys(patch).length > 1) combined++; } else assert.deepEqual(snap(id), before);
+      } else if (before && rnd() < 0.1) { const { step } = db.steps.remove(p, id, meta); was.set(step.n, [id, before]); then.set(step.n, null); }
       else {
         let step; try { step = undo(rnd() < 0.4 ? pick([...was.keys()]) : undefined); } catch (e) { assert.equal(e.status, 409, e.message); assert.deepEqual(Object.fromEntries(items.map((k) => [k, snap(k)])), all); continue; }
         if (!was.has(step.undoes)) continue;                                                             // from an earlier run
-        const [of, want] = was.get(step.undoes), got = snap(of); undos++;
+        const [of, want] = was.get(step.undoes), got = snap(of), left = then.get(step.undoes); undos++;
+        assert.deepEqual(all[of], left && { ...left, x: left.x ?? all[of]?.x }, `run ${run}, step ${step.n} takes back ${step.undoes}, and nothing after that still stands`);
         assert.deepEqual(got, want && { ...want, x: want.x ?? got.x }, `run ${run}, step ${step.n} takes back ${step.undoes}`);   // a state without a place leaves the place
         for (const k of items) if (k !== of) assert.deepEqual(snap(k), all[k]);
-        was.set(step.n, [of, all[of]]);
+        was.set(step.n, [of, all[of]]); then.set(step.n, got);
       }
     }
   }
