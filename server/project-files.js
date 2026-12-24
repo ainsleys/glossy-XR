@@ -40,9 +40,10 @@ export function createProjectFiles({ dataDir, projects, modelFiles, rm = fsp.rm,
     await modelFiles.dropProject(id, projects.liveModelUrls());
   }
   return {
-    /** Finishes the deletion of marked projects, each by itself. Resolves with whether all are gone; what fails is logged and stays marked. */
-    async finish(ids = projects.deleting()) {
+    /** Finishes the deletion of marked projects, each by itself: of `ids`, or of all. Resolves with whether all are gone, and never rejects; what fails is logged and stays marked. */
+    async finish(ids) {
       let all = true;
+      if (!ids) try { ids = projects.deleting(); } catch (e) { warn(`projects: deleting is put off (${e.message})`); return false; }
       for (const id of ids) {
         try { await dropAll(id); projects.forget(id); } catch (e) { all = false; warn(`projects: ${id} is not deleted completely yet (${e.message})`); }
       }

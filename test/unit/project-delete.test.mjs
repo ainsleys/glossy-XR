@@ -54,8 +54,8 @@ const sockets = [];           // closed at the end also when a test fails: an op
 const connect = () => { const s = io(base, { transports: ['websocket'] }); sockets.push(s); return s; };
 const heard = [];             // what the transcriber was sent
 let answer = Promise.resolve();   // it answers when this is done
-async function start() {
-  server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'server/index.js')], {
+async function start(args = []) {
+  server = spawn(process.execPath, [...args, '--disable-warning=ExperimentalWarning', path.join(ROOT, 'server/index.js')], {
     env: { ...process.env, TMPDIR: top, PORT: String(port), GLOSSY_DATA: dir, NODE_ENV: 'test', PATH: `${bin}:${process.env.PATH}`, FFMPEG: path.join(bin, 'ffmpeg'), GLOSSY_TTS_VOICE: '',
       GLOSSY_TRANSCRIBE: 'openai', GLOSSY_TRANSCRIBE_FALLBACK: '', OPENAI_API_KEY: 'made-up', OPENAI_BASE_URL: `http://127.0.0.1:${stub.address().port}` }, stdio: 'ignore',
   });
@@ -262,6 +262,26 @@ test('when some files cannot be deleted the answer says so, nothing of the proje
   await stop(); await start();
   await until('the rest is deleted', () => !rowsWith(id).length);
   assert.deepEqual(filesWith(id), []); assert.deepEqual(filesWith(mark), []);
+});
+
+test('a read of the database that fails ends the server neither at the start nor in the hourly run', async () => {
+  // Loaded before the server: the hour is made short, and the reads that fail are the first two of the marked projects.
+  const failing = path.join(top, 'failing.mjs'), said = path.join(top, 'failed-reads');
+  fs.writeFileSync(failing, `import fs from 'node:fs'; import { DatabaseSync } from 'node:sqlite';
+    const prepare = DatabaseSync.prototype.prepare, every = globalThis.setInterval; let n = 0;
+    globalThis.setInterval = (fn, ms, ...rest) => every(fn, ms === 3600000 ? 300 : ms, ...rest);
+    DatabaseSync.prototype.prepare = function (sql) {
+      const st = prepare.call(this, sql);
+      if (/^SELECT id FROM projects WHERE deleted_at IS NOT NULL/.test(sql)) { const all = st.all.bind(st); st.all = (...a) => { if (n++ < 2) { fs.appendFileSync(${JSON.stringify(said)}, 'x'); throw new Error('disk I/O error'); } return all(...a); }; }
+      return st;
+    };`);
+  const id = await newProject('zebraread'); await send('POST', `/api/projects/${id}/traces`, { session: 's1', frames: [{}] });
+  await stop();
+  const db = openDb(dir); db.projects.markDeleted(id); db.close();   // as after a stop in the middle of a deletion
+  await start(['--import', failing]);
+  await until('the deletion is finished', () => !rowsWith(id).length);
+  assert.equal(fs.readFileSync(said, 'utf8'), 'xx'); assert.deepEqual(filesWith(id), []);   // failed at the start and in the first hourly run, done in the next
+  await stop(); await start();
 });
 
 test('an id in the address cannot lead out of the data folder', async () => {
