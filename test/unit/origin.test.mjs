@@ -207,6 +207,42 @@ test('a GET under a made-up name is refused without an Origin, which a browser l
   for (const host of [...OWN_HOSTS, new URL(NAMED).host, '192.0.2.7', '[::1]']) assert.equal(await get(`${host}:3000`), 200, host);
 });
 
+for (const name of ['the API port', 'the page server', 'the page server over HTTPS']) {
+  test(`${name}: the live connection never answers as a script, which a page of any website can include and read`, async () => {
+    const poll = '/socket.io/?EIO=4&transport=polling';
+    // over plain http to a network address a browser sends neither an Origin nor a Sec-Fetch mark with a script element
+    const headers = { host: `${lan || '127.0.0.1'}:${new URL(doors[name]).port}` };
+    for (const j of ['j=0', '%6A=0', '%6a=0', 'j', 'j=', 'j=0&j=1', 'x=1&%6a=7']) {
+      for (const url of [`${poll}&${j}`, `/socket.io/?${j}&EIO=4&transport=polling`]) {
+        const r = await ask(doors[name], 'GET', url, headers);
+        assert.equal(r.status, 403, url);
+        assert.ok(!r.text.includes('___eio') && !r.text.includes('sid'), url);
+      }
+    }
+    assert.equal((await ask(doors[name], 'GET', poll, headers)).status, 200, 'the same request without j');
+  });
+
+  test(`${name}: a session id does not open the live connection to another website`, async () => {
+    const poll = '/socket.io/?EIO=4&transport=polling', door = doors[name];
+    const { sid } = JSON.parse((await ask(door, 'GET', poll)).text.slice(1));
+    const upgrade = (headers) => new Promise((resolve, reject) => {
+      const url = `/socket.io/?EIO=4&transport=websocket&sid=${sid}`;
+      const req = (door.startsWith('https') ? https : http).request(door + url, { rejectUnauthorized: false, agent: false, headers: { ...headers, connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13' } });
+      req.on('upgrade', (res, socket) => { socket.destroy(); resolve(res.statusCode); }).on('response', (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject).end();
+    });
+    const text = { 'content-type': 'text/plain;charset=UTF-8' };
+    for (const headers of [{ origin: FOREIGN }, { origin: 'null' }, { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'script' }]) {
+      assert.equal((await ask(door, 'POST', `${poll}&sid=${sid}`, { ...headers, ...text }, '40')).status, 403);
+      assert.equal((await ask(door, 'GET', `${poll}&sid=${sid}`, headers)).status, 403);
+      assert.equal(await upgrade(headers), 400);
+    }
+    const own = { origin: `${door.split('://')[0]}://localhost:5173` };      // the session itself is whole: its own page goes on with it
+    assert.equal((await ask(door, 'POST', `${poll}&sid=${sid}`, { ...own, ...text }, '40')).status, 200);
+    assert.equal((await ask(door, 'GET', `${poll}&sid=${sid}`)).status, 200);
+    assert.equal(await upgrade(own), 101);
+  });
+}
+
 test('the server says in its log what it refused, once, and which entry of the setting it ignores', async () => {
   for (let i = 0; i < 3; i++) await ask(doors['the API port'], 'GET', '/api/projects', { origin: 'https://again.example' });
   assert.equal(stderr.split('https://again.example').length - 1, 1, stderr);

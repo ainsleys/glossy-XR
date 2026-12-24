@@ -264,11 +264,20 @@ function refusal(req) {
   }
   return `${why}; the server's GLOSSY_ORIGINS setting can name it`;
 }
-// allowRequest refuses the handshake of both transports. The cross-origin header alone would not: a browser does not ask for it before it opens a WebSocket.
 const io = new SocketServer(server, {
   cors: { origin: (origin, cb) => cb(null, originCheck.known(origin)) },
-  allowRequest: (req, cb) => { const why = refusal(req); cb(why, !why); },
   maxHttpBufferSize: 1e6,
+});
+// Every request of the live connection is judged here: the first one, each later one of a session, and the change to a
+// WebSocket. The cross-origin header alone would not refuse them, and the library's allowRequest sees only the first.
+// The library also answers polling as a script when the query has `j`, for browsers without cross-origin requests. It has
+// no option against that, and a script element of any website could read the answer, often with no header that says
+// where it is. So `j` is refused, in the query as the library parsed it, whatever its spelling.
+io.engine.use((req, res, next) => {
+  const why = req._query.j !== undefined ? 'the live connection is not answered as a script' : refusal(req);
+  if (!why) next();
+  else if (res instanceof http.ServerResponse) res.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: why }));
+  else next(new Error(why));                                         // a WebSocket: the library answers 400 and closes
 });
 app.use((req, res, next) => { const why = refusal(req); if (why) res.status(403).json({ error: why }); else next(); });
 
