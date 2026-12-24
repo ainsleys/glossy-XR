@@ -36,7 +36,8 @@ const LIMITS = [
   'Somebody who left no note has no name here. Their turn joins the sitting beside it when that is within the gap.',
   'Spoken messages to the laptop and the steps of a program are not contributions. Erased notes are not in the data, and a reply to an erased note counts as a note.',
   'Lines of the log that reach the server late are put back in their place by the clock of the page. When every line since the page opened, since its clock was changed or since the headset woke came late, they may count at the time they came.',
-  'A page clock that is changed by a little under five seconds just before the page is loaded again may make one turn count as two sittings.',
+  'When the clock was changed while the headset slept, and it then woke only for a moment, the lines of that moment may be placed wrong by the size of the change: on a wrong day, or in one sitting too many or too few.',
+  'A page clock that is set forward by a little under five seconds, at any time after a quick reload, may make one turn count as two sittings.',
 ];
 
 const fail = (message) => { console.error(message); process.exit(1); };
@@ -71,6 +72,7 @@ const file = path.join(dataDir, 'glossy.db');
 const allowed = (what, how) => { try { fs.accessSync(what, how); return true; } catch { return false; } };
 if (!fs.existsSync(file)) fail(`no database in ${dataDir}`);
 if (!allowed(file, fs.constants.R_OK)) fail(`you may not read ${file}`);
+if (!fs.statSync(file).size) fail(`${file} is an empty file`);
 let db;
 try { db = openDb(dataDir, { readOnly: true }); } catch (err) {
   if (!allowed(dataDir, fs.constants.W_OK)) fail(`cannot read the database: SQLite needs to put two helper files, glossy.db-shm and glossy.db-wal, beside it, and ${dataDir} cannot be written. Copy the folder to a place that can be, and ask again with --data`);

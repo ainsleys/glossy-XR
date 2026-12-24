@@ -359,6 +359,8 @@ test('the report leaves the database file as it is: an older one is refused, and
   assert.equal(none.status, 1);
   assert.match(none.stderr, /^no database in /);
   assert.deepEqual(fs.readdirSync(empty), []);
+  fs.writeFileSync(path.join(empty, 'glossy.db'), '');
+  assert.match(s.run('--data', empty).stderr, /glossy\.db is an empty file\n$/);
 });
 
 test('beside a closed database only the two helper files of SQLite appear, and a file that cannot be read and a folder that cannot be written are named', { skip: process.getuid?.() === 0 && 'root may write anywhere' }, () => {
