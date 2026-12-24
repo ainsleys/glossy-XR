@@ -1,7 +1,7 @@
 // node --test: the speech helper in server/speech.js, with a fake execFile injected, so it runs on any machine. Text
 // over the cap is refused before anything runs, and the text reaches `say` as one argument of an argument list, after
 // `--`, with no shell.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,6 +15,7 @@ function fakeExec() {
   return { calls, execFile };
 }
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-speech-'));
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 test('text over the cap is refused and nothing is run', async () => {
   const { calls, execFile } = fakeExec();
