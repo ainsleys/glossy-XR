@@ -49,7 +49,7 @@ import {
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
   carryPoints, beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
   messaging, onChat, spoken, updateTalk, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
-  wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
+  wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture, forgetWaiting,
 } from './capture.js';
 import { LAYERS, MARKER_RADIUS, PLAY_DISTANCE, DEFAULT_TRANSFORM } from './config.js';
 import {
@@ -845,6 +845,7 @@ scene.add(cursor);
 
 const controllerModelFactory = new XRControllerModelFactory(null, (model) => clearOfFog(model, { over: true }));
 const xrControllers = [];
+for (const change of ['sessionstart', 'sessionend']) renderer.xr.addEventListener(change, () => forgetWaiting());   // a press of one headset session begins no note in the next
 for (let i = 0; i < 2; i++) {
   const ctrl = renderer.xr.getController(i);
   xrControllers.push(ctrl);
@@ -878,6 +879,7 @@ for (let i = 0; i < 2; i++) {
     if (!handsPresent() || recordMode() === 'pinch') { select('record'); beginRecording(ctrl); }   // with hands, the pinch records only when that is the chosen way
     else select('nothing');
   });
+  ctrl.addEventListener('disconnected', () => forgetWaiting(ctrl));   // a press that waits for the recorder: a hand or controller that goes, and may come back, has not held it all the time
   ctrl.addEventListener('connected', (e) => { ctrl.userData.handedness = e.data?.handedness; ctrl.userData.kind = e.data?.hand ? 'hand' : 'controller'; });
   ctrl.addEventListener('selectend', () => { select('release'); releaseRecording(ctrl); });
   ctrl.addEventListener('connected', (e) => log('input:connected', { kind: e.data?.hand ? 'hand' : 'controller', handedness: e.data?.handedness, profiles: (e.data?.profiles || []).slice(0, 3) }));
@@ -984,6 +986,10 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('keyup', (e) => { keys.delete(e.code); if (e.code === 'KeyR') releaseRecording(camera); });
+// A press that waits for the recorder (capture.js) is forgotten when its release may go unheard here: the mouse button let go
+// beside the canvas, and a window that loses the focus, which gets no key or button any more.
+window.addEventListener('mouseup', (e) => { if (e.button === 0) forgetWaiting(camera); }, true);
+window.addEventListener('blur', () => forgetWaiting(camera));
 
 // ---- network ---------------------------------------------------------------
 

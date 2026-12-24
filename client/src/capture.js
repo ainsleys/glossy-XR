@@ -220,12 +220,23 @@ function poseStop() { clearInterval(pose.timer); pose.timer = null; poseSample()
 
 async function beginRecording(source, opts = {}) {
   if (recorder.isRecording || starting || messaging) return;
+  // The clip before is still stopping: its stop event comes a little after stop(). Nothing starts in that gap: the first
+  // clip's end would clear away what belongs to the second (resetRecordingUi) and leave its recorder running with no owner,
+  // and the first clip would lose its sound. But nobody should hold and speak into nothing, so a press that is a hold (a
+  // pinch, a trigger, the mouse button, R for a reply) waits, and its note starts when the stop is done if it is still held (startWaiting).
+  // The same goes for a hold that comes while a message that was given up still waits for the microphone.
+  const held = !opts.voice && (source !== camera || opts.via === 'mouse' || !!opts.parent);   // a reply is held with R
+  if (recorder.stopping || (msgOpening && held)) {
+    log('record:blocked', { reason: 'still stopping', held });
+    if (held) waiting = { source, opts: { ...opts, author: hud.author.value.trim() }, project: project?.id, session: renderer.xr.getSession(), at: performance.now() };
+    return;
+  }
   const via = opts.voice ? 'voice' : opts.parent ? 'reply' : source === camera ? (opts.via || 'key') : handsPresent() ? 'pinch' : 'trigger';
   if (!project) { log('record:blocked', { reason: 'no project', via }); return say('status.noProject'); }
   if (!hud.author.value.trim()) { log('record:blocked', { reason: 'no name', via }); return say('status.noName'); }
   if (!hud.consent.checked) { log('record:blocked', { reason: 'no consent', via }); return say('status.noConsent'); }
   if ('speechSynthesis' in window && opts.via !== 'session') speechSynthesis.cancel();   // never record over our own voice
-  starting = source; releasedEarly = false; recOpts = { ...opts, projectId: project.id, via, author: hud.author.value.trim() };
+  starting = source; releasedEarly = false; recOpts = { ...opts, projectId: project.id, via, author: opts.author || hud.author.value.trim() };
   const silent = via === 'session';   // the always-on recording waits for a voice: it says and shows nothing until one comes
   if (!silent) say('status.micStarting');
   try { await recorder.start(); }
@@ -250,9 +261,33 @@ async function beginRecording(source, opts = {}) {
   if (releasedEarly) endRecording();  // the first press on a cold mic: honour the release that already happened
 }
 
+// A press held while the clip before was still stopping: { source, opts, project, session, at }. Its note may begin only if
+// the same hold has been there without a break until the stop is done. The page is told when a hold ends, and forgets the
+// press then, so a press that is still here has been held all the time:
+//   a hand's pinch or a controller's trigger: its release (releaseRecording), its input source going away, also when it comes
+//     back (`disconnected` in main.js), another headset session (`session`, and sessionstart and sessionend in main.js);
+//   the mouse button: let go anywhere, the pointer lock lost, or the window without focus (main.js);
+//   R for a reply: its key let go, or the window without focus (main.js). The mouse and R share a source, so the end of one
+//     forgets the other too: nothing starts, which is the safe side.
+// A microphone that is refused forgets it as well (beginMessage).
+let waiting = null;
+/** What held the waiting press ended or can no longer be known to hold. With no source: whatever waits. */
+function forgetWaiting(source) { if (!source || waiting?.source === source) waiting = null; }
+/** The recorder has stopped, and whoever stopped it is done: a press that is still held begins its note now, as any other press does. */
+function startWaiting() {
+  if (!waiting || recorder.stopping) return;
+  const { source, opts, project: pressedIn, session, at } = waiting; waiting = null;
+  if (pressedIn !== project?.id || session !== renderer.xr.getSession()) return;
+  if (source !== camera && (!renderer.xr.isPresenting || source.visible === false)) return;   // the session is over, or the headset gives no pose for what held it
+  log('record:late-start', { source: opts.parent ? 'reply' : source === camera ? 'mouse' : source.userData.kind, waitedMs: Math.round(performance.now() - at) });
+  beginRecording(source, opts);
+}
+recorder.onstopped = startWaiting;
+
 // Release of the button/trigger that started a recording. Safe to call while the mic is still warming up.
 function releaseRecording(source) {
   if (starting === source) { releasedEarly = true; releaseAt = performance.now(); return; }
+  if (waiting?.source === source) waiting = null;             // let go before the clip before had stopped: nothing starts
   if (recorder.isRecording && anchorSource === source) { releaseAt = performance.now(); endRecording('release'); }
 }
 
@@ -357,7 +392,7 @@ async function endRecording(reason = 'release', { detach = false } = {}) {
 // A spoken message to the laptop: recorded with the clip recorder but kept out
 // of the annotations, posted as audio, transcribed by the server, shown on the
 // chat panel. While one records, clips stand down (no voice start, no pinch).
-let messaging = null, msgQuiet = 0;
+let messaging = null, msgQuiet = 0, msgOpening = false;       // msgOpening: a message waits for the microphone, also one that was ended meanwhile
 const MSG_STOP_MS = 1500, MSG_MIN_MS = 700, TALK_STOP_MS = 2500, TALK_MSG_MAX_MS = 45_000;   // talk mode waits 2.5 s: 1.5 s split the wearer's slow sentences in two (21 Dec 2026)
 // Show the chat panel from now, for CHAT_SHOW_MS or CHAT_MS_PER_WORD for each word of the newest line, whichever is longer.
 function showChat() {
@@ -453,10 +488,13 @@ async function beginMessage() {
     if (recOpts.via === 'session' && noteRunning()) { releaseAt = performance.now(); await endRecording('message', { detach: true }); }
     if (listening()) await dropListening();
   } finally { sess.hold = false; }
-  if (messaging || recorder.isRecording || starting) return;
+  if (messaging || msgOpening || recorder.isRecording || recorder.stopping || starting) return;   // the microphone still opens or stops: the pinch starts nothing
   messaging = { startedAt: performance.now() }; msgQuiet = 0;
   chatPanel.unread = 0;                                         // the panel shows while the message records: what was there is seen
-  try { await recorder.start(); } catch (e) { messaging = null; say('status.micBlockedShort', { error: e.message }, { hold: 3000 }); return; }
+  let started;
+  msgOpening = true;
+  try { started = await recorder.start(); } catch (e) { messaging = null; forgetWaiting(); say('status.micBlockedShort', { error: e.message }, { hold: 3000 }); return; } finally { msgOpening = false; }
+  if (!started) { messaging = null; return; }
   if (!messaging) { recorder.stop(); return; }                 // ended before the mic was ready
   messaging.startedAt = performance.now();
   recStatusBase = T('status.listening'); recSecs = -1;
@@ -562,7 +600,7 @@ function updateWristMic(now) {
     // A hand goes to the face for other reasons too (to push the headset up, to touch glasses), so the hand must
     // have been at face height when last seen, and a recording begun this way waits only MIC_UNSEEN_WAIT_MS for a
     // first word, not MIC_LOST_WAIT_MS. If nobody speaks it is thrown away as silent.
-    if (renderer.xr.isPresenting && recordMode() === 'mic' && !recorder.isRecording && !starting && !saving && !messaging && wristMic.armed && wristMic.seen
+    if (renderer.xr.isPresenting && recordMode() === 'mic' && !recorder.isRecording && !recorder.stopping && !starting && !saving && !messaging && wristMic.armed && wristMic.seen
       && wristMic.lastD < MIC_LOST_START_M && wristMic.lastAtFace && wristMic.rising && wristMic.seen - wristMic.rising < 600) {
       if (now - wristMic.seen < MIC_LOST_START_MS) return;
       wristMic.near = wristMic.rising = wristMic.seen = 0; wristMic.ref = null; wristMic.unseenStart = true;
@@ -594,7 +632,7 @@ function updateWristMic(now) {
   const ahead = _probe.dot(_from.copy(_palmPos).sub(_mouth)) + 0.06;   // metres in front of the head (the mouth is 6 cm in front)
   wristMic.lastD = d; wristMic.seen = now; wristMic.lastAtFace = _palmPos.y > _mouth.y - MIC_FACE_DROP_M && ahead > MIC_AHEAD_M;
   if (d > MIC_OFF_M) wristMic.armed = true;
-  if (!recorder.isRecording && !starting) {
+  if (!recorder.isRecording && !recorder.stopping && !starting) {
     wristMic.far = wristMic.farFrames = 0;
     // "closer" is for a microphone that stopped short of the mouth. A left hand held in view for a thumb slide, or
     // seen from above with the head down, is also within NEAR of the mouth, and the line stayed up at rest (14 Dec
@@ -630,7 +668,7 @@ function voiceStart(now) {
     else voiceQuiet = 0;
     return;
   }
-  if (starting || saving) return;
+  if (starting || saving || recorder.stopping) return;
   if (lvl < VOICE_STOP) voiceArmed = true;                    // speech that simply continues after a clip ended does not start the next one
   if (!voiceArmed) { voiceAbove = 0; return; }
   if (lvl > VOICE_START) { if (!voiceAbove) voiceAbove = now; else if (now - voiceAbove > VOICE_START_MS) { voiceAbove = 0; voiceQuiet = 0; voiceArmed = false; beginRecording(camera, { voice: true }); } }
@@ -803,5 +841,5 @@ export {
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
   carryPoints, beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
   messaging, onChat, spoken, talkHeld, updateTalk, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
-  wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
+  wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture, forgetWaiting,
 };
