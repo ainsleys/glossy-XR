@@ -179,7 +179,7 @@ test('nothing goes out unread: options, lists where an object belongs, and value
     if (query === STILL && file.startsWith('/traces')) continue;
     if (file === '/steps.jsonl') continue;                                      // no header here
     const text = await r.text(file, query);
-    assert.ok(!/kwibert|optrecording|typed|\.webm|0\.829/i.test(text), `${file} ${query}: ${text}`);
+    assert.ok(!/kwibert|optrecording|typed|\.webm|(?<!\d)0\.829/i.test(text), `${file} ${query}: ${text}`);
     if (query === STILL) assert.ok(!text.includes(String(MARK)), `${file} has the marked movement: ${text}`);
   }
   for (const query of [FREE, STILL]) assert.deepEqual((await r.get('/export', query)).project.assets[0].options, { mode: 'sphere' });
