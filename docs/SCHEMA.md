@@ -225,7 +225,7 @@ The empty list and `null` are two stored values. They stay two in the routes, in
 
 | Method and path | What it does |
 |---|---|
-| `GET /api/projects/:id/time-layers`, `GET …/perspectives` | All of the project's, in their order: by `sort`, then by when they were made. |
+| `GET /api/projects/:id/time-layers`, `GET …/perspectives` | All of the project's, in their order: by `sort`, and those with the same `sort` in the order in which they were made, also when that was at the same moment. The project, both exports and the socket messages give the same order. |
 | `POST` to the same address | Makes one. `name` is required. Without `sort` it comes last. |
 | `GET …/time-layers/:layerId`, `GET …/perspectives/:perspectiveId` | One. This address lasts as long as the thing does, because the id never changes, and the EDM file names it by this address. |
 | `PATCH` to the same address | Changes the fields that are sent. `names`, `period` and `description` are replaced whole, and `null` clears them. |

@@ -91,7 +91,7 @@ export function parseGroup(key, body, { whole = false } = {}) {
 export function createGroups({ db, tx, touch, table, word, field, own }) {
   const using = (rows) => `SELECT COUNT(*) AS n FROM ${rows} t WHERE t.project_id = ?1 AND EXISTS (SELECT 1 FROM json_each(t.${table}) WHERE value = ?2)`;
   const q = {
-    list: db.prepare(`SELECT * FROM ${table} WHERE project_id = ? ORDER BY sort, created_at, id`),
+    list: db.prepare(`SELECT * FROM ${table} WHERE project_id = ? ORDER BY sort, made`),
     get: db.prepare(`SELECT * FROM ${table} WHERE id = ? AND project_id = ?`),
     counts: db.prepare(`SELECT COUNT(*) AS n, COALESCE(MAX(sort), -1) + 1 AS next FROM ${table} WHERE project_id = ?`),
     insert: db.prepare(`INSERT INTO ${table} (id, project_id, name, names, ${own.column}, sort, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),

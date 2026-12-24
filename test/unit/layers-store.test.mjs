@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDb } from '../../server/db.js';
+import { toEdm } from '../../server/edm.js';
 import { PER_PROJECT } from '../../server/layers.js';
 
 let dir, db, p;
@@ -33,6 +34,20 @@ test('a time layer and a perspective are stored with their fields, in order, and
   assert.equal(db.timeLayers.get(p, morning.id).name, 'Dawn');
   db.projects.remove(p);
   assert.equal(raw((d) => d.prepare('SELECT (SELECT COUNT(*) FROM time_layers) + (SELECT COUNT(*) FROM perspectives) AS n').get().n), 0);
+});
+
+test('layers with one sort that were made at the same moment stay in the order of making, in the lists, the project and both exports', () => {
+  const names = Array.from({ length: 12 }, (_, i) => `${i}`), real = Date.prototype.toISOString;
+  for (const [groups, key, at] of [[db.timeLayers, 'timeLayers', 'time-layers'], [db.perspectives, 'perspectives', 'perspectives']]) {
+    Date.prototype.toISOString = () => '2030-01-01T00:00:00.000Z';                       // one moment for all of them
+    try { for (const name of names) groups.create(p, { name, sort: 7 }); } finally { Date.prototype.toISOString = real; }
+    assert.deepEqual(groups.list(p).map((g) => g.name), names);
+    const middle = groups.list(p)[5]; groups.update(p, middle.id, { sort: 1 }); groups.update(p, middle.id, { sort: 7 }); assert.deepEqual(groups.list(p).map((g) => g.name), names);   // away and back
+    groups.remove(p, groups.list(p)[11].id); groups.create(p, { name: '11', sort: 7 }); raw((d) => d.exec('VACUUM')); assert.deepEqual(groups.list(p).map((g) => g.name), names);
+    const project = db.projects.get(p); assert.deepEqual(project[key].map((g) => g.name), names); assert.deepEqual(db.projects.list().find((x) => x.id === p)[key].map((g) => g.name), names);
+    const graph = toEdm(project, [], { base: 'http://h', provider: 'x', rights: 'y' })['@graph'];
+    assert.deepEqual(graph.filter((n) => n['@id'].includes(`/${at}/`)).map((n) => n['skos:prefLabel']), names);
+  }
 });
 
 test('a list, the empty list and null are three stored values, on a note and on an asset, for both kinds', () => {

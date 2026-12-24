@@ -123,7 +123,8 @@ export function openDb(dataDir, { readOnly = false } = {}) {
       UNIQUE (project_id, n)
     );
     CREATE TABLE IF NOT EXISTS time_layers (   -- server/layers.js
-      id          TEXT PRIMARY KEY,
+      made        INTEGER PRIMARY KEY AUTOINCREMENT,   -- the order of making: a time can be the same for two
+      id          TEXT NOT NULL UNIQUE,
       project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
       name        TEXT NOT NULL,
       names       TEXT,                    -- by language: JSON {code: name}
@@ -133,7 +134,8 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     );
     CREATE INDEX IF NOT EXISTS time_layers_project ON time_layers(project_id, sort);
     CREATE TABLE IF NOT EXISTS perspectives (
-      id          TEXT PRIMARY KEY,
+      made        INTEGER PRIMARY KEY AUTOINCREMENT,   -- the order of making: a time can be the same for two
+      id          TEXT NOT NULL UNIQUE,
       project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
       name        TEXT NOT NULL,
       names       TEXT,
