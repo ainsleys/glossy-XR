@@ -7,7 +7,7 @@ async function json(res) {
 
 export const projects = {
   list: () => fetch('/api/projects').then(json),
-  get: (id) => fetch(`/api/projects/${id}`).then(json),
+  get: (id, { signal } = {}) => fetch(`/api/projects/${id}`, { signal }).then(json),
   create: (name) => fetch('/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) }).then(json),
   update: (id, patch) => fetch(`/api/projects/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).then(json),
   remove: (id) => fetch(`/api/projects/${id}`, { method: 'DELETE' }).then(json),
@@ -15,8 +15,9 @@ export const projects = {
 
 export const assets = {
   list: (project) => fetch(`/api/projects/${project}/assets`).then(json),
-  update: (project, id, patch) => fetch(`/api/projects/${project}/assets/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).then(json),
-  remove: (project, id) => fetch(`/api/projects/${project}/assets/${id}`, { method: 'DELETE' }).then(json),
+  update: (project, id, patch, { signal } = {}) => fetch(`/api/projects/${project}/assets/${id}`, { signal, method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) }).then(json),
+  /** Deletes the asset and its file for good. step: who made the change; the server writes it into the step's record. */
+  remove: (project, id, step) => fetch(`/api/projects/${project}/assets/${id}?purge=1`, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ step }) }).then(json),
   /** @param {File} model main file; @param {File[]} files sidecars (.bin, textures, .mtl); extra: { mode } for images */
   upload: (project, model, files = [], onProgress, extra = {}) => new Promise((resolve, reject) => {
     const fd = new FormData();
@@ -30,6 +31,11 @@ export const assets = {
     xhr.onerror = () => reject(new Error('upload failed'));
     xhr.send(fd);
   }),
+};
+
+export const steps = {
+  /** This page first drew the change numbered n at page time t (client/src/drawn.js). */
+  drawn: (project, n, body) => fetch(`/api/projects/${project}/steps/${n}/drawn`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(json),
 };
 
 export const annotations = {
@@ -95,5 +101,7 @@ export function connect(handlers) {
   socket.on('project:deleted', handlers.onProjectsChanged);
   socket.on('control', (c) => handlers.onControl?.(c));
   socket.on('chat', (m) => handlers.onChat?.(m));
-  return { socket, join: (project) => socket.emit('join', { project }) };
+  /** notes: false puts the page into the project's room, where control and chat messages reach it, without asking for the notes */
+  const join = (project, { notes = true } = {}) => socket.emit('join', { project, ...(notes ? {} : { notes: false }) });
+  return { socket, join };
 }

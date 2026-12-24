@@ -23,7 +23,7 @@ const blocks = [...DOC.matchAll(/^```json\n([\s\S]*?)^```/gm)];
 const LISTED = JSON.parse(blocks[0][1]);
 
 // each list's table rows live under one heading of the document
-const SECTIONS = { record: '## Annotation record', contribution: '## Native export', context: '### @context', project: '### Project', asset: '### Asset' };
+const SECTIONS = { record: '## Annotation record', contribution: '## Native export', context: '### @context', project: '### Project', asset: '### Asset', step: '### Step', state: '### State', chat: '## Chat message' };
 
 /** Every key path in a JSON value: nested objects as a.b, array elements as a[].b. */
 function paths(v, pre = '', out = new Set()) {
@@ -65,7 +65,7 @@ const freePort = () => new Promise((resolve, reject) => {
   const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }).on('error', reject);
 });
 
-let dir, server, base, projectId, annotations, exported, edm, projectPaths, assets;
+let dir, server, base, projectId, annotations, exported, edm, projectPaths, assets, steps, chat;
 
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-schema-'));
@@ -141,6 +141,12 @@ before(async () => {
   projectPaths = new Set([...union([one, listed])].filter((p) => !p.startsWith('assets[]') && !p.startsWith('script.questions[]')));
   assets = await (await fetch(`${base}/api/projects/${projectId}/assets`)).json();
   exported = await (await fetch(`${base}/api/projects/${projectId}/export`)).json();
+  const post = (at, body) => fetch(`${base}/api/projects/${projectId}${at}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  await post('/chat', { text: 'hello' });
+  chat = await (await fetch(`${base}/api/projects/${projectId}/chat`)).json();
+  await fetch(`${base}/api/projects/${projectId}/assets/${asset.id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ transform: { x: 1 }, step: { closes: 1 } }) });
+  await post('/steps/undo', {}); await post('/steps', { kind: 'end' });
+  steps = (await (await fetch(`${base}/api/projects/${projectId}/steps`)).json()).steps;
   edm = toEdm(one, annotations, { base, provider: 'test', rights: 'http://creativecommons.org/licenses/by/4.0/' });
 });
 
@@ -149,9 +155,9 @@ after(() => {
   if (dir) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('docs/SCHEMA.md has one json block with record, contribution, context, project and asset', () => {
+test('docs/SCHEMA.md has one json block with a list for each kind of record', () => {
   assert.equal(blocks.length, 1);
-  assert.deepEqual(Object.keys(LISTED).sort(), ['asset', 'context', 'contribution', 'project', 'record']);
+  assert.deepEqual(Object.keys(LISTED).sort(), ['asset', 'chat', 'context', 'contribution', 'project', 'record', 'state', 'step']);
 });
 
 test('the record fields match GET /api/projects/:id/annotations', () => {
@@ -175,6 +181,13 @@ test('the project fields match GET /api/projects/:id and GET /api/projects', () 
 test('the asset fields match GET /api/projects/:id/assets', () => {
   assert.equal(assets.length, 1);
   compare('asset', union(assets), LISTED.asset);
+});
+
+test('the step and state fields match GET /api/projects/:id/steps, and the chat fields GET /api/projects/:id/chat', () => {
+  assert.deepEqual(steps.map((s) => s.kind), ['move', 'undo', 'end']);
+  compare('step', new Set(steps.flatMap(Object.keys)), LISTED.step);
+  compare('state', new Set([steps[0].before, steps[0].after, ...steps[2].state].flatMap(Object.keys)), LISTED.state);
+  compare('chat', new Set(chat.flatMap(Object.keys)), LISTED.chat);
 });
 
 test('the field tables and the json block name the same fields', () => {

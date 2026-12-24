@@ -24,9 +24,12 @@ import { createSessionLog, createStatsSampler } from './session-log.js';
 import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 import { VoiceRecorder, SessionAudio } from './recorder.js';
-import { connect, projects as projectsApi, assets as assetsApi, annotations as annotationsApi, chat as chatApi } from './api.js';
+import { connect, projects as projectsApi, assets as assetsApi, annotations as annotationsApi, chat as chatApi, steps as stepsApi } from './api.js';
 import { loadModel, SUPPORTED_EXTENSIONS } from './loaders.js';
 import { createFog, clearOfFog } from './fog.js';
+import { createDrawn } from './drawn.js';
+import { createLoadTiming } from './load-timing.js';
+import { WHO } from '../../shared/who.js';
 import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
 import { t, num, plural, LANGS, STRINGS } from '../../shared/strings.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
@@ -274,13 +277,17 @@ function updateAssets(p) {
   list.forEach((a, i) => {
     const e = loaded.get(a.id);
     if (!e || source(a) !== source(e.asset)) {
-      if (e) { moveNotes(a.id, e.drawnAt, e.stored); if (e.shownAt) carryPoints(a.id, e.shownAt, e.stored); unloadAsset(e); }
+      if (e) {                                              // its notes, and what an open recording holds about it, go to where the new one will stand
+        moveNotes(a.id, e.drawnAt, hasTransform(e.asset) && hasTransform(a) ? a.transform : e.stored);
+        if (e.shownAt && hasTransform(a)) carryPoints(a.id, e.shownAt, a.transform);
+        unloadAsset(e);
+      }
       loads.push(loadAsset(a, i));
       return;
     }
     if (!hasTransform(e.asset)) e.drawnAt = null;           // it had no stored place, so the server carries no note from there and neither does the page
     e.asset = a; e.stored = a.transform;
-    if (changedElsewhere(e, 'visible', a.visible)) { e.group.visible = a.visible !== false; e.drawn = false; }
+    if (changedElsewhere(e, 'visible', a.visible)) { e.group.visible = a.visible !== false; e.drawn = false; restate(e); }
     if (changedElsewhere(e, 'transform', a.transform) && hasTransform(a)) { e.transform = { ...DEFAULT_TRANSFORM, ...a.transform }; applyTransform(e); }
     if (hasTransform(a)) e.drawnAt ??= { ...e.transform };   // this page placed it, and the server has the place now
   });
@@ -311,18 +318,29 @@ function changedElsewhere(e, field, value) {
   sent.splice(0, i < 0 ? sent.length : i + 1);
   return i < 0;
 }
+const SAVE_LIMIT_MS = 10_000;        // a save is a few hundred bytes and takes milliseconds: one that is out this long is not coming back
+/**
+ * The connection dropped or came: what this page sent may have come back unheard. A value left in `sent` would later hide an
+ * outside change to the same value. Without it a late echo counts as an outside change: the model may jump once, and
+ * the page ends on what the server holds.
+ */
+function forgetSent() { for (const e of loaded.values()) { e.sent.transform.length = 0; e.sent.visible.length = 0; } }
 /** Store one field of an asset, noting it as this page's own change. */
-async function saveAsset(e, field, value, only = {}) {
+async function saveAsset(e, field, value, only = { step: { who: WHO.person } }) {
   const key = storedKey[field](value), sent = e.sent[field];
   const forget = () => { const i = sent.indexOf(key); if (i >= 0) sent.splice(i, 1); };
   sent.push(key);
   // One at a time for each asset: two requests at once may reach the server in either order, and the older value would stay.
+  // One that hangs is given up after SAVE_LIMIT_MS, so that the next can go.
   const body = { [field]: field === 'transform' ? { ...value } : value, ...only }, projectId = project.id;
-  e.saving = (e.saving || Promise.resolve()).catch(() => {}).then(() => assetsApi.update(projectId, e.asset.id, body));
+  e.saving = (e.saving || Promise.resolve()).catch(() => {}).then(() => assetsApi.update(projectId, e.asset.id, body, { signal: AbortSignal.timeout(SAVE_LIMIT_MS) }));
   try {
     const a = await e.saving;
     if (storedKey[field](a[field]) !== key) forget();       // the server kept what it had, and that value comes, or came, by itself
-  } catch (err) { forget(); throw err; }
+  } catch (err) {
+    forget();                                               // also when it was given up: should it be stored all the same, it comes back as somebody else's change
+    throw err;
+  }
 }
 
 /**
@@ -334,9 +352,29 @@ function noteDrawn(entry) {
   entry.model.object.traverse((o) => {
     if (!o.isMesh && !o.isPoints && !o.isLine) return;
     const before = o.onBeforeRender;
-    o.onBeforeRender = function (...a) { before.apply(this, a); entry.drawn = true; };
+    o.onBeforeRender = function (...a) { before.apply(this, a); entry.drawn = true; entry.drawnFrame = frames; };
   });
 }
+
+// The page tells the server when it first drew each change of the room (client/src/drawn.js).
+const drawnSteps = createDrawn({
+  loaded,
+  report: (n, t) => { if (project) stepsApi.drawn(project.id, n, { session: log.session, t }).catch(() => {}); },   // a report that is lost leaves the step's time empty
+});
+const stateKeyOf = (transform, visible) => `${storedKey.transform(transform)}|${storedKey.visible(visible)}`;
+/** Call after an entry's transform or visibility changed: from here on another state is to be drawn. */
+const restate = (e) => drawnSteps.restate(e, stateKeyOf(e.transform, e.group.visible));
+/** What to wait for before step { n, item, hides } counts as drawn; null when no frame can show it. Called before the changed project is taken over. */
+function stepToDraw({ n, item, hides }, p) {
+  const a = (p.assets || []).find((x) => x.id === item), e = loaded.get(item);
+  if (!a) return { n, item, what: 'gone' };
+  if (a.visible === false && !hides) return null;           // an asset that is hidden, and was before
+  if (!e) return { n, item, what: 'appear' };
+  const own = ['transform', 'visible'].some((f) => { const key = storedKey[f](a[f]); return key !== e.known[f] && e.sent[f].includes(key); });   // this page made the change, and drew it before the server heard of it
+  return { n, item, what: hides ? 'hidden' : 'change', key: stateKeyOf(a.transform, a.visible), own };
+}
+
+const loadTiming = createLoadTiming({ log });
 
 // Fog over what is changing, raised and lifted from the laptop with the control action `fog` (client/src/fog.js).
 const fog = createFog({
@@ -354,29 +392,37 @@ async function loadAsset(asset, index = loaded.size) {
   const group = new THREE.Group();
   group.name = asset.name;
   assetsRoot.add(group);
-  const entry = { asset, group, model: null, drawn: false, transform: { ...DEFAULT_TRANSFORM, ...asset.transform }, error: null, progress: 0,
-    stored: asset.transform, drawnAt: hasTransform(asset) ? { ...DEFAULT_TRANSFORM, ...asset.transform } : null, shownAt: null,   // see toDrawn in playback.js
+  const entry = { asset, group, model: null, drawn: false, drawnFrame: -1, stateKey: null, fresh: false, seen: new Map(), transform: { ...DEFAULT_TRANSFORM, ...asset.transform }, error: null, progress: 0,
+    stored: asset.transform, drawnAt: null, shownAt: null,   // see toDrawn in playback.js
     known: { transform: storedKey.transform(asset.transform), visible: storedKey.visible(asset.visible) }, sent: { transform: [], visible: [] } };
+  if (hasTransform(asset)) entry.drawnAt = entry.shownAt = { ...entry.transform };   // while the file loads as well: a model loaded again may have notes, and be spoken about
   loaded.set(asset.id, entry);
   const gone = () => loaded.get(asset.id) !== entry;         // removed, or replaced, while it was loading
   group.visible = asset.visible !== false;
+  restate(entry);
+  const timing = loadTiming.begin(asset);
   try {
     const model = await loadModel({
       url: asset.url, type: asset.type, options: asset.options || {}, renderer, scene, camera, pointSize: entry.transform.pointSize,
       onProgress: (e) => { if (e.lengthComputable) { entry.progress = e.loaded / e.total; renderAssets(); } },
     });
-    if (gone()) { model.dispose(); return; }
+    timing.loaded(model);
+    if (gone()) { timing.drop(); model.dispose(); return; }
     entry.model = model; noteDrawn(entry);
     group.add(entry.model.object);
     if (entry.model.kind === 'mesh' && entry.model.imageMode !== 'sphere') {
-      entry.model.object.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position && !o.geometry.boundsTree) o.geometry.computeBoundsTree(); });
+      let built = 0;
+      entry.model.object.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position && !o.geometry.boundsTree) { o.geometry.computeBoundsTree(); built++; } });
+      timing.indexed(built);
     }
+    timing.drawnBy(() => entry.drawnFrame === frames || (entry.model.kind === 'splat' && group.visible));   // splats have a renderer of their own, which tells nobody: the first frame that has them
     applyTransform(entry);
     if (!hasTransform(entry.asset)) {                       // entry.asset, not asset: a position may have arrived while the file loaded
       autoFit(entry, index);                                // first time this asset is shown
-      await saveAsset(entry, 'transform', entry.transform, { ifUnplaced: true });   // a place that somebody gave it meanwhile stays
+      await saveAsset(entry, 'transform', entry.transform, { ifUnplaced: true, step: { who: WHO.page } });   // a place that somebody gave it meanwhile stays
     }
   } catch (e) {
+    if (!entry.model) timing.drop();                        // the file did not load; a first fit that was not saved is no reason to drop the times
     if (gone()) return;
     console.error(e);
     entry.error = e.message;
@@ -392,6 +438,7 @@ function applyTransform(entry) {
   if (hasTransform({ transform: entry.stored })) moveNotes(entry.asset.id, entry.drawnAt, t);
   if (entry.shownAt) carryPoints(entry.asset.id, entry.shownAt, t);
   entry.drawnAt = { ...t }; entry.shownAt = { ...t };
+  restate(entry);
   if (entry.model?.kind === 'points') entry.model.object.material.size = t.pointSize;
 }
 
@@ -504,12 +551,12 @@ function renderAssets() {
     li.innerHTML = `<input type="checkbox" class="vis" ${e.group?.visible === false ? '' : 'checked'} title="visible" /><span class="name" title="${esc(a.name)}">${esc(a.name)}</span><span class="meta">${esc(a.type)}${e.model?.imageMode ? ' · ' + e.model.imageMode : ''} · ${info}</span><button class="del" title="remove asset">✕</button>`;
     li.querySelector('.name').addEventListener('click', () => { selectedId = a.id; renderAssets(); });
     li.querySelector('.vis').addEventListener('change', async (ev) => {
-      if (e.group) { e.group.visible = ev.target.checked; refreshNotes(); }
+      if (e.group) { e.group.visible = ev.target.checked; restate(e); refreshNotes(); }
       await saveAsset(e, 'visible', ev.target.checked);
       renderAssets();
     });
     li.querySelector('.del').addEventListener('click', async () => {
-      await assetsApi.remove(project.id, a.id);            // the server sends project:updated and the page takes it out
+      await assetsApi.remove(project.id, a.id, { who: WHO.person });            // the server sends project:updated and the page takes it out
       setStatus('removed ' + a.name);
     });
     ul.appendChild(li);
@@ -530,7 +577,7 @@ hud.assetFile.addEventListener('change', async () => {
   if (!main) return setStatus('pick a ' + SUPPORTED_EXTENSIONS.join(' ') + ' file');
   hud.uploadProgress.hidden = false; hud.uploadProgress.value = 0;
   try {
-    const extra = {};
+    const extra = { step: JSON.stringify({ who: WHO.person }) };
     if (/\.(png|jpe?g|webp|avif|mp4|webm|mov)$/i.test(main.name) && $('as360').checked) extra.mode = 'sphere';
     const asset = await assetsApi.upload(project.id, main, files.filter((f) => f !== main), (p) => { hud.uploadProgress.value = p; }, extra);
     setStatus('uploaded ' + main.name);
@@ -556,11 +603,16 @@ async function refreshProjectList() {
 
 // The newest state of each project that a message brought.
 const heard = new Map();
-/** Fetch a project. A message that comes while the answer is on its way is as new or newer, so it wins. */
-async function fetchProject(id) {
-  heard.delete(id);
-  const p = await projectsApi.get(id);
-  return heard.get(id) || p;
+const asked = new Map();             // project id -> how many times it was fetched
+/**
+ * Fetch a project. A message that comes while the answer is on its way is as new or newer, so it wins. Null when the
+ * project was asked for again meanwhile: answers can come in any order, and only the newest question's counts.
+ */
+async function fetchProject(id, options) {
+  const n = (asked.get(id) || 0) + 1;
+  asked.set(id, n); heard.delete(id);
+  const p = await projectsApi.get(id, options);
+  return asked.get(id) === n ? heard.get(id) || p : null;
 }
 /** The open project changed: take over its settings and its models. */
 function takeProject(p) {
@@ -572,14 +624,44 @@ function takeProject(p) {
 /**
  * The page has a connection, for the first time or again. What changed without it was not heard, so the project is
  * fetched first and the notes are asked for after it: a note's place only fits the model's transform of the same moment.
+ * The page enters the project's room at once, so control and chat messages reach it. Until the project has come it keeps its
+ * old models with its old notes, which agree, and leaves aside what it hears about notes (notesDue): the whole list comes
+ * after the project. A failed fetch is tried again after each of RETRY_MS, and then every RETRY_LATER_MS.
  */
+const RETRY_MS = [500, 1000, 2000, 4000], RETRY_LATER_MS = 10_000;
+// A fetch that hangs is given up soon the first times, and later gets the time that a slow connection needs.
+const FETCH_LIMIT_MS = 3000, FETCH_LIMIT_LATER_MS = 10_000;
+let notesDue = false;                // the page is in the room, and has not asked for the notes yet
+let connection = 0;                  // goes up with every connect and disconnect
 async function catchUp(id) {
-  try { const p = await fetchProject(id); if (project?.id === id) takeProject(p); } catch (e) { console.warn('project not fetched again', e); }
-  if (project?.id === id) net.join(id);
+  const mine = connection, current = () => mine === connection && project?.id === id;
+  notesDue = true; net.join(id, { notes: false });
+  for (let tries = 0; current(); tries++) {
+    let done = true;
+    try {
+      const p = await fetchProject(id, { signal: AbortSignal.timeout(tries <= RETRY_MS.length ? FETCH_LIMIT_MS : FETCH_LIMIT_LATER_MS) });
+      if (!current()) return;
+      if (p) takeProject(p);
+      else done = !notesDue;                                // the project is being opened anew, which asks for the notes itself; but that may fail, so look again
+    } catch (e) {
+      console.warn('project not fetched again', e);
+      done = heard.has(id) || (e.status >= 400 && e.status < 500);   // a message brought the project instead, or the server has no such project
+    }
+    if (!current()) return;
+    if (done) return notesDue && net.join(id);
+    await new Promise((r) => setTimeout(r, RETRY_MS[tries] ?? RETRY_LATER_MS));
+  }
 }
 
+let opening = 0;                     // goes up with every opening
 async function openProject(id) {
-  project = await fetchProject(id);
+  const mine = ++opening;
+  let p;
+  do {
+    p = await fetchProject(id);
+    if (mine !== opening) return;                           // another opening came after this one, also one of the same project: that one goes on
+  } while (!p);                                             // a reconnect's fetch overtook this one's: ask again, and that one's answer no longer counts
+  project = p;
   forgetHeld();                                             // a held line about the project that was open
   hud.project.value = id;
   hud.exportLink.href = `/api/projects/${id}/export`;
@@ -593,6 +675,8 @@ async function openProject(id) {
   selectedId = null;
   clearMarkers();
   fog.clear();
+  drawnSteps.clear();
+  notesDue = false;                                         // the project is the newest there is, and so are the notes that this asks for
   net.join(id);
   projectToHud({ fresh: true });
   await showAssets(project);
@@ -898,11 +982,12 @@ window.addEventListener('keyup', (e) => { keys.delete(e.code); if (e.code === 'K
 
 const net = connect({
   onAll: (all) => {
+    notesDue = false;
     clearMarkers(); all.forEach(addMarker);
     setStatus(markers.size ? '' : T(VISITOR ? 'status.emptyVisitor' : 'status.empty'), { hold: markers.size ? 0 : 6000 });
     if (focusId && markers.has(focusId)) { focusMarker(focusId); if (assetsReady) focusId = null; }   // opened from the review page: stand in front of that clip (again once the assets have framed the view)
   },
-  onNew: (a) => { if (a.project === project?.id) (markers.has(a.id) ? placeAgain : addMarker)(a); },
+  onNew: (a) => { if (!notesDue && a.project === project?.id) (markers.has(a.id) ? placeAgain : addMarker)(a); },
   onChat,
   onControl: (c) => {                 // an operator at a laptop (POST /api/projects/:id/control) steering this page; see the README
     if (c.session && c.session !== log.session) return;
@@ -927,10 +1012,10 @@ const net = connect({
       case 'trace': tracer.on = a.on !== false; setStatus(tracer.on ? 'tracing hands and head' : 'tracing off', { hold: 1500 }); break;
     }
   },
-  onDeleted: (d) => { removeMarker(d); renderList(); },
+  onDeleted: (d) => { if (notesDue) return; removeMarker(d); renderList(); },
   onUpdated: (a) => {                 // transcript, period, reply count or parent changed for an existing marker
     const m = markers.get(a.id);
-    if (!m || a.project !== project?.id) return;
+    if (!m || notesDue || a.project !== project?.id) return;
     toDrawn(a);
     if (m.record.parent && !a.parent) { m.mesh.position.set(a.anchor.x, a.anchor.y, a.anchor.z); m.mesh.userData.reply = false; }   // parent erased: now a root
     m.record = a;
@@ -940,13 +1025,16 @@ const net = connect({
     renderList();
     if (hoverId === a.id) { forgetHover(); updateHover(); }
   },
-  onProjectUpdated: (p) => {
+  onProjectUpdated: (p, step) => {      // step: { n, item, hides }, when a change of the room is why the project is sent
     heard.set(p.id, p);
     refreshProjectList();
-    if (p.id === project?.id) takeProject(p);
+    if (p.id !== project?.id) return;
+    const wait = step && stepToDraw(step, p);
+    takeProject(p);
+    if (wait) drawnSteps.wait(wait);
   },
   onProjectsChanged: refreshProjectList,
-  onStatus: (s) => { say('status.' + s); if (s === 'connected' && project) catchUp(project.id); },
+  onStatus: (s) => { connection++; forgetSent(); say('status.' + s); if (s === 'connected' && project) catchUp(project.id); },
 });
 
 // dev-only handle for poking at the scene from the console
@@ -993,6 +1081,7 @@ let frames = 0;                      // frames run, for tests that must see the 
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
   frames++;
+  loadTiming.frameStart();
 
   updateDesktopMove(dt);
 
@@ -1043,7 +1132,10 @@ renderer.setAnimationLoop(() => {
   if (stats.due) { const line = stats.take(); if (renderer.xr.isPresenting || noteRunning()) log('stats', { presenting: renderer.xr.isPresenting, recording: recorder.isRecording, ...line, thumb: thumbTrail.left.length ? thumbTrail.left.filter((s, i, a) => i === a.length - 1 || i % Math.max(1, Math.round(a.length / 15)) === 0).map((s) => [Math.round(s[1] * 1000), Math.round(s[2] * 1000)]) : undefined }); }   // thumb: the left thumb tip along / off the index finger, mm, ~15 Hz over the last second, while a hand is seen
 
   fog.update(dt);
+  const frameAt = Math.round(performance.now());                // page time, as the session log has it
   renderer.render(scene, camera);
+  loadTiming.frameEnd();
+  drawnSteps.frame(frames, frameAt);
 });
 
 window.addEventListener('resize', () => {

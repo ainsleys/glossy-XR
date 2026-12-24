@@ -121,6 +121,19 @@ Every page keeps a log of what happened to it and posts it to the server in smal
 
 `GET /api/projects/:id/sessions` lists sessions (start, end, event count, client); `GET /api/projects/:id/events?session=…` returns the events, `&format=ndjson` one per line; `POST /api/projects/:id/events` is what the client calls. `node scripts/session-report.mjs --project <id>` prints a summary per session (recordings by source and outcome, clip lengths, placement times, false voice starts, hand loss per hand, frame rate, microphone level), `--events` the full trail. The vocabulary is listed at the top of `client/src/session-log.js`.
 
+For each model that the page loads the log has one `model:load` line, written a second after the first frame that drew the model. It says how long each stage took, in milliseconds on the page's clock. A load runs on the thread that draws, so a long stage is a picture that stands still.
+
+| Key | From | To |
+|---|---|---|
+| `fetch` | the page asks for the file | the last byte is there, of every file the loader waits for |
+| `parse` | the last byte is there | the loader hands over the objects |
+| `index` | the objects are there | the search structure for aiming is built for every mesh; absent when none is built |
+| `draw` | the start of the first frame that draws the model | the end of that frame |
+| `total` | the page asks for the file | the end of that frame |
+| `gap` | | the longest time between two frames, from the ask until one second after that frame |
+
+Loads that overlap count each other's time. Beside the stages are `asset`, `type`, `bytes` (all files of the model; only the main file for an asset from before each upload had a folder), `vertices`, `triangles`, `meshes`, `textures` (how many) and `texture_max` (the longest side of the largest, in pixels). A video and a Gaussian splat have no `fetch` and `parse`: a video plays while it comes, and the splat loader fetches where the page may not see it. For a splat `draw` is the first frame that had it in the scene. A model that no frame draws within 30 s of its loading has a line without `draw`, `total` and `gap`; one that fails to load, or is removed while it loads, has none. A `gap` that is longer than every stage was spent where the page cannot measure: the page hands textures and geometry to the graphics driver in `draw` and is not told when they have arrived.
+
 The server writes one kind of event itself: `transcribe:fallback {id, from, to, reason}` each time a clip is sent to the cloud fallback (below), with `error` when the call failed. These go under the session `server`, which has no `session:start`, so the sessions list shows it without a client and the report prints it as a partial session.
 
 **Talking with the person in the headset.** A second panel in VR, above the status panel, carries a conversation with the laptop. `POST /api/projects/:id/chat {text, session?}` puts a line on it. A pinch on the panel starts a spoken message, with either hand; with the right hand, if its ray is on a note at that moment, the note plays instead. A pinch on the unread-message sign opens the panel again. A left pinch anywhere else does nothing. A pause of 1.5 s, or another pinch on the panel, sends the message. A note being recorded when a message starts is ended, and the message starts recording as soon as the note's recorder has stopped, while the note is uploaded. The server stores the audio apart from the clips and transcribes it with the same engine. The text appears on the panel and at `GET /api/projects/:id/chat?after=<id>` for whoever is at the laptop. While a message records, voice start and pinch-to-record stand down, and no note plays.
@@ -150,6 +163,20 @@ The earlier ways remain as settings. *Wrist microphone*: a small microphone sits
 
 **Driving a page from the laptop.** `POST /api/projects/:id/control` with `{action, args, session?}` reaches every page open on that project (or one page, by the `session` id the session log gives it): `say {text, holdMs}` puts a line on the status bar and so on the headset panel, `play {id}` / `stop`, `ghost {style, trail}`, `voiceStart {on}`, `interview {on}`, `ask`, `step {by}`, `project {id}`, `reload`, `exitVR`, `fog`. `fog` covers what is about to change: `{id, at: [x, y, z], size: [w, h, d]}` puts a grey see-through shell around that box (its middle and its sides, metres), `{id, whole: true}` fogs the whole room, `{id, lift: true}` takes it away, and `{id, liftWhenDrawn: <asset id>}` takes it away once the page draws that asset. Each fog goes by itself after 20 s, or after `holdMs` (at most 60 s), unless it is raised again. To cover a move, raise the fog, send the `PATCH`, and then send `liftWhenDrawn`: an asset that is drawn already lifts the fog at once. An asset outside the view is not drawn, so its fog stays until the person looks that way or its time is over. The room's fog does not cover Gaussian splats. Nothing that needs a user gesture (entering VR, the microphone) can be done this way. It is for a headset nobody can type into, and for an operator steering a visitor's headset in an exhibition; the page logs each message as a `control` event.
 
+
+## Steps and undo
+
+Every change of a project's room is a numbered step: an asset added, moved, hidden, shown or removed. The server writes the step in the same transaction as the change, with the asset's state before and after. A change can carry a `step` that says who made it and why: `{request, who, knew, on, relation, closes}`, all optional. `on` and `relation` say what the thing goes with; the asset keeps them until a later step says otherwise.
+
+```sh
+curl -X PATCH localhost:3000/api/projects/$P/assets/$A -H 'content-type: application/json' \
+  -d '{"transform": {"x": 1, "y": 0.8, "z": -2}, "step": {"request": "r7", "on": "table", "relation": "on"}}'
+curl -X POST localhost:3000/api/projects/$P/steps/undo -H 'content-type: application/json' -d '{}'
+```
+
+An undo takes back the newest change that still stands, and asked again the one before it. With `undoes` it takes back the step of that number, when no later change of the same thing stands. An undo is a step itself, and is taken back by its own number. A removed asset comes back with its notes. What a program removes can be brought back until any `end` step in the project or for 24 hours, whichever comes first; while it is removed its file does not answer; after that it is deleted for good. For a model that was uploaded before uploads had folders of their own, only the model's own file is held back and deleted; files beside it are left as before. What a person removes at the page is deleted for good at once. An undo passes over what was deleted for good. The first fit of an asset that came without a place belongs to its adding: the two are taken back together.
+
+A program that changes the room on somebody's words can write its own steps between the changes, such as what it heard and what it said, and read the session back as JSON lines. The page reports when it first drew each change, so that the time from words to picture can be read from the file. The names of all fields are in [docs/SCHEMA.md](docs/SCHEMA.md#steps).
 
 ## Review page
 
@@ -277,8 +304,11 @@ The fake microphone loops its WAV and a clip can start anywhere in it, so `node 
 | GET / PATCH / DELETE | `/api/projects/:id` | read (includes `assets[]`, `language`, `script`, `cloudFallback`); update `{name, transform, language, script, cloudFallback}`; delete with files |
 | POST | `/api/projects/:id/control` | steer the pages open on a project: `{action, args, session?}` (see Session log) |
 | GET / POST | `/api/projects/:id/chat` | the conversation with the headset: list `?after=<id>`; send `{text, session?, speak?}` (`speak: true` also makes the text into speech for talk mode) · `POST …/chat/audio` (multipart `audio`, `session`) is what the headset sends, transcribed on arrival |
-| GET / POST | `/api/projects/:id/assets` | list; add (multipart `model` plus optional `files` sidecars; `mode=sphere` for a panorama; `transform` as JSON text to place it, otherwise the first page that shows it fits it) |
-| PATCH / DELETE | `/api/projects/:id/assets/:aid` | update `{name, transform, options, visible, sort}`; remove. A placed asset cannot be made unplaced (`transform: {}` gets a 400). With `ifUnplaced: true` the `transform` is used only if the asset has none yet. The notes left on the asset move with its transform, and are hidden in the scene while it is hidden or gone; none is deleted |
+| GET / POST | `/api/projects/:id/assets` | list; add (multipart `model` plus optional `files` sidecars; `mode=sphere` for a panorama; `transform` as JSON text to place it, otherwise the first page that shows it fits it; `name`; `step` as JSON text, see Steps and undo). All files of an upload are stored side by side, so each needs a name of its own; a `.gltf` that names them in a folder (`textures/wood.jpg`) is changed to match, and the answer says in `files: {named, missing}` how many files it names and which of them were not sent |
+| PATCH / DELETE | `/api/projects/:id/assets/:aid` | update `{name, transform, options, visible, sort, step?}`; remove (`{step?}`): the asset is kept for a while, so that it can come back (see Steps and undo), and `?purge=1` deletes it for good at once. Both answer with `step: {n, at}`, or null when the room did not change. A placed asset cannot be made unplaced (`transform: {}` gets a 400). With `ifUnplaced: true` the `transform` is used only if the asset has none yet. The notes left on the asset move with its transform, and are hidden in the scene while it is hidden or gone; none is deleted |
+| GET / POST | `/api/projects/:id/steps` | the numbered steps, `?after=<n>`: `{steps, last}`; add a step of your own `{kind, who?, request?, t?, knew?, …}` · `POST …/steps/header` any JSON object, `session` names the page that gives the times · `GET …/steps.jsonl?session=` one session as JSON lines |
+| POST | `/api/projects/:id/steps/undo` | take back the newest change, or the one named: `{undoes?, request?, who?, knew?}`; 409 when that cannot be done |
+| POST | `/api/projects/:id/steps/:n/drawn` | from a page: `{session, t}`, when it first drew change `n` |
 | GET / POST | `/api/projects/:id/annotations` | list; create (multipart `audio`, `x`, `y`, `z`, `author`, `layer`, `consent=true`; optional `objectId`, `assetId` (the asset the note is on: it then moves with it), `assetTransforms` (JSON `{assetId: transform}`: where those assets were when the anchor and `nearObjects` were measured; the server carries the points to where the assets are now; without it they are stored as sent), `nearObjects` (JSON), `durationMs`, `parent`, `period` (JSON), `pose` (JSON), `prompt`, `mode`, `language`, `cloudConsent`) |
 | PATCH / DELETE | `/api/projects/:id/annotations/:aid` | update `{layer, period, consent, links, language}` (a reviewer may withdraw consent after the fact; the clip stays until erased); erase record, audio file and derived data, detaching any replies |
 | POST | `/api/projects/:id/annotations/:aid/transcribe` | re-run speech-to-text for one clip (202); optional `{language}` sets the clip's language first |
@@ -289,8 +319,8 @@ The fake microphone loops its WAV and a clip can start anywhere in it, so `node 
 | POST | `/api/projects/:id/events` | session log batch `{session, events:[{t, at, kind, data}]}` (max 500 per post, data ≤ 4 KB) |
 | GET | `/api/projects/:id/sessions` | sessions seen in the log: start, end, event count, client |
 | GET | `/api/projects/:id/events` | the log, `?session=`, `?after=<id>`, `?format=ndjson` |
-| GET | `/audio/<id>.webm`, `/models/<project>/<file>` | files |
-| Socket.IO | `join {project}` → `annotation:all`; then `annotation:new`, `annotation:updated` (transcript landed), `annotation:deleted`, `proposal:updated`, `proposals:loaded`, `project:updated`, `project:created`, `project:deleted` | live sync |
+| GET | `/audio/<id>.webm`, `/models/<project>/<upload>/<file>` | files; each upload has a folder of its own |
+| Socket.IO | `join {project}` → `annotation:all` (not with `notes: false`); then `annotation:new`, `annotation:updated` (transcript landed), `annotation:deleted`, `proposal:updated`, `proposals:loaded`, `project:updated` (with `{n, item, hides}` as a second value when a step is the reason), `step` (each new step), `project:created`, `project:deleted` | live sync |
 
 Validation: anchor must be numeric, author required, consent must be `true`, model extension must be supported. Rejected uploads are deleted from disk.
 

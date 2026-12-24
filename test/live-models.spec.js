@@ -72,7 +72,7 @@ test('a model removed from outside is gone from the scene while the other stays 
   const { project, first, undisturbed } = await withFirst(page, request, 'live-remove');
   const second = await add(request, project.id, 'second.obj', boxObj(), at(LEFT));
   await waitDrawn(page, second.id, middle(LEFT));
-  expect((await request.delete(assetUrl(project, second))).status()).toBe(204);
+  expect((await request.delete(assetUrl(project, second))).status()).toBe(200);
   await waitDrawn(page, second.id, null);
   await undisturbed();
   expect(await page.evaluate(() => [[...window.__glossy.loaded.keys()], window.__glossy.assetsRoot.children.length])).toEqual([[first.id], 1]);
@@ -205,4 +205,81 @@ test('the page\'s first fit, when it reaches the server late, does not undo a pl
   expect((await drawnFrames(page)).at(-1).drawn[second.id].at).toEqual(middle(RIGHT));
   await request.patch(assetUrl(project, second), { data: { transform: LEFT } });   // and the page still follows
   await waitDrawn(page, second.id, middle(LEFT));
+});
+
+test('a save that hangs holds back the next one only for a while', async ({ page, request }) => {
+  const { project, first } = await withFirst(page, request, 'live-hang');
+  const sent = []; let go; const held = new Promise((r) => { go = r; });
+  await page.route('**/assets/*', async (r) => {
+    if (r.request().method() !== 'PATCH') return r.continue();
+    sent.push(r.request().postDataJSON().transform.x);
+    if (sent.length === 1) { await held; return r.abort().catch(() => {}); }
+    await r.continue();
+  });
+  await page.evaluate(() => {
+    const x = document.querySelector('#tX'), save = document.querySelector('#saveTransform');
+    for (const v of [0.2, 0.4]) { x.value = String(v); x.dispatchEvent(new Event('input')); save.click(); }
+  });
+  await expect.poll(async () => (await stored(request, project, first)).transform.x, { timeout: 14_000 }).toBe(0.4);
+  expect(sent).toEqual([0.2, 0.4]);
+  await waitDrawn(page, first.id, [0.4, 0.3, -3]);
+  go();
+});
+
+test('a project opened twice at once is asked for twice, not over and over, and is open and drawn; of two projects the last one asked for stays', async ({ page, request }) => {
+  const { project } = await withFirst(page, request, 'live-open-twice');
+  const other = await (await request.post(`${API}/api/projects`, { data: { name: 'live-open-other' } })).json();
+  const box = await add(request, other.id, 'box.obj', boxObj(), at(LEFT));
+  let asked = 0; await page.route(new RegExp(`/api/projects/${other.id}$`), async (r) => { asked++; await r.continue(); });
+  const open = (from, to) => request.post(`${API}/api/projects/${from.id}/control`, { data: { action: 'project', args: { id: to.id } } });
+  await Promise.all([open(project, other), open(project, other)]);
+  await page.waitForFunction((id) => window.__glossy.project.id === id && window.__glossy.loaded.size === 1, other.id);
+  await aimCamera(page, [0, 1.6, 2], [0, 0.6, -3]);
+  await waitDrawn(page, box.id, middle(LEFT));
+  await page.waitForTimeout(1500);
+  expect(asked).toBeLessThanOrEqual(2);
+  // back to the first and at once to the other again: the first one's slow answer must not win
+  await page.route(new RegExp(`/api/projects/${project.id}$`), async (r) => { await new Promise((done) => setTimeout(done, 800)); await r.continue(); });
+  await page.evaluate(([a, b]) => { const s = document.querySelector('#project'); for (const id of [a, b]) { s.value = id; s.dispatchEvent(new Event('change')); } }, [project.id, other.id]);
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(() => window.__glossy.project.id)).toBe(other.id);
+  await waitDrawn(page, box.id, middle(LEFT));
+});
+
+/** Click the first model's box in the asset list: hidden when it was shown, shown when it was hidden. */
+const toggle = (page) => page.evaluate(() => { const b = document.querySelector('#assetList .vis'); b.checked = !b.checked; b.dispatchEvent(new Event('change')); });
+const place = (page, x) => page.evaluate((x) => { const i = document.querySelector('#tX'); i.value = String(x); i.dispatchEvent(new Event('input')); document.querySelector('#saveTransform').click(); }, x);
+
+test('a change that was given up does not hide the same change from outside later', async ({ page, request }) => {
+  const { project, first } = await withFirst(page, request, 'live-given-up');
+  let hang = true;
+  await page.route('**/assets/*', async (r) => { if (r.request().method() === 'PATCH' && hang) { hang = false; return; } await r.continue(); });
+  const shown = page.waitForResponse((r) => r.request().method() === 'PATCH', { timeout: 20_000 });
+  await toggle(page); await page.waitForTimeout(200); await toggle(page);
+  await shown;                                              // the hide was given up, the show is stored
+  await request.patch(assetUrl(project, first), { data: { visible: false } });
+  await waitDrawn(page, first.id, null);
+  expect((await stored(request, project, first)).visible).toBe(false);
+});
+
+test('changes stored while the socket was down do not hide the same changes from outside later: hidden, and moved', async ({ page, request }) => {
+  let block = false; const open = [];
+  await page.routeWebSocket(/socket\.io/, (ws) => { if (block) return ws.close(); open.push([ws, ws.connectToServer()]); });
+  await page.route('**/socket.io/**', (r) => (block ? r.abort() : r.continue()));
+  const { project, first } = await withFirst(page, request, 'live-unheard');
+  block = true; for (const [ws, s] of open.splice(0)) { await ws.close(); await s.close(); }
+  await expect.poll(() => page.evaluate(() => window.__glossy.status)).toMatch(/disconnect|reconnect|lost|offline/i);
+  await toggle(page); await toggle(page);
+  await place(page, 0.7); await place(page, 0);
+  await expect.poll(async () => { const a = await stored(request, project, first); return [a.visible, a.transform.x]; }).toEqual([true, 0]);
+  await page.waitForTimeout(300);
+  block = false;
+  const fresh = await add(request, project.id, 'fresh.obj', boxObj(), at(LEFT));
+  await waitDrawn(page, fresh.id, middle(LEFT));            // connected again and up to date
+  await request.patch(assetUrl(project, first), { data: { transform: { ...FIRST, x: 0.7 } } });
+  await waitDrawn(page, first.id, middle({ ...FIRST, x: 0.7 }));
+  await request.patch(assetUrl(project, first), { data: { visible: false } });
+  await waitDrawn(page, first.id, null);
+  const a = await stored(request, project, first);
+  expect([a.visible, a.transform.x]).toEqual([false, 0.7]);
 });

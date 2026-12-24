@@ -8,6 +8,7 @@
 // Vocabulary (kind → data):
 //   session:start      { ua, visitor, viewport, href }
 //   project:open       { id, name, assets }
+//   model:load         { asset, type, fetch?, parse?, index?, draw?, total?, gap?, bytes?, vertices, triangles, meshes, textures, texture_max? }   one line for each model the page loads, a second after the first frame that drew it; the stages in ms (README, Session log)
 //   xr:start / xr:end  {}
 //   input:connected    { kind: 'controller' | 'hand', handedness, profiles }
 //   input:disconnected { kind, handedness }
