@@ -346,6 +346,54 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 | `links[].url` | string | absent when unset | Where the linked thing is. |
 | `links[].title` | string | absent when unset | A caption. |
 
+## Voice-free form
+
+`?voice=0` asks for a file without the voice, for publishing: no recording, no loudness, no names. The words stay.
+
+`GET /api/projects/:id/export?voice=0` is such a file. So are the other addresses in the table. Any other `/api` address answers `voice=0` with 400, and so does any other value of `voice`, so that nobody takes the full form for the voice-free one. Without the option every address answers as described elsewhere in this document.
+
+**What is left out everywhere.** The address and the file name of every recording: of a note, a reply, a whole session, a remark's clip, a spoken message and a spoken answer. A link to a sound file goes too. In a text that is not somebody's words, such as an error message, `(recording)` stands in the place of an address. The loudness: `levels`, and any key named `audio`, `audioUrl`, `clip`, `level`, `loudness` or `rms` in what a page or a program sent.
+
+**Names.** `P1`, `P2` and so on stand for the people, in the order of their first contribution. The authors of withdrawn notes come after the others, then the reviewers, then names that occur only in a page's address in the session log. Spellings that differ only in letter case are one person. All files of one project have the same codes as long as the project does not change; the file of all projects counts through all of them and has its own. A known name is also replaced in the other fields: the project's name, a layer, a period's label, an asset's name and address, a link, an object's name, the session log, a step. There the whole name as it was given is looked for, in any letter case; a part of it, such as a first name alone, stays. In a page's address `name=` becomes `who=` with the code. `P?` is a name that belongs to nobody the server knows. An address with a code in it no longer opens.
+
+**Withdrawn consent.** A note whose consent was withdrawn is left out, as in the EDM serialisation, and a reply to it has `parent: null`. The lines of the session log that hold its id are left out. A remark is read from the recording of a whole session, so it may hold the words of a withdrawn note, and the server cannot tell which one does. So every proposal and label of the session in which that note was saved is left out, and every one of the project when the session log does not say which session it was. `withheldForConsent` and `proposalsWithheld` count what is missing. The chat and the steps are not notes and stay.
+
+**What the option does not do.** It does not read the words: transcripts, their word lists, corrected texts, chat messages, questions. Words can name people, the speaker included. Read them before publishing. The movement of the head and the hands stays, and so do the times, the length of a clip and the pauses between its words. A video in the room stays by its address, whatever its sound holds. The id of a note is also the name of its recording on the server, without the ending, and `edm:isShownAt` opens the note's page. The file holds no voice, but a reader who can reach the server can still get one there.
+
+| Address, each with `voice=0` | What the option changes there |
+|---|---|
+| `/api/projects/:id/export`, `/api/export` | A contribution has no `audio` and no `levels`. A proposal has no `audio` and no `clip`. The file name ends in `.voice-free.json`. |
+| `/api/projects/:id/export?format=edm` | No web resource for a recording and no `edm:isShownBy` on a contribution. Its `edm:type` is `TEXT`, and the provenance sentence is on the contribution (`dcterms:provenance`). `glossy:form` is on the project node, the first of the graph. `glossy:nativeRecord` leads to the voice-free export. |
+| `/api/projects/:id/events`, with or without `format=ndjson` | No `session:voice-sample` events, no `level` in `stats`. As JSON the list is under `events`. |
+| `/api/projects/:id/sessions` | The page's address without the name. The list is under `sessions`. |
+| `/api/projects/:id/steps`, `/api/projects/:id/steps.jsonl` | Names and recordings in what a program sent. In `steps.jsonl` the session's header is the first line and has `form` as its first key. |
+| `/api/projects/:id/chat` | No `audioUrl`. The list is under `messages`. |
+| `/api/projects/:id/proposals/labels` | A code as `reviewer`. |
+| `/api/projects/:id/traces`, `/api/projects/:id/traces/:session` | Nothing: a trace that the page wrote has no voice and no name in it. |
+
+The head of a file says that it is the voice-free form. It is the first keys of a JSON file, and a line of its own before the others in the log and the labels as JSON lines.
+
+| Field | Type | Null or absent | Meaning |
+|---|---|---|---|
+| `form` | string | never | `voice-free`. |
+| `schema` | string | absent in `steps.jsonl` and EDM | `glossy-xr/<what>/voice-free/0.1`, where `<what>` is `project`, `all`, `events`, `sessions`, `steps`, `chat` or `labels`. |
+| `exportedAt` | string | absent in `steps.jsonl` and EDM | ISO 8601. |
+| `project` | string | absent in `steps.jsonl`, EDM and the file of all projects | The project's id. In the native export of one project it is the project's record. |
+| `withheldForConsent` | integer | only in the native export, for each project | How many notes were left out. |
+| `proposalsWithheld` | integer | only in the native export, for each project, and in the labels | How many proposals were left out; in the labels, reviewed or not. |
+
+### Left out of a contribution
+
+A contribution in the voice-free form has every field of the table under "Native export" but these.
+
+| Field | Why |
+|---|---|
+| `audio` | The address of the recording. |
+| `levels` | The loudness of the voice. |
+| `levels.mean` | As `levels`. |
+| `levels.peak` | As `levels`. |
+| `levels.floor` | As `levels`. |
+
 ## EDM serialisation
 
 `GET /api/projects/:id/export?format=edm` returns the project's contributions as Europeana Data Model records in JSON-LD (`application/ld+json`, attachment `glossy-<id>.edm.jsonld`), made by `toEdm()` in `server/edm.js`. The document is `{"@context": …, "@graph": [...]}`. Every node's `@id` is a URL on this server.
@@ -486,7 +534,7 @@ No versioning rule has been written down before; this section records the practi
 
 ## Field list
 
-The names this document describes, checked against the code by `test/unit/schema.test.mjs`: `record` against the records `GET /api/projects/:id/annotations` returns, `contribution` against the contributions in `GET /api/projects/:id/export`, `context` against the `@context` keys of `toEdm()`, `project` against `GET /api/projects/:id` and `GET /api/projects` together (without the embedded assets, and only the top level of `script`), `asset` against `GET /api/projects/:id/assets`, `step` and `state` against the steps of a short session, and `chat` against `GET /api/projects/:id/chat`. Every name here is a row in a table headed `Field` in its section, and every row of those tables is a name here.
+The names this document describes, checked against the code by `test/unit/schema.test.mjs`: `record` against the records `GET /api/projects/:id/annotations` returns, `contribution` against the contributions in `GET /api/projects/:id/export`, `context` against the `@context` keys of `toEdm()`, `project` against `GET /api/projects/:id` and `GET /api/projects` together (without the embedded assets, and only the top level of `script`), `asset` against `GET /api/projects/:id/assets`, `step` and `state` against the steps of a short session, `chat` against `GET /api/projects/:id/chat`, `voiceFreeHead` against the heads of the voice-free export and labels, and `voiceFreeLeftOut` against the difference between a contribution with and without `voice=0`. Every name here is a row in a table headed `Field` in its section, and every row of those tables is a name here.
 
 ```json
 {
@@ -550,6 +598,12 @@ The names this document describes, checked against the code by `test/unit/schema
   ],
   "chat": [
     "id", "project", "session", "role", "text", "audioUrl", "status", "created", "t0", "t1"
+  ],
+  "voiceFreeHead": [
+    "form", "schema", "exportedAt", "project", "withheldForConsent", "proposalsWithheld"
+  ],
+  "voiceFreeLeftOut": [
+    "audio", "levels", "levels.mean", "levels.peak", "levels.floor"
   ]
 }
 ```
