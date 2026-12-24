@@ -63,6 +63,27 @@ test('a thumb that dwells where a stroke took it rests there, and the very next 
   assert.deepEqual(dirs(f.stay(450, 10)), ['knuckle']);              // still for 350 ms at the last of these samples, not before
   assert.deepEqual(dirs(f.stay(50, 50)), ['tip']);
 });
+test('each limit of the reader, a little to either side of it', () => {
+  const rested = () => { const f = feeder(); f.stay(1000, 50); return f; };
+  // excursion, 22 mm
+  assert.deepEqual(dirs(rested().stay(100, 71)), [], '21 mm from rest is no stroke');
+  assert.deepEqual(dirs(rested().stay(100, 73)), ['tip'], '23 mm from rest is one');
+  // home, 11 mm: out, back to `short` mm from rest, and out again
+  const again = (short) => { const f = rested(); return dirs([...f.stay(100, 10), ...f.stay(50, 50 - short), ...f.stay(100, 10)]); };
+  assert.deepEqual(again(10), ['knuckle', 'knuckle'], 'back to 10 mm from rest is home');
+  assert.deepEqual(again(12), ['knuckle'], 'back to 12 mm from rest is not');
+  // still, 35 mm/s: 40 mm at a steady speed
+  const creep = (speed) => { const f = rested(), out = [], step = speed * 0.05; for (let x = 50 - step; x > 10; x -= step) out.push(...f.stay(50, x)); return dirs(out); };
+  assert.deepEqual(creep(38), ['knuckle'], '38 mm/s is a move, so the rest stays behind');
+  assert.deepEqual(creep(32), [], '32 mm/s is still, so the rest follows');
+  // dwell, 350 ms: still for 300 ms at the far end, then back (still for 350 ms is the test above)
+  const f = rested();
+  assert.deepEqual(dirs(f.stay(400, 10)), ['knuckle']);
+  assert.deepEqual(dirs(f.stay(50, 50)), [], 'a stop of 300 ms is no new rest, so this is the way back');
+  // off the finger, 100 mm
+  assert.deepEqual(dirs(rested().stay(50, 10, 0, 95)), ['knuckle'], '95 mm off is read');
+  assert.deepEqual(dirs(rested().stay(50, 10, 0, 105)), [], '105 mm off is not');
+});
 test('one direction dominates each made-up block, left and right are opposite ends of the finger, and a quick flick goes across it', () => {
   const c = all({ frames, blocks: made.blocks });
   oneDirectionEach(c); flicksGoAcross(c.flick);
