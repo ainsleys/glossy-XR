@@ -37,7 +37,7 @@ export function createPreparer({ renderer, scene, camera }) {
   return {
     /** Get an object that is not in the scene ready to be drawn. `gone`: whether nobody wants it any more. */
     async prepare(object, gone) {
-      // Inside a frame, because in a headset session the program depends on the target that is drawn to.
+      // Asking for the programs takes time too, so it has a turn of its own and does not share a frame with a texture.
       let ready, limit;
       await turn(() => { if (!gone()) ready = renderer.compileAsync(object, camera, scene).catch((e) => console.warn('model not prepared', e)); });
       for (const t of texturesOf(object)) {
