@@ -9,7 +9,7 @@ This file lists the material in and around this repository that was not written 
 1. **Three speech clips** (`test/fixtures/*.wav`): may clips made with the built-in macOS voices be in a public repository? See [The speech clips](#the-speech-clips).
 2. **The default speech model** (`onnx-community/whisper-base_timestamped`): under which licence is this converted copy published? Its page states none. See [Fetched when the tool runs](#fetched-when-the-tool-runs).
 3. **The 2016 prototype**: who holds the rights in it, and does any of its code remain here? See [The 2016 prototype](#the-2016-prototype).
-4. **The decoder builds** (`client/public/decoders/`): the licences are confirmed, but no licence text or copyright line stands beside the files. See [Files in the repository](#files-in-the-repository).
+4. **The compiler versions behind the decoder builds** (`client/public/decoders/`): which versions of Emscripten and of the Closure Compiler made them? The licence texts now stand beside the files; this one detail is not known. See [The decoder files](#the-decoder-files).
 5. **Chrome for Testing**, fetched for the tests: which terms of service cover this build? See [Fetched for the tests](#fetched-for-the-tests).
 6. **This project's own notice**: which copyright line, and where? See [The notice the EUPL describes](#the-notice-the-eupl-describes).
 
@@ -17,20 +17,36 @@ This file lists the material in and around this repository that was not written 
 
 | Item | Where | Came from | Version | Licence | Read in | State |
 |---|---|---|---|---|---|---|
-| Draco decoder (Google) | `client/public/decoders/draco/draco_decoder.js`, `draco_decoder.wasm`, `draco_wasm_wrapper.js` | npm package `three`, folder `examples/jsm/libs/draco/gltf/` | Draco 1.5.6, as shipped in three 0.186.1 | Apache-2.0 | `examples/jsm/libs/draco/README.md` in `three`; [LICENSE at tag 1.5.6](https://github.com/google/draco/blob/1.5.6/LICENSE) | licence confirmed; notice open |
-| Basis Universal transcoder (Binomial) | `client/public/decoders/basis/basis_transcoder.js`, `basis_transcoder.wasm` | npm package `three`, folder `examples/jsm/libs/basis/` | Basis Universal 1.50, as shipped in three 0.186.1 | Apache-2.0 | `examples/jsm/libs/basis/README.md` in `three`; [LICENSE at tag v1_50_0_2](https://github.com/BinomialLLC/basis_universal/blob/v1_50_0_2/LICENSE) | licence confirmed; notice open |
-| Zstandard (Facebook), compiled into the Basis transcoder | inside `basis_transcoder.wasm` | the Basis Universal source | not known | BSD-3-Clause | [`.reuse/dep5` at tag v1_50_0_2](https://github.com/BinomialLLC/basis_universal/blob/v1_50_0_2/.reuse/dep5) | licence confirmed; notice open |
-| Emscripten support code, written into the decoder builds by the compiler | the `.js` and `.wasm` decoder files | Emscripten | not known | MIT or NCSA | [LICENSE](https://github.com/emscripten-core/emscripten/blob/main/LICENSE) | licence confirmed; notice open |
+| Draco decoder (Google) | `client/public/decoders/draco/`, three files | npm package `three`, folder `examples/jsm/libs/draco/gltf/` | Draco 1.5.6, as shipped in three 0.186.1 | Apache-2.0 | `examples/jsm/libs/draco/README.md` in `three`; [LICENSE at tag 1.5.6](https://github.com/google/draco/blob/1.5.6/LICENSE) | confirmed |
+| Basis Universal transcoder (Binomial) | `client/public/decoders/basis/`, two files | npm package `three`, folder `examples/jsm/libs/basis/` | Basis Universal 1.50, as shipped in three 0.186.1 | Apache-2.0 | `examples/jsm/libs/basis/README.md` in `three`; [LICENSE at tag v1_50_0](https://github.com/BinomialLLC/basis_universal/blob/v1_50_0/LICENSE) | confirmed |
+| Zstandard (Facebook) | inside `basis_transcoder.wasm` | the Basis Universal source, `zstd/zstddeclib.c` | 1.4.9 | BSD-3-Clause | [`zstd/LICENSE` at tag v1_50_0](https://github.com/BinomialLLC/basis_universal/blob/v1_50_0/zstd/LICENSE) | confirmed |
+| Emscripten support code, and parts of the musl C library that it links | inside the decoder files | the Emscripten compiler | not known | MIT or NCSA; musl is MIT | [LICENSE](https://github.com/emscripten-core/emscripten/blob/3.1.30/LICENSE) and [musl's COPYRIGHT](https://github.com/emscripten-core/emscripten/blob/3.1.30/system/lib/libc/musl/COPYRIGHT) | licence confirmed; version open |
+| Closure Compiler helper code (Google) | inside `draco_wasm_wrapper.js` | the Closure Compiler | not known | Apache-2.0 | [COPYING](https://github.com/google/closure-compiler/blob/v20230206/COPYING) | licence confirmed; version open |
+| Licence texts for the decoders | `client/public/decoders/LICENSES/`, eight texts | the projects above | see the `README.md` there | each is the licence or copyright notice itself | the files themselves | confirmed |
 | Three speech clips | `test/fixtures/lyre-censer.wav`, `thank-you.wav`, `turkish-clip.wav` | the macOS `say` command | see below | no SPDX name | the macOS licence agreement | **open** |
 | Text of the EUPL | `LICENSE` | the European Union | 1.2 | the text states its own terms | the file itself: article 5 asks for a copy of the licence with every copy of the work | confirmed |
 
-**The decoder files.** All five are byte for byte the files in three 0.186.1 (compared by SHA-256). The Draco files are the `gltf` variant, not the default one. The two upstream versions come from the messages of the three.js commits that last changed those files ([Draco](https://github.com/mrdoob/three.js/commit/a79f0788dced39e925d001a9566931f03d984951), [Basis](https://github.com/mrdoob/three.js/commit/302240259d4ae8ae54557f7be6f0515a662f256d)). Zstandard is listed because the transcoder answers yes when it is asked whether it was built with it.
+### The decoder files
 
-**What is open about them.** Section 4 of the Apache licence asks anyone who passes the work on to give a copy of the licence with it. The BSD licence asks that copies in binary form carry its copyright notice and terms. Nothing beside the files does this today, and `three` ships them without those texts too. Adding the licence texts to each decoder folder would settle it. Neither tag has a `NOTICE` file. Basis Universal has one on its main branch now, so look for it when the decoders are updated.
+| File in `client/public/decoders/` | Licence texts in `client/public/decoders/LICENSES/` |
+|---|---|
+| `draco/draco_decoder.js` | `Draco-LICENSE.txt`, `Draco-AUTHORS.txt`, `Emscripten-LICENSE.txt`, `musl-COPYRIGHT.txt` |
+| `draco/draco_decoder.wasm` | `Draco-LICENSE.txt`, `Draco-AUTHORS.txt`, `Emscripten-LICENSE.txt`, `musl-COPYRIGHT.txt` |
+| `draco/draco_wasm_wrapper.js` | `Draco-LICENSE.txt`, `Draco-AUTHORS.txt`, `Emscripten-LICENSE.txt`, `Closure-Compiler-COPYING.txt` |
+| `basis/basis_transcoder.js` | `Basis-Universal-LICENSE.txt`, `Basis-Universal-copyright.txt`, `Emscripten-LICENSE.txt` |
+| `basis/basis_transcoder.wasm` | `Basis-Universal-LICENSE.txt`, `Basis-Universal-copyright.txt`, `Zstandard-LICENSE.txt`, `Emscripten-LICENSE.txt`, `musl-COPYRIGHT.txt` |
+
+**Where the builds come from.** All five files are byte for byte the files in three 0.186.1, and also the files that the two projects publish at their own tags: `javascript/draco_*_gltf.*` in Draco 1.5.6 and `webgl/transcoder/build/` in Basis Universal v1_50_0 (compared by SHA-256). They have not been changed here.
+
+**Where the texts come from.** Each text is a byte for byte copy of a file at the tag named in `client/public/decoders/LICENSES/README.md`. Neither project has a `NOTICE` file at its tag. Basis Universal has one on its main branch now, so look for it when the decoders are updated. The two Apache licence files carry no copyright line of their own, so each project's own list of copyright holders stands beside them.
+
+**What the licences ask for.** Section 4 of the Apache licence asks anyone who passes the work on to give a copy of the licence with it. The BSD licence asks that copies in binary form carry its copyright notice and terms. The MIT licence asks for its notice in all copies. The texts are in `client/public`, so `vite build` copies them into the built page beside the decoders. A server that sends the decoders to browsers therefore offers the texts too, for example at `/decoders/LICENSES/README.md`. The licences do not name that place: they ask for the texts to go with the copies. The page never loads them, so they cost nothing at run time.
+
+**What is still open.** The builds do not say which versions of Emscripten and the Closure Compiler made them. For Emscripten, the licence file is the same in versions 2.0.0, 3.1.0, 3.1.30, 3.1.67 and 4.0.0. Musl's notice is the same in the last four; 2.0.0 has an older one with earlier years and fewer names. For the Closure Compiler, the file is the same in the versions of February 2018, April 2020 and February 2023. So the texts are very likely the right ones. A word from the two projects about their build tools would settle it. Which parts of musl are in the builds was not checked. Emscripten also links the LLVM C++ library, whose licence has an exception for code that a compiler embeds in a build, so its text is not included.
 
 ### How the files were checked
 
-- Every path from `git ls-files` was accounted for: 121 files when this register was begun.
+- Every path from `git ls-files` was accounted for: 121 files when this register was begun. The files added since are this register, its script and test, and the licence texts.
 - The files that are not text are the two `.wasm` files, the three `.wav` clips and the two `.gz` files in `test/fixtures/traces/`. The `.gz` files are movement recordings made with this tool for its own tests. They are not third-party material.
 - There are no fonts, pictures or 3D models in the repository. The test scenes in `test/fixtures/scenes.mjs`, `make-interiors.mjs` and `tone.js` are generated by code.
 - Each line of 35 characters or more in the project's own files was compared with every text file in `node_modules`. 17 lines matched, each a single common call such as setting the size of a renderer. No block was copied. This does not find copied code that was reworded, or code from a source that is not in `node_modules`.
