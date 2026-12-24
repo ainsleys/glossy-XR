@@ -15,6 +15,9 @@ test('also in another letter case, written with percent signs, given twice, empt
     assert.equal(withoutName(`/?a=1&${q}&b=2`), '/?a=1&b=2', q);
   }
 });
+test('a name after a wrong sign goes too, with the part it stands in', () => {
+  for (const q of ['x=1?name=Someone', 'x=1;name=Someone', 'amp;name=Someone', 'name%3DSomeone', 'x=1%26name%3DSomeone']) assert.equal(withoutName(`/?a=1&${q}&b=2`), '/?a=1&b=2', q);
+});
 test('a parameter that only looks like it stays, and so does an address without one', () => {
   for (const a of ['/?rename=1&names=2&project=name', '/?project=ab12&&x', '/', '/review.html', '']) assert.equal(withoutName(a), a);
 });

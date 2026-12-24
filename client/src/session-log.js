@@ -35,8 +35,10 @@
 //   error              { message, source? }
 //   control            { action, args }      an operator message received (POST /api/projects/:id/control)
 // `t` is ms since the page loaded, `at` the client clock; the server adds `received`.
-// Nothing here carries audio or transcript text, or the wearer's name. Texts that somebody typed are in it in three places:
-// the project's name (project:open), the layer (record:start) and the args of a control message (the text of a `say`).
+// Nothing here carries audio or transcript text, or the wearer's name. Texts that somebody typed are in it in four places:
+// the project's name (project:open); the layer (record:start); the args of a control message (the text of a `say`); and the
+// name of an asset, or of its file, where the thing aimed at or walked into has no name of its own in the model
+// (record:end about, record:saved objectId, move blockedBy). A photo has one: it is always called `image`.
 
 import { withoutName } from '../../shared/page-address.js';
 
