@@ -83,10 +83,10 @@ export default defineConfig({
     fs: { allow: served },
     forwardConsole: false,   // the page would send its console lines over that WebSocket
     proxy: {
-      '/api': { target: api, changeOrigin: true },
-      '/audio': { target: api, changeOrigin: true },
-      '/models': { target: api, changeOrigin: true },
-      '/socket.io': { target: api, ws: true, changeOrigin: true },
+      '/api': { target: api, changeOrigin: false },
+      '/audio': { target: api, changeOrigin: false },
+      '/models': { target: api, changeOrigin: false },
+      '/socket.io': { target: api, ws: true, changeOrigin: false },
     },
   },
   build: {

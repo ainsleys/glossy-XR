@@ -190,7 +190,7 @@ Language is decided per clip: the clip's own `language` if set, else the project
 | `GLOSSY_WHISPER_DTYPE` | `q8` | `fp32`, `fp16`, `q4` |
 | `GLOSSY_LANGUAGE` | unset | ISO code to force for every clip, e.g. `tr`; unset means per project, else detected |
 | `GLOSSY_MODEL_CACHE` | `~/.cache/glossy-xr/models` | |
-| `GLOSSY_BASE_URL` | the request's host | base of the identifiers in the EDM export, e.g. `https://glossy.example.org` behind a proxy |
+| `GLOSSY_BASE_URL` | the request's host | base of the identifiers in the EDM export, e.g. `https://glossy.example.org` behind a proxy. Set it whenever exports are kept or compared: without it the identifiers follow the address the page was opened under, so two exports of one note can differ, and they begin with `http://` even when the page is served over `https` |
 | `GLOSSY_PROVIDER` | `Glossy XR` | `edm:dataProvider` and `edm:provider` in the EDM export: the institution or project |
 | `GLOSSY_RIGHTS` | `http://creativecommons.org/licenses/by/4.0/` | `edm:rights` for every contribution and asset in the EDM export |
 
@@ -230,6 +230,17 @@ curl -X POST http://localhost:3000/api/projects/<project-id>/chat -H 'content-ty
 ```
 
 **Production:** `npm run build && npm start` serves client and API from one process on `:3000`. `GLOSSY_MAX_MODEL_MB` caps uploads (default 1024).
+
+**Which websites may use the server:** the API server judges where a request comes from, on the API's routes, on the sound and model files it serves, and on the live connection. It answers its own pages and the origins named in `GLOSSY_ORIGINS`. It refuses a page of any other website, for reading and for writing, with a 403 (a WebSocket gets a 400). Which of its own files the page server of `npm run dev` hands out, and to whom, is not part of this check: its own settings decide that (`server` in `vite.config.js`).
+
+- Its own pages are those whose address is the serving machine: `localhost`, one of the machine's network addresses, its host name, or the `.local` name it announces, on any port, with `http` or `https`. The commands above need no setting. The addresses are read for each request, so a new address of the machine counts at once. The names are read when the server starts, so restart it after you rename the machine.
+- Every other address under which people open the page has to be named: a domain name in front of the server, a name your router gives the machine, a tunnel, or the address of the host when the server runs in a container. The API server refuses a name that merely resolves to the machine, also when the page server passes the request on.
+- `GLOSSY_ORIGINS` is a list with commas, each entry a whole origin: `GLOSSY_ORIGINS=https://glossy.example.org,http://studio.example.org:3000 npm start`. The page server that `npm run dev` starts has a check of its own for names over plain `http` (`server.allowedHosts` in `vite.config.js`).
+- The setting is for the addresses under which this page itself is opened. A page of a named origin that is served from elsewhere can open the live connection and send to the routes, but its scripts cannot read what a route answers: the routes send no cross-origin header.
+- A website that is not named also cannot embed the page, a clip or a model, where the browser says that it is embedding. Browsers say so to `localhost` and over `https`. Over plain `http` to a network address they do not: there a foreign page that knows the address of a clip or a picture can still play or show it, and learn its length or size, but not read it. A link to the page works from anywhere.
+- When a page does not load for this reason, the answer to the refused request says why, and names the origin or the host. The server's log says the same, once for each different reason, up to 50 of them; then one line says that further ones are not logged until the next start.
+
+This does not protect the server from a program: anyone on the same network can still call the API directly, with no browser, and read, change or delete everything.
 
 ## Testing
 
@@ -292,7 +303,7 @@ Not yet verified on physical hardware: the controller path (both headsets were u
 ## Known limits
 
 - Point-cloud raycasting is brute force; clouds over 3 M points skip surface anchoring and fall back to a point just ahead of the controller.
-- The JSON store became SQLite, but there is still no auth: anyone who can reach the server can do anything.
+- The JSON store became SQLite, but there is still no auth: anyone who can reach the server with a program can do anything. Only pages of other websites are refused (`GLOSSY_ORIGINS`, above).
 - Transcription runs one clip at a time on the CPU; a long backlog (re-importing a big project) will take a while.
 - The three.js bundle is not code-split; Spark loads lazily only when a splat is opened.
 

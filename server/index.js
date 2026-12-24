@@ -31,6 +31,7 @@ import { carry, isPlaced } from '../shared/transform.js';
 import { applyWords } from './words.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
+import { createOriginCheck, parseOrigins } from './origin.js';
 import { checkProposals, reviewOf, statsOf, labelOf, createCutter } from './proposals.js';
 import { fillGaps } from '../shared/hands-fill.js';
 
@@ -248,7 +249,39 @@ const server = http.createServer(app);
 // the server has just closed and see ECONNRESET.
 server.keepAliveTimeout = 65_000;
 server.headersTimeout = 66_000;
-const io = new SocketServer(server, { cors: { origin: true }, maxHttpBufferSize: 1e6 });
+
+// Requests from other websites are refused before anything is read or stored (server/origin.js).
+const { origins: named, bad: badOrigins } = parseOrigins(process.env.GLOSSY_ORIGINS);
+for (const o of badOrigins) console.warn(`GLOSSY_ORIGINS: ${JSON.stringify(o)} is ignored; an origin looks like https://glossy.example.org`);
+const originCheck = createOriginCheck({ named });
+// A caller can still choose the words inside a host name, so a name in this log line is the caller's text and not the server's.
+const refusedBefore = new Set(), REFUSALS_LOGGED = 50;
+function refusal(req) {
+  const why = originCheck.refusal(req);
+  if (!why) return null;
+  if (refusedBefore.size < REFUSALS_LOGGED && !refusedBefore.has(why)) {   // each reason once, so a page that asks again and again does not fill the log
+    refusedBefore.add(why);
+    console.warn(`refused a request: ${JSON.stringify(why)}. If the page is meant to be reached that way, name its origin in GLOSSY_ORIGINS.`);
+    if (refusedBefore.size === REFUSALS_LOGGED) console.warn(`refused requests: ${REFUSALS_LOGGED} different reasons are logged; further ones are not logged until the server starts again. The answer to a refused request still says why.`);
+  }
+  return `${why}; the server's GLOSSY_ORIGINS setting can name it`;
+}
+const io = new SocketServer(server, {
+  cors: { origin: (origin, cb) => cb(null, originCheck.known(origin)) },
+  maxHttpBufferSize: 1e6,
+});
+// Every request of the live connection is judged here: the first one, each later one of a session, and the change to a
+// WebSocket. The cross-origin header alone would not refuse them, and the library's allowRequest sees only the first.
+// The library also answers polling as a script when the query has `j`, for browsers without cross-origin requests. It has
+// no option against that, and a script element of any website could read the answer, often with no header that says
+// where it is. So `j` is refused, in the query as the library parsed it, whatever its spelling.
+io.engine.use((req, res, next) => {
+  const why = req._query.j !== undefined ? 'the live connection is not answered as a script' : refusal(req);
+  if (!why) next();
+  else if (res instanceof http.ServerResponse) res.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: why }));
+  else next(new Error(why));                                         // a WebSocket: the library answers 400 and closes
+});
+app.use((req, res, next) => { const why = refusal(req); if (why) res.status(403).json({ error: why }); else next(); });
 
 app.use('/audio', express.static(AUDIO_DIR, { maxAge: '1h' }));
 // max-age 0: a re-uploaded file keeps its name, so browsers must revalidate (the ETag changes) instead of showing yesterday's model for a day
