@@ -225,6 +225,7 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
     /**
      * One session as lines: its header, then every step up to its last `end`, or up to another session's header. A step that
      * something else wrote in between is in it, so the numbers have no gap. Null when no header names the session.
+     * Each line comes as { header, line }: only the server knows for sure which of them a program sent as a header.
      */
     session: (projectId, name) => {
       const rows = q.all.all(projectId), newest = q.newestHeader.get(projectId);
@@ -234,7 +235,7 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
       if (from < 0) return null;
       const other = rows.findIndex((r, i) => i > lastMine && r.header !== null), stop = other < 0 ? rows.length : other;
       const end = rows.findLastIndex((r, i) => i > lastMine && i < stop && r.kind === 'end');
-      return rows.slice(from, end < 0 ? stop : end + 1).filter((r) => r.header === null || mine(r)).map((r) => (r.header === null ? stepRow(r) : JSON.parse(r.header)));
+      return rows.slice(from, end < 0 ? stop : end + 1).filter((r) => r.header === null || mine(r)).map((r) => (r.header === null ? { header: false, line: stepRow(r) } : { header: true, line: JSON.parse(r.header) }));
     },
   };
 }

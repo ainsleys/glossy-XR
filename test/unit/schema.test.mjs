@@ -23,7 +23,7 @@ const blocks = [...DOC.matchAll(/^```json\n([\s\S]*?)^```/gm)];
 const LISTED = JSON.parse(blocks[0][1]);
 
 // each list's table rows live under one heading of the document
-const SECTIONS = { record: '## Annotation record', contribution: '## Native export', context: '### @context', project: '### Project', asset: '### Asset', step: '### Step', state: '### State', chat: '## Chat message' };
+const SECTIONS = { record: '## Annotation record', contribution: '## Native export', context: '### @context', project: '### Project', asset: '### Asset', step: '### Step', state: '### State', chat: '## Chat message', voiceFreeHead: '## Voice-free form', voiceFreeLeftOut: '### Left out of a contribution', movementLeftOut: '### Left out without movement' };
 
 /** Every key path in a JSON value: nested objects as a.b, array elements as a[].b. */
 function paths(v, pre = '', out = new Set()) {
@@ -45,7 +45,7 @@ function tableNames(heading) {
   let inField = false;
   for (const line of lines.slice(start + 1)) {
     const h = line.match(/^(#+) /);
-    if (h && h[1].length <= level) break;
+    if (h && (h[1].length <= level || Object.values(SECTIONS).includes(line))) break;   // a listed section inside another has rows of its own
     if (!line.startsWith('|')) { inField = false; continue; }
     if (/^\|\s*Field\s*\|/.test(line)) { inField = true; continue; }
     const m = inField && line.match(/^\|\s*`([^`]+)`\s*\|/);
@@ -65,7 +65,7 @@ const freePort = () => new Promise((resolve, reject) => {
   const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }).on('error', reject);
 });
 
-let dir, server, base, projectId, annotations, exported, edm, projectPaths, assets, steps, chat;
+let dir, server, base, projectId, annotations, exported, edm, projectPaths, assets, steps, chat, voiceFree, voiceFreeLabels, still;
 
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-schema-'));
@@ -141,6 +141,9 @@ before(async () => {
   projectPaths = new Set([...union([one, listed])].filter((p) => !p.startsWith('assets[]') && !p.startsWith('script.questions[]')));
   assets = await (await fetch(`${base}/api/projects/${projectId}/assets`)).json();
   exported = await (await fetch(`${base}/api/projects/${projectId}/export`)).json();
+  voiceFree = await (await fetch(`${base}/api/projects/${projectId}/export?voice=0`)).json();
+  still = await (await fetch(`${base}/api/projects/${projectId}/export?voice=0&movement=0`)).json();
+  voiceFreeLabels = JSON.parse((await (await fetch(`${base}/api/projects/${projectId}/proposals/labels?voice=0`)).text()).split('\n')[0]);
   const post = (at, body) => fetch(`${base}/api/projects/${projectId}${at}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   await post('/chat', { text: 'hello' });
   chat = await (await fetch(`${base}/api/projects/${projectId}/chat`)).json();
@@ -157,7 +160,7 @@ after(() => {
 
 test('docs/SCHEMA.md has one json block with a list for each kind of record', () => {
   assert.equal(blocks.length, 1);
-  assert.deepEqual(Object.keys(LISTED).sort(), ['asset', 'chat', 'context', 'contribution', 'project', 'record', 'state', 'step']);
+  assert.deepEqual(Object.keys(LISTED).sort(), ['asset', 'chat', 'context', 'contribution', 'movementLeftOut', 'project', 'record', 'state', 'step', 'voiceFreeHead', 'voiceFreeLeftOut']);
 });
 
 test('the record fields match GET /api/projects/:id/annotations', () => {
@@ -168,6 +171,20 @@ test('the record fields match GET /api/projects/:id/annotations', () => {
 test('the contribution fields match GET /api/projects/:id/export', () => {
   assert.equal(exported.schema, 'glossy-xr/project/0.4');
   compare('contribution', union(exported.contributions), LISTED.contribution);
+});
+
+test('the voice-free form: its head, and what a contribution lacks', () => {
+  assert.equal(voiceFree.contributions.length, exported.contributions.length);
+  compare('voiceFreeHead', new Set([...Object.keys(voiceFree).filter((k) => !['contributions', 'proposals'].includes(k)), ...Object.keys(voiceFreeLabels)]), LISTED.voiceFreeHead);
+  const kept = union(voiceFree.contributions);
+  compare('voiceFreeLeftOut', new Set([...union(exported.contributions)].filter((k) => !kept.has(k))), LISTED.voiceFreeLeftOut);
+  assert.deepEqual([...kept].filter((k) => !LISTED.contribution.includes(k)), []);
+  const left = union(still.contributions);
+  compare('movementLeftOut', new Set([...kept].filter((k) => !left.has(k))), LISTED.movementLeftOut);
+  assert.deepEqual([...left].filter((k) => !kept.has(k)), []); assert.deepEqual(Object.keys(still), Object.keys(voiceFree));
+  assert.deepEqual([exported.form, voiceFree.form, still.form], [undefined, 'voice-free', 'voice-and-movement-free']);
+  assert.deepEqual([voiceFree, still].map((d) => Object.keys(d.project.assets[0]).sort()), [Object.keys(exported.project.assets[0]).sort(), Object.keys(exported.project.assets[0]).sort()]);
+  for (const { form } of [voiceFree, still]) assert.ok(DOC.includes(`| \`${form}\` |`), `the table of forms names ${form}`);
 });
 
 test('the @context keys match toEdm()', () => {
