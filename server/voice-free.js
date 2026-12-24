@@ -149,15 +149,17 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
     return seen.get(s);
   }
 
-  // A photograph that was attached to a withdrawn note goes with it, unless a note that stays has it too.
+  // A photograph that was attached to a withdrawn note goes with it, unless a note that stays has it too. The note's links tell
+  // it, and the photograph's own `noteId`, which stays when the link is taken off the note.
   const byId = new Map(assets.map((a) => [a.id, a])), byUrl = new Map(assets.map((a) => [a.url, a]));
   const attached = (list) => new Map(list.flatMap((n) => (n.links || []).map((l) => [byUrl.get(l.url)?.id ?? l.asset, l])).filter(([id]) => id));
   const staying = attached(notes.filter((n) => n.consent));
+  const tied = assets.filter((a) => a.type === 'image' && withdrawnIds.has(a.noteId)).map((a) => [a.id, {}]);
   // What the server's own steps say of each thing outlives its row: the names and the places it had.
   const placeOf = (s) => (isObject(s) && s.pos ? JSON.stringify([s.pos, s.rot, s.scale]) : null);
   const told = steps.filter((s) => BY_ROOM.has(s.kind) && s.item).flatMap((s) => [s.before, s.after].filter(isObject).map((x) => ({ item: s.item, name: x.name, place: placeOf(x) })));
   const toldOf = Map.groupBy(told, (x) => x.item);
-  const gonePhotos = new Map([...attached(withdrawn)].filter(([id, l]) => !staying.has(id) && (byId.has(id) ? byId.get(id).type === 'image' : l.kind === 'image' || (toldOf.get(id) || []).some((x) => IMAGE.test(x.name)))));
+  const gonePhotos = new Map([...tied, ...attached(withdrawn)].filter(([id, l]) => !staying.has(id) && (byId.has(id) ? byId.get(id).type === 'image' : l.kind === 'image' || (toldOf.get(id) || []).some((x) => IMAGE.test(x.name)))));
   const photoNames = new Set([...gonePhotos].flatMap(([id, l]) => [byId.get(id)?.name, l.title, l.title && Buffer.from(l.title, 'utf8').toString('latin1'), ...(toldOf.get(id) || []).map((x) => x.name)]).filter(Boolean));
   const placeNow = ({ transform: t = {} }) => placeOf({ pos: [t.x, t.y, t.z], rot: [t.rotX, t.rotY, t.rotZ], scale: t.scale });
   const placesOf = (isIt) => new Set([...told.filter((x) => isIt(x.item)).map((x) => x.place), ...assets.filter((a) => isIt(a.id)).map(placeNow)].filter(Boolean));

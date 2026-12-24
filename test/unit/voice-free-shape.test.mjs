@@ -223,6 +223,27 @@ test('the place of a withdrawn note\'s photograph stays out after the photograph
   for (const query of [FREE, STILL]) assert.deepEqual((await q.get('/steps', query)).steps.find((s) => s.kind === 'end').state.map((x) => x.name), [`${two.id}.png`]);
 });
 
+test('a photograph with the noteId of a withdrawn note goes with its place, also when its link was taken off before; one without a noteId can stay', async () => {
+  const r = await room(), note = await r.note('Wil Drawn'), stays = await r.note('Ann Other');
+  await r.on('POST', '/steps/header', { session: 's1' });
+  const at = (x, more) => ({ mode: 'plane', transform: { x, y: 1, z: 1 }, ...more });
+  const tied = await r.asset('attic.png', at(77.125, { noteId: note.id }), 'x'), loose = await r.asset('cellar.png', at(66.125), 'x'), shared = await r.asset('porch.png', at(55.125, { noteId: note.id }), 'x'), other = await r.asset('stable.png', at(44.125, { noteId: stays.id }), 'x');
+  const removed = await r.asset('loft.png', at(33.125, { noteId: note.id }), 'x'), link = (a) => ({ kind: 'image', asset: a.id, url: a.url, title: 'x' });
+  await r.on('PATCH', `/annotations/${note.id}`, { links: [link(tied), link(loose)] }); await r.on('PATCH', `/annotations/${stays.id}`, { links: [link(shared)] });
+  await r.on('POST', '/steps', { kind: 'end' }); await r.on('DELETE', `/assets/${removed.id}`);
+  await r.on('PATCH', `/annotations/${note.id}`, { links: [] });
+  const there = async (query) => (await r.get('/export', query)).project.assets.map((a) => [a.id, a.noteId]);
+  for (const query of [FREE, STILL]) assert.equal((await there(query)).length, 4, 'nothing is withdrawn yet');
+  await r.on('PATCH', `/annotations/${note.id}`, { consent: false });
+  for (const query of [FREE, STILL]) {
+    assert.deepEqual(await there(query), [[loose.id, null], [shared.id, null], [other.id, stays.id]], query);
+    for (const file of FILES.filter((f) => !f.startsWith('/traces'))) { const t = await r.text(file, query); for (const gone of [tied.id, 'attic', '77.125', removed.id, 'loft', '33.125']) assert.ok(!t.includes(gone), `${file} ${query} holds ${gone}`); }
+    const { steps } = await r.get('/steps', query);
+    assert.deepEqual(steps.filter((s) => s.kind === 'add').map((s) => s.after?.pos[0] ?? null), [null, 66.125, 55.125, 44.125, null]); assert.deepEqual(steps.find((s) => s.kind === 'end').state.map((x) => x.pos[0]), [66.125, 55.125, 44.125]);
+  }
+  assert.equal((await there()).length, 4);                                       // the full form has them all
+});
+
 test('a header cannot say which form a file is', async () => {
   const r = await room();
   for (const form of ['voice-free', 'everything']) await r.on('POST', '/steps/header', { form, session: 's', wearer: 'Real Person', n: 1, at: 'x', kind: 'end' });
