@@ -463,20 +463,26 @@ test('a server that starts deletes the files of what was removed more than a day
 });
 
 test('while the files of an end are deleted, other steps are answered at once, and their messages come after that of the end', async () => {
-  const r = await room(), socket = io(base, { transports: ['websocket'] }), got = [];
-  try {
-    await new Promise((done) => { socket.on('annotation:all', done); socket.on('connect', () => socket.emit('join', { project: r.id })); });
-    const a = await r.add(1), folder = path.join(dir, 'models', r.id, a.url.split('/')[3]);
-    for (let i = 0; i < 4000; i++) fs.writeFileSync(path.join(folder, `${i}.bin`), '');   // so that deleting it takes a while
-    await r.remove(a.id);
-    socket.on('step', (s) => s.n > 2 && got.push(s.kind));
-    let ended = false; const end = r.on('POST', '/steps', { kind: 'end' }).then(() => { ended = true; });
-    while ((await r.steps()).length < 3) await new Promise((d) => setTimeout(d, 1));
-    await r.on('POST', '/steps', { kind: 'say' });
-    assert.equal(ended, false);
-    await end;
-    for (let i = 0; i < 50 && got.length < 2; i++) await new Promise((d) => setTimeout(d, 20));
-    assert.deepEqual(got, ['end', 'say']);
-    assert.equal(fs.existsSync(folder), false);
-  } finally { socket.close(); }
+  // On a busy machine the files may be gone before the second request is sent, and then a try shows nothing: the next one has
+  // more files. A server that made the second request wait would never answer it first, whatever the number.
+  let meanwhile = false;
+  for (let files = 4000; !meanwhile && files <= 20000; files += 4000) {
+    const r = await room(), socket = io(base, { transports: ['websocket'] }), got = [];
+    try {
+      await new Promise((done) => { socket.on('annotation:all', done); socket.on('connect', () => socket.emit('join', { project: r.id })); });
+      const a = await r.add(1), folder = path.join(dir, 'models', r.id, a.url.split('/')[3]);
+      for (let i = 0; i < files; i++) fs.writeFileSync(path.join(folder, `${i}.bin`), '');   // so that deleting it takes a while
+      await r.remove(a.id);
+      socket.on('step', (s) => s.n > 2 && got.push(s.kind));
+      let ended = false; const end = r.on('POST', '/steps', { kind: 'end' }).then(() => { ended = true; });
+      while ((await r.steps()).length < 3) await new Promise((d) => setTimeout(d, 1));
+      await r.on('POST', '/steps', { kind: 'say' });
+      meanwhile = !ended;
+      await end;
+      for (let i = 0; i < 50 && got.length < 2; i++) await new Promise((d) => setTimeout(d, 20));
+      assert.deepEqual(got, ['end', 'say']);
+      assert.equal(fs.existsSync(folder), false);
+    } finally { socket.close(); }
+  }
+  assert.ok(meanwhile, 'the second step was answered while the files were being deleted');
 });
