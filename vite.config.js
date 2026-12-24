@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import basicSsl from '@vitejs/plugin-basic-ssl';
+import fs from 'node:fs';
 import path from 'node:path';
 
 // WebXR and getUserMedia need a secure context. http://localhost already
@@ -13,12 +14,33 @@ const useHttps = process.env.HTTPS === '1';
 const api = `http://localhost:${process.env.API_PORT || 3000}`;   // the test harness runs a second API on another port
 const port = Number(process.env.VITE_PORT || 5173);
 
+// The only folders the page server hands files out of. Without this list Vite
+// hands out any file below the folder that holds package.json, so anybody who
+// can open the page could also fetch the database and the recordings in data/.
+// It is a list of what is allowed, so a file or folder added later is refused
+// until it is named here. Vite's own refusals (.env files, keys, .git) still
+// apply inside these folders. node_modules is allowed whole: it holds public
+// packages only, and which of their files a page asks for changes with each
+// update. Its real path is there for a checkout whose node_modules is a link.
+const here = import.meta.dirname;
+const real = (p) => (fs.existsSync(p) ? fs.realpathSync.native(p) : p);
+const packages = path.join(here, 'node_modules');
+const served = [path.join(here, 'client'), path.join(here, 'shared'), packages, real(packages)];
+
+// A data folder inside one of those would be handed out, and one inside
+// client/public would be copied into the build, so neither starts.
+const data = real(path.resolve(process.env.GLOSSY_DATA || path.join(here, 'data')));
+const under = (p) => `${p}${path.sep}`.toLowerCase();   // some file systems ignore letter case
+const holder = served.find((dir) => [dir, real(dir)].some((d) => under(data).startsWith(under(d))));
+if (holder) throw new Error(`GLOSSY_DATA is inside ${path.basename(holder)}/, which the page server hands out to anyone who opens the page. Name another folder.`);
+
 export default defineConfig({
-  root: 'client',
+  root: path.join(here, 'client'),
   plugins: useHttps ? [basicSsl()] : [],
   server: {
     port,
     strictPort: true,
+    fs: { allow: served },
     proxy: {
       '/api': { target: api, changeOrigin: true },
       '/audio': { target: api, changeOrigin: true },
@@ -29,6 +51,6 @@ export default defineConfig({
   build: {
     outDir: '../dist',
     emptyOutDir: true,
-    rollupOptions: { input: { room: path.resolve('client/index.html'), review: path.resolve('client/review.html') } },   // the main page and the review page
+    rollupOptions: { input: { room: path.join(here, 'client/index.html'), review: path.join(here, 'client/review.html') } },   // the main page and the review page
   },
 });
