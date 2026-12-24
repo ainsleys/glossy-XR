@@ -248,6 +248,30 @@ test('a sound that is being cut, spoken or transcribed when the project is delet
   assert.equal((await send('GET', `/api/projects/${other}/annotations`))[0].id, note.id);
 });
 
+test('erasing a note while its project is deleted tells the pages nothing about a project or a note that is gone', async () => {
+  const socket = connect(), said = [];
+  for (const kind of ['project:updated', 'annotation:updated']) socket.on(kind, (p) => said.push([kind, p]));
+  for (let i = 0; i < 20; i++) {
+    const id = await newProject('erased and deleted'), p = `/api/projects/${id}`, note = await send('POST', `${p}/annotations`, form(NOTE, sound('a note')));
+    await send('POST', `${p}/annotations`, form({ ...NOTE, parent: note.id }, sound('a reply')));
+    await send('POST', `${p}/assets`, form({ noteId: note.id }, [['model', 'v 0 0 0\n', 'photo.obj']]));
+    const joined = once(socket, 'annotation:all'); socket.emit('join', { project: id }); await joined;
+    const gone = once(socket, 'project:deleted');
+    const [erased, deleted] = await Promise.all([`${p}/annotations/${note.id}`, p].map((url) => fetch(base + url, { method: 'DELETE' }).then((r) => r.status)));
+    assert.ok([204, 404].includes(erased) && deleted === 204, `${erased} ${deleted}`); await gone;
+  }
+  // a reply that is erased at the same moment as its note is gone too, in a project that stays
+  for (let i = 0; i < 20; i++) {
+    const p = `/api/projects/${await newProject('erased together')}`, note = await send('POST', `${p}/annotations`, form(NOTE, sound('a note'))), reply = await send('POST', `${p}/annotations`, form({ ...NOTE, parent: note.id }, sound('a reply')));
+    const joined = once(socket, 'annotation:all'); socket.emit('join', { project: note.project }); await joined;
+    for (const r of await Promise.all([note, reply].map((n) => fetch(`${base}${p}/annotations/${n.id}`, { method: 'DELETE' })))) assert.equal(r.status, 204);
+  }
+  const other = await newProject('still there'), last = until('the last message', () => said.some(([, p]) => p?.id === other));   // messages keep their order, so nothing is on its way after this one
+  await send('PATCH', `/api/projects/${other}`, { name: 'still here' }); await last;
+  assert.deepEqual(said.filter(([, p]) => !p), []);
+  socket.close();
+});
+
 test('when some files cannot be deleted the answer says so, nothing of the project answers, and the next start finishes it', { skip: process.getuid?.() === 0 && 'root can delete everything' }, async () => {
   const mark = 'zebrastuck', id = await newProject(mark), p = `/api/projects/${id}`;
   const asset = await send('POST', `${p}/assets`, form({}, [['model', `# ${mark}\n`, 'a.obj']]));

@@ -693,9 +693,12 @@ app.delete('/api/projects/:id/annotations/:aid', projectOr404, async (req, res) 
   if (!gone) return res.status(404).end();
   await fsp.unlink(path.join(AUDIO_DIR, path.basename(gone.audioUrl))).catch(() => {});
   io.to(req.params.id).emit('annotation:deleted', { id: gone.id });
-  if (gone.untied) io.emit('project:updated', db.projects.get(req.params.id));
-  for (const cid of gone.detached) io.to(req.params.id).emit('annotation:updated', db.annotations.get(req.params.id, cid));   // now roots
-  if (gone.parent) { const p = db.annotations.get(req.params.id, gone.parent); if (p) io.to(req.params.id).emit('annotation:updated', p); }   // one reply fewer
+  const left = db.projects.get(req.params.id);                     // the project, and each note below, may be gone since the file was waited for
+  if (left && gone.untied) io.emit('project:updated', left);
+  for (const id of left ? [...gone.detached, gone.parent] : []) {  // the replies are roots now, and the parent has one reply fewer
+    const a = id && db.annotations.get(req.params.id, id);
+    if (a) io.to(req.params.id).emit('annotation:updated', a);
+  }
   res.status(204).end();
 });
 
