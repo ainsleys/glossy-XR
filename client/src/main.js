@@ -78,7 +78,7 @@ const handsSummary = (h) => h?.frames?.length ? { frames: h.frames.length, ms: h
 // erased from this page. It is a presentation setting, not access control.
 const VISITOR = new URLSearchParams(location.search).get('mode') === 'visitor';
 document.body.classList.toggle('visitor', VISITOR);
-log('session:start', { ua: navigator.userAgent.slice(0, 200), visitor: VISITOR, viewport: [innerWidth, innerHeight], href: location.pathname + location.search });
+log.begin({ visitor: VISITOR });
 const hud = {
   project: $('project'), newProject: $('newProject'), modelInfo: $('modelInfo'),
   author: $('author'), layer: $('layer'), consent: $('consent'), status: $('statusText'), rec: $('rec'), count: $('count'),
