@@ -29,6 +29,7 @@ import { loadModel, SUPPORTED_EXTENSIONS } from './loaders.js';
 import { createFog, clearOfFog } from './fog.js';
 import { createDrawn } from './drawn.js';
 import { createLoadTiming } from './load-timing.js';
+import { createPreparer } from './prepare.js';
 import { WHO } from '../../shared/who.js';
 import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
 import { t, num, plural, LANGS, STRINGS } from '../../shared/strings.js';
@@ -375,6 +376,7 @@ function stepToDraw({ n, item, hides }, p) {
 }
 
 const loadTiming = createLoadTiming({ log });
+const preparer = createPreparer({ renderer, scene, camera });
 
 // Fog over what is changing, raised and lifted from the laptop with the control action `fog` (client/src/fog.js).
 const fog = createFog({
@@ -408,13 +410,18 @@ async function loadAsset(asset, index = loaded.size) {
     });
     timing.loaded(model);
     if (gone()) { timing.drop(); model.dispose(); return; }
-    entry.model = model; noteDrawn(entry);
-    group.add(entry.model.object);
-    if (entry.model.kind === 'mesh' && entry.model.imageMode !== 'sphere') {
+    if (model.kind === 'mesh' && model.imageMode !== 'sphere') {
       let built = 0;
-      entry.model.object.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position && !o.geometry.boundsTree) { o.geometry.computeBoundsTree(); built++; } });
+      model.object.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position && !o.geometry.boundsTree) { o.geometry.computeBoundsTree(); built++; } });
       timing.indexed(built);
     }
+    if (model.kind !== 'splat' && !model.video && model.imageMode !== 'sphere') {   // a splat has a renderer of its own; a video and a panorama are shown as soon as they are loaded
+      await preparer.prepare(model.object, gone);
+      if (gone()) { timing.drop(); model.dispose(); return; }
+      timing.prepared();
+    }
+    entry.model = model; noteDrawn(entry);                  // from here on the page has the model
+    group.add(model.object);
     timing.drawnBy(() => entry.drawnFrame === frames || (entry.model.kind === 'splat' && group.visible));   // splats have a renderer of their own, which tells nobody: the first frame that has them
     applyTransform(entry);
     if (!hasTransform(entry.asset)) {                       // entry.asset, not asset: a position may have arrived while the file loaded
@@ -1131,6 +1138,7 @@ renderer.setAnimationLoop(() => {
   traceTick(performance.now());
   if (stats.due) { const line = stats.take(); if (renderer.xr.isPresenting || noteRunning()) log('stats', { presenting: renderer.xr.isPresenting, recording: recorder.isRecording, ...line, thumb: thumbTrail.left.length ? thumbTrail.left.filter((s, i, a) => i === a.length - 1 || i % Math.max(1, Math.round(a.length / 15)) === 0).map((s) => [Math.round(s[1] * 1000), Math.round(s[2] * 1000)]) : undefined }); }   // thumb: the left thumb tip along / off the index finger, mm, ~15 Hz over the last second, while a hand is seen
 
+  preparer.frame();
   fog.update(dt);
   const frameAt = Math.round(performance.now());                // page time, as the session log has it
   renderer.render(scene, camera);

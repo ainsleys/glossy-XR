@@ -46,6 +46,7 @@ export function createLoadTiming({ log }) {
     const ends = ['video', 'splat'].includes(l.asset.type) || l.kind === 'splat' ? [] : l.fetched.filter((f) => f.encodedBodySize > 0 && f.responseEnd <= l.loaded).map((f) => f.responseEnd);
     if (ends.length) { const last = Math.max(...ends); line.fetch = round(last - l.asked); line.parse = round(l.loaded - last); }
     if (l.index !== undefined) line.index = round(l.index);
+    if (l.prepare !== undefined) line.prepare = round(l.prepare);
     if (l.drawEnd !== undefined) { line.draw = round(l.drawEnd - l.drawStart); line.total = round(l.drawEnd - l.asked); line.gap = round(l.gap); }
     if (sizes.size) line.bytes = [...sizes.values()].reduce((a, b) => a + b, 0);
     log('model:load', { ...line, ...contents(l.object) });
@@ -62,6 +63,8 @@ export function createLoadTiming({ log }) {
         loaded(model) { l.loaded = performance.now(); l.object = model.object; l.kind = model.kind; },
         /** The search structures for aiming are built, `count` of them. */
         indexed(count) { if (count) l.index = performance.now() - l.loaded; },
+        /** The model is ready to be drawn (client/src/prepare.js). */
+        prepared() { l.prepare = performance.now() - l.loaded - (l.index || 0); },
         /** Whether a frame has drawn the model: asked after each rendered frame. */
         drawnBy(test) { l.test = test; },
         drop() { open.delete(l); },
