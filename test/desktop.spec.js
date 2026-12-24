@@ -186,8 +186,10 @@ test('a reply is a clip anchored to another clip', async ({ page, request, brows
   expect((await request.delete(`${API}/api/projects/${project.id}/annotations/${nested.id}`)).status()).toBe(204);
   await expect(page.locator('#annList .badge')).toHaveText(/1/);
   await expect(other.locator('#annList .badge')).toHaveText(/1/);
-  // malformed pose and a bad language code are refused; a region-tagged project language is refused
-  expect((await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, pose: '[{"t":0,"p":[1,2],"q":[0,0,0,1]}]' } })).status()).toBe(400);
+  // a malformed pose costs the note its pose and not the recording; a region-tagged project language is refused
+  const unposed = await (await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, pose: '[{"t":0,"p":[1,2],"q":[0,0,0,1]}]' } })).json();
+  expect(unposed.pose).toEqual([]);
+  expect((await request.delete(`${API}/api/projects/${project.id}/annotations/${unposed.id}`)).status()).toBe(204);
   expect((await request.patch(`${API}/api/projects/${project.id}`, { data: { language: 'tr-TR' } })).status()).toBe(400);
   // erasing the parent keeps the reply, detached as a root at its own anchor
   expect((await request.delete(`${API}/api/projects/${project.id}/annotations/${first.id}`)).status()).toBe(204);

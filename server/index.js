@@ -209,7 +209,8 @@ function validateAnnotation(body, projectId) {
   if ([x, y, z].some(Number.isNaN)) errors.push('anchor x/y/z must be numbers');
   const author = String(body.author || '').trim().slice(0, 120);
   if (!author) errors.push('author is required');
-  const stage = stageOfNew(body, (why) => console.warn(`annotation in project ${projectId}: ${why}`));
+  const say = (why) => console.warn(`annotation in project ${projectId}: ${why}`);   // a part that cannot be used is left out and told here: it must not cost the recording
+  const stage = stageOfNew(body, say);
   const objectId = body.objectId ? String(body.objectId).slice(0, 200) : undefined;
   const onAsset = (id) => (typeof id === 'string' && id && db.assets.getKept(projectId, id) ? id : null);   // the asset a point lies on, when the project has it; also a removed one, which may come back with its notes
   const assetId = onAsset(body.assetId);
@@ -220,14 +221,14 @@ function validateAnnotation(body, projectId) {
   let parent = body.parent ? String(body.parent).slice(0, 80) : null;
   if (parent) {
     const p = db.annotations.get(projectId, parent);
-    if (!p) { errors.push('parent annotation not found'); parent = null; }
+    if (!p) { say(`parent: there is no note ${JSON.stringify(parent)}, and the reply is saved as a note of its own`); parent = null; }   // erased while the reply was made
     else if (p.parent) parent = p.parent;
   }
   let period = null, pose = [];
-  try { period = parsePeriod(body.period) ?? null; } catch { console.warn(`annotation in project ${projectId}: period: it cannot be read, and the note is saved without one`); }   // a label: it must not cost the recording
-  try { pose = parsePose(body.pose); } catch (e) { errors.push('pose: ' + e.message); }
+  try { period = parsePeriod(body.period) ?? null; } catch { say('period: it cannot be read, and the note is saved without one'); }
+  try { pose = parsePose(body.pose); } catch { say('pose: it cannot be read, and the note is saved without one'); }
   let hands = null;
-  try { hands = parseHands(body.hands); } catch (e) { errors.push('hands: ' + e.message); }
+  try { hands = parseHands(body.hands); } catch { say('hands: they cannot be read, and the note is saved without them'); }
   let levels = null;
   try { levels = parseLevels(body.levels); } catch (e) { console.warn(`annotation in project ${projectId}: levels ignored (${e.message})`); }   // a measurement, not the note: a bad value must not cost the recording
   // how a head note's object was chosen (cone: by the cone around the head ray), its size and whether it is background

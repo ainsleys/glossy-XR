@@ -74,6 +74,26 @@ test('a new note is never lost for the form of its period: it is saved without o
   for (const period of ['soon', 5]) { const r = await patch('old1', { period }); assert.equal(r.status, 400); assert.match(r.body.error, /^period: /); }
 });
 
+test('a new note is never lost for its parent, its pose or its hands: it is saved without them, and the server says so', async () => {
+  const pose = [{ t: 0, p: [1, 1.6, 0], q: [0, 0, 0, 1] }], hands = { joints: ['wrist'], rate: 20, frames: [{ t: 0, l: [1, 1, 1], r: null }] };
+  const parent = (await make({})).body; assert.equal((await fetch(`${base}/projects/${pid}/annotations/${parent.id}`, { method: 'DELETE' })).status, 204);
+  const whole = { stage: 'draft', pose: JSON.stringify(pose), hands: JSON.stringify(hands) }, of = (b) => [b.stage, b.parent, b.pose.length, b.poseSource, b.hands?.frames.length ?? null];
+  for (const [sent, want, said] of [
+    [{ parent: parent.id }, ['draft', null, 1, 'desktop', 1], new RegExp(`parent: there is no note "${parent.id}", and the reply is saved as a note of its own`)],
+    ...['[{"t":0,"p":[1,2],"q":[0,0,0,1]}]', '{oops', '5', '[{"p":["a",1,1],"q":[0,0,0,1]}]'].map((pose) => [{ pose }, ['draft', null, 0, null, 1], /pose: it cannot be read, and the note is saved without one/]),
+    ...['{oops', '5', '{"joints":["wrist"]}', '{"joints":["wrist"],"frames":[{"l":[1]}]}'].map((hands) => [{ hands }, ['draft', null, 1, 'desktop', null], /hands: they cannot be read, and the note is saved without them/]),
+  ]) {
+    logged = ''; const { status, body } = await make({ ...whole, ...sent }), what = JSON.stringify(sent);
+    assert.equal(status, 201, what); assert.deepEqual(of(body), want, what); assert.ok(fs.existsSync(path.join(dir, body.audioUrl)), what);
+    assert.deepEqual((await get('/annotations')).find((n) => n.id === body.id), body, what);
+    for (let i = 0; i < 20 && !said.test(logged); i++) await new Promise((d) => setTimeout(d, 25)); assert.match(logged, said, what);
+  }
+  const root = (await make({})).body; assert.equal((await make({ parent: root.id })).body.parent, root.id);         // a parent that is there stays one
+  const sounds = () => fs.readdirSync(path.join(dir, 'audio')).length, was = sounds();
+  for (const bad of [{ x: 'here' }, { author: ' ' }, { consent: 'false' }]) assert.equal((await make(bad)).status, 400, JSON.stringify(bad));   // what a note cannot be without
+  for (let i = 0; i < 40 && sounds() > was; i++) await new Promise((d) => setTimeout(d, 50)); assert.equal(sounds(), was);
+});
+
 test('the page sends a new note\'s stage under the new name', async () => {
   const real = globalThis.fetch; let sent;
   globalThis.fetch = async (_at, o) => { sent = o.body; return new Response('{}', { status: 201 }); };

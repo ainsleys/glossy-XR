@@ -79,12 +79,12 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 
 | Field | Type | Null or absent | Source | Meaning |
 |---|---|---|---|---|
-| `pose` | array | empty array when none | client | The author's head pose over the clip, sampled at 10 Hz, at most 6000 samples. |
+| `pose` | array | empty array when none | client | The author's head pose over the clip, sampled at 10 Hz, at most 6000 samples. When a new note's trace cannot be read, the note is saved without one and the server logs it. |
 | `pose[].t` | integer | never | client | Clip milliseconds. |
 | `pose[].p` | number[3] | never | client | Head position `[x, y, z]`, scene metres. |
 | `pose[].q` | number[4] | never | client | Head orientation `[x, y, z, w]`. |
 | `poseSource` | string | null when `pose` is empty | client | `xr` for a headset pose, `desktop` for the mouse-steered camera. A desktop trace is only where the view was pointed. |
-| `hands` | object | null when no hand was tracked | client, server | Hand joints over the clip, recorded in a headset with hand tracking. Short gaps are filled by the server at save time (`shared/hands-fill.js`). |
+| `hands` | object | null when no hand was tracked | client, server | Hand joints over the clip, recorded in a headset with hand tracking. Short gaps are filled by the server at save time (`shared/hands-fill.js`). When a new note's trace cannot be read, the note is saved without one and the server logs it. |
 | `hands.joints` | string[] | never | client | Joint names, at most 25, in the order of the per-frame arrays. |
 | `hands.rate` | integer | never | client | Sampling rate in Hz (1 to 120, default 20). |
 | `hands.frames` | array | never | client, server | One entry per sample, at most 2400. |
@@ -103,7 +103,7 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 
 | Field | Type | Null or absent | Source | Meaning |
 |---|---|---|---|---|
-| `parent` | string | null for a root clip | client | The id of the clip this one replies to, in the same project. Replies are one level deep: a reply to a reply is attached to the original. Erasing a parent sets its replies' `parent` to null. |
+| `parent` | string | null for a root clip | client | The id of the clip this one replies to, in the same project. Replies are one level deep: a reply to a reply is attached to the original. Erasing a parent sets its replies' `parent` to null. A reply that arrives after its parent was erased is saved with `parent: null`, as a note of its own, and the server logs it. |
 | `replies` | integer | never | server | How many clips reply to this one. Computed on every read, not stored. |
 | `mode` | string | never | client | `interview` for an answer to a scripted question, otherwise `walk`. |
 | `prompt` | string | null when the client sent none | client | The question the clip answers, up to 500 characters. The server stores whatever the client sends whatever the `mode`; only the client ties a prompt to interview mode. |
