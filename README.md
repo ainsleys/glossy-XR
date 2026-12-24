@@ -82,7 +82,7 @@ Every field, with its type, when it can be null or absent, and who sets it, is i
 
 `GET /api/projects/:id/export` returns the project and its contributions; `GET /api/export` returns every project the same way. Each contribution is the annotation record with its attribution, timestamp, place, period, transcript and word timings, pose, gesture and links, so a set can be reviewed, filtered by period or mapped to another schema without the viewer; [docs/SCHEMA.md](docs/SCHEMA.md#native-export) lists every field and how a contribution differs from the record. Erasing a clip removes the row, the audio file and the derived data, and the export no longer contains it.
 
-`?voice=0` on an export gives a form for publishing without the voice: no address of a recording, no loudness, a code (`P1`, `P2`) for each person, and nothing that was withdrawn. The words stay, and the option does not read them, so read them for names first. The session log, the steps, the chat and the labels have the same option; [docs/SCHEMA.md](docs/SCHEMA.md#voice-free-form) says what it changes at each address.
+`?voice=0` on an export gives a form for publishing without the voice: no address of a recording, no loudness, a code (`P1`, `P2`) for each person, and nothing that was withdrawn. The words stay, and the option does not read them, so read them for names first. `?voice=0&movement=0` also leaves out everything that records how a body moved: the path of the head, the hands, the thumbs and pinches in the log. A note keeps its place. The session log, the steps, the chat and the labels have the same options; [docs/SCHEMA.md](docs/SCHEMA.md#voice-free-form) says what they change at each address.
 
 ### Standard export (Europeana Data Model)
 
@@ -301,7 +301,7 @@ The fake microphone loops its WAV and a clip can start anywhere in it, so `node 
 | POST | `/api/projects/:id/annotations/:aid/transcribe` | re-run speech-to-text for one clip (202); optional `{language}` sets the clip's language first |
 | GET | `/api/projects/:id/export`, `/api/export` | JSON export, schema `glossy-xr/project/0.4`: project plus `contributions[]` |
 | GET | `/api/projects/:id/export?format=edm` | the same contributions as Europeana Data Model records, JSON-LD |
-| GET | `…?voice=0` | the voice-free form of `export`, `events`, `sessions`, `steps`, `steps.jsonl`, `chat` and `proposals/labels`; any other address answers 400 |
+| GET | `…?voice=0`, `…?voice=0&movement=0` | the form without the voice, and the one without voice and movement, of `export`, `events`, `sessions`, `steps`, `steps.jsonl`, `chat` and `proposals/labels`; any other address answers 400 |
 | GET / POST | `/api/projects/:id/proposals` | list with reviews, `?session=`, `?state=`; load a proposals file · `GET …/proposals/files`, `/stats`, `/labels` (JSON lines) |
 | PATCH | `/api/projects/:id/proposals/:pid` | review: `{action, rev, target?, object?, text?, kind?, keep?, asset?, relation?, by?, opened_at?, seconds?, shown_first?, order?}` with `action` `accept`, `edit`, `reject` or `reopen`; `rev` is the counter from the list, and an old one gives 409 · `GET …/:pid/audio` is its stretch of the session recording |
 | POST | `/api/projects/:id/events` | session log batch `{session, events:[{t, at, kind, data}]}` (max 500 per post, data ≤ 4 KB) |

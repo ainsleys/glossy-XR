@@ -348,9 +348,17 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 
 ## Voice-free form
 
-`?voice=0` asks for a file without the voice, for publishing: no recording, no loudness, no names. The words stay.
+The server gives its files out in three forms, each with less in it than the one before:
 
-`GET /api/projects/:id/export?voice=0` is such a file. So are the other addresses in the table. Any other `/api` address answers `voice=0` with 400, and so does any other value of `voice`, so that nobody takes the full form for the voice-free one. Without the option every address answers as described elsewhere in this document.
+| Query | `form` at the head | What the file holds |
+|---|---|---|
+| none | absent | Everything, as the rest of this document describes it. |
+| `?voice=0` | `voice-free` | No recording, no loudness, no names, nothing withdrawn. The words stay, and so does the movement of the head and the hands. |
+| `?voice=0&movement=0` | `voice-and-movement-free` | As `voice=0`, and nothing that records how a body moved. |
+
+The samples of a head and of hands can point to a person, as a voice can. `movement=0` alone answers 400: a file with the voice and without the movement would look safer than it is, and the query is to say in full what is missing. What follows holds for both forms; "Without movement", below, says what the second one adds.
+
+`GET /api/projects/:id/export?voice=0` is such a file. So are the other addresses in the table. Any other `/api` address answers `voice=0` with 400, and so does any other value of `voice`, so that nobody takes a fuller form for one of these. Without the option every address answers as described elsewhere in this document.
 
 **What is left out everywhere.** The address and the file name of every recording: of a note, a reply, a whole session, a remark's clip, a spoken message and a spoken answer. A link to a sound file goes too. In a text that is not somebody's words, such as an error message, `(recording)` stands in the place of an address. The loudness: `levels`, and any key named `audio`, `audioUrl`, `clip`, `level`, `loudness` or `rms` in what a page or a program sent.
 
@@ -358,25 +366,25 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 
 **Withdrawn consent.** A note whose consent was withdrawn is left out, as in the EDM serialisation, and a reply to it has `parent: null`. The lines of the session log that hold its id are left out. A remark is read from the recording of a whole session, so it may hold the words of a withdrawn note, and the server cannot tell which one does. So every proposal and label of the session in which that note was saved is left out, and every one of the project when the session log does not say which session it was. `withheldForConsent` and `proposalsWithheld` count what is missing. The chat and the steps are not notes and stay.
 
-**What the option does not do.** It does not read the words: transcripts, their word lists, corrected texts, chat messages, questions. Words can name people, the speaker included. Read them before publishing. The movement of the head and the hands stays, and so do the times, the length of a clip and the pauses between its words. A video in the room stays by its address, whatever its sound holds. The id of a note is also the name of its recording on the server, without the ending, and `edm:isShownAt` opens the note's page. The file holds no voice, but a reader who can reach the server can still get one there.
+**What the option does not do.** It does not read the words: transcripts, their word lists, corrected texts, chat messages, questions. Words can name people, the speaker included. Read them before publishing. With `voice=0` alone the movement of the head and the hands stays. In both forms so do the times, the length of a clip and the pauses between its words. A video in the room stays by its address, whatever its sound holds. The id of a note is also the name of its recording on the server, without the ending, and `edm:isShownAt` opens the note's page. The file holds no voice, but a reader who can reach the server can still get one there.
 
 | Address, each with `voice=0` | What the option changes there |
 |---|---|
-| `/api/projects/:id/export`, `/api/export` | A contribution has no `audio` and no `levels`. A proposal has no `audio` and no `clip`. The file name ends in `.voice-free.json`. |
-| `/api/projects/:id/export?format=edm` | No web resource for a recording and no `edm:isShownBy` on a contribution. Its `edm:type` is `TEXT`, and the provenance sentence is on the contribution (`dcterms:provenance`). `glossy:form` is on the project node, the first of the graph. `glossy:nativeRecord` leads to the voice-free export. |
+| `/api/projects/:id/export`, `/api/export` | A contribution has no `audio` and no `levels`. A proposal has no `audio` and no `clip`. The file name ends in `.voice-free.json` or `.voice-and-movement-free.json`. |
+| `/api/projects/:id/export?format=edm` | No web resource for a recording and no `edm:isShownBy` on a contribution. Its `edm:type` is `TEXT`, and the provenance sentence is on the contribution (`dcterms:provenance`). `glossy:form` is on the project node, the first of the graph. `glossy:nativeRecord` leads to the native export in the same form. |
 | `/api/projects/:id/events`, with or without `format=ndjson` | No `session:voice-sample` events, no `level` in `stats`. As JSON the list is under `events`. |
 | `/api/projects/:id/sessions` | The page's address without the name. The list is under `sessions`. |
 | `/api/projects/:id/steps`, `/api/projects/:id/steps.jsonl` | Names and recordings in what a program sent. In `steps.jsonl` the session's header is the first line and has `form` as its first key. |
 | `/api/projects/:id/chat` | No `audioUrl`. The list is under `messages`. |
 | `/api/projects/:id/proposals/labels` | A code as `reviewer`. |
-| `/api/projects/:id/traces`, `/api/projects/:id/traces/:session` | Nothing: a trace that the page wrote has no voice and no name in it. |
+| `/api/projects/:id/traces`, `/api/projects/:id/traces/:session` | With `voice=0` nothing: a trace that the page wrote has no voice and no name in it. With `movement=0` the answer is 400: a trace is nothing but movement. |
 
-The head of a file says that it is the voice-free form. It is the first keys of a JSON file, and a line of its own before the others in the log and the labels as JSON lines.
+The head of a file says which form it is. It is the first keys of a JSON file, and a line of its own before the others in the log and the labels as JSON lines.
 
 | Field | Type | Null or absent | Meaning |
 |---|---|---|---|
-| `form` | string | never | `voice-free`. |
-| `schema` | string | absent in `steps.jsonl` and EDM | `glossy-xr/<what>/voice-free/0.1`, where `<what>` is `project`, `all`, `events`, `sessions`, `steps`, `chat` or `labels`. |
+| `form` | string | never | `voice-free` or `voice-and-movement-free`. |
+| `schema` | string | absent in `steps.jsonl` and EDM | `glossy-xr/<what>/<form>/0.1`, where `<what>` is `project`, `all`, `events`, `sessions`, `steps`, `chat` or `labels`. |
 | `exportedAt` | string | absent in `steps.jsonl` and EDM | ISO 8601. |
 | `project` | string | absent in `steps.jsonl`, EDM and the file of all projects | The project's id. In the native export of one project it is the project's record. |
 | `withheldForConsent` | integer | only in the native export, for each project | How many notes were left out. |
@@ -393,6 +401,59 @@ A contribution in the voice-free form has every field of the table under "Native
 | `levels.mean` | As `levels`. |
 | `levels.peak` | As `levels`. |
 | `levels.floor` | As `levels`. |
+
+### Without movement
+
+`movement=0` works by a list of what may stay. The samples of a body can come under any key, so an event, a key of a remark or a key of a step that is not on the list is left out, also one that a page or a program adds later. The lists are at the top of `server/voice-free.js`.
+
+**The line.** Where a note is stays, because a note without a place is not a note: `anchor.x`, `.y`, `.z`, the object and the asset, their size, and `anchor.by`. The place of a note is often the point at which the head or the hand pointed. The point is kept. The ray, the head's place and the angles are not in the file. No direction is kept: the scene draws a note from its place alone. That something happened, and when, stays. How a hand or a head did it goes. So the time and the source of a recording stay (`source: "pinch"` says how it was begun), and the pinch itself, with its hand and its length, goes.
+
+| Where movement is stored | What `movement=0` does |
+|---|---|
+| A note: the head's path (`pose`), the hands (`hands`), the place before the words moved it (`anchor.original`) | Left out, as listed below. |
+| EDM | No `glossy:gesture`. The provenance sentence says that the movement is left out, and no longer whether a headset was worn. |
+| A session's trace | 400, the list of traces too. |
+| The session log: `input:*` (swipes, held thumbs, selections, hands coming and going), `move`, `pinch`, `record:start-unseen` | The events are left out, and so is any kind that is not on the list. |
+| The session log: the other events | Listed keys with single values only. Gone are `thumb` and `hands` in `stats`, `hands` and `about` (where the head rested) in `record:end`, `placementMs`, the arguments of `control`, and the numbers in `setting`, such as the waiting times of the thumb. |
+| Steps: `knew`, any other key of a program's own, the header | Left out; the header keeps `session`. The place, turn and size of the room's things stay, and so does `t`, the time at which a page drew a change: it tells what the page did, not the wearer. |
+| Proposals: keys that this document does not name | Left out. Of `madeBy` only texts and yes-or-no values stay. |
+| The project's script | Texts and yes-or-no values stay. |
+| The chat, the labels, the list of sessions | They hold no movement. Nothing changes. |
+
+### Left out without movement
+
+A contribution in the form without movement has every field that the voice-free form has but these.
+
+| Field | Why |
+|---|---|
+| `anchor.original` | Where the head pointed, or the hand, before the words moved the note. `anchor.x`, `.y` and `.z` stay. |
+| `anchor.original.x` | As `anchor.original`. |
+| `anchor.original.y` | As `anchor.original`. |
+| `anchor.original.z` | As `anchor.original`. |
+| `anchor.original.objectId` | As `anchor.original`. |
+| `anchor.original.by` | As `anchor.original`. |
+| `anchor.original.size` | As `anchor.original`. |
+| `anchor.original.background` | As `anchor.original`. |
+| `anchor.original.assetId` | As `anchor.original`. |
+| `pose` | The path of the head. |
+| `pose[].t` | As `pose`. |
+| `pose[].p` | As `pose`. |
+| `pose[].q` | As `pose`. |
+| `poseSource` | Says what `pose` is. |
+| `hands` | The joints of both hands. |
+| `hands.joints` | As `hands`. |
+| `hands.rate` | As `hands`. |
+| `hands.frames` | As `hands`. |
+| `hands.frames[].t` | As `hands`. |
+| `hands.frames[].l` | As `hands`. |
+| `hands.frames[].r` | As `hands`. |
+| `hands.frames[].lf` | As `hands`. |
+| `hands.frames[].rf` | As `hands`. |
+| `hands.filled` | As `hands`. |
+| `hands.filled.l` | As `hands`. |
+| `hands.filled.r` | As `hands`. |
+| `hands.filled.gaps` | As `hands`. |
+| `hands.filled.maxGapMs` | As `hands`. |
 
 ## EDM serialisation
 
@@ -534,7 +595,7 @@ No versioning rule has been written down before; this section records the practi
 
 ## Field list
 
-The names this document describes, checked against the code by `test/unit/schema.test.mjs`: `record` against the records `GET /api/projects/:id/annotations` returns, `contribution` against the contributions in `GET /api/projects/:id/export`, `context` against the `@context` keys of `toEdm()`, `project` against `GET /api/projects/:id` and `GET /api/projects` together (without the embedded assets, and only the top level of `script`), `asset` against `GET /api/projects/:id/assets`, `step` and `state` against the steps of a short session, `chat` against `GET /api/projects/:id/chat`, `voiceFreeHead` against the heads of the voice-free export and labels, and `voiceFreeLeftOut` against the difference between a contribution with and without `voice=0`. Every name here is a row in a table headed `Field` in its section, and every row of those tables is a name here.
+The names this document describes, checked against the code by `test/unit/schema.test.mjs`: `record` against the records `GET /api/projects/:id/annotations` returns, `contribution` against the contributions in `GET /api/projects/:id/export`, `context` against the `@context` keys of `toEdm()`, `project` against `GET /api/projects/:id` and `GET /api/projects` together (without the embedded assets, and only the top level of `script`), `asset` against `GET /api/projects/:id/assets`, `step` and `state` against the steps of a short session, `chat` against `GET /api/projects/:id/chat`, `voiceFreeHead` against the heads of the voice-free export and labels, and `voiceFreeLeftOut` against the difference between a contribution with and without `voice=0`, and `movementLeftOut` against what `movement=0` takes away beyond that. Every name here is a row in a table headed `Field` in its section, and every row of those tables is a name here.
 
 ```json
 {
@@ -604,6 +665,12 @@ The names this document describes, checked against the code by `test/unit/schema
   ],
   "voiceFreeLeftOut": [
     "audio", "levels", "levels.mean", "levels.peak", "levels.floor"
+  ],
+  "movementLeftOut": [
+    "anchor.original", "anchor.original.x", "anchor.original.y", "anchor.original.z", "anchor.original.objectId", "anchor.original.by", "anchor.original.size", "anchor.original.background",
+    "anchor.original.assetId", "pose", "pose[].t", "pose[].p", "pose[].q", "poseSource", "hands", "hands.joints",
+    "hands.rate", "hands.frames", "hands.frames[].t", "hands.frames[].l", "hands.frames[].r", "hands.frames[].lf", "hands.frames[].rf", "hands.filled",
+    "hands.filled.l", "hands.filled.r", "hands.filled.gaps", "hands.filled.maxGapMs"
   ]
 }
 ```
