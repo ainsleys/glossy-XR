@@ -56,7 +56,7 @@ test('a page that gets no frames does not wait for them; when they come back it 
   await frame();
   const a = state(p.prepare(model([texture('a1'), texture('a2')]), () => false));
   t.mock.timers.tick(900); await settle(); assert.deepEqual(did, []);
-  t.mock.timers.tick(200); await settle();
+  t.mock.timers.tick(100); t.mock.timers.tick(100); await settle();
   assert.deepEqual(did, ['programs', 'a1', 'a2']); assert.equal(a.done, true);
   p.prepare(model([texture('b1'), texture('b2')]), () => false); await settle();   // still no frame: at once
   assert.deepEqual(did.splice(0).slice(3), ['programs', 'b1', 'b2']);
@@ -64,6 +64,18 @@ test('a page that gets no frames does not wait for them; when they come back it 
   p.prepare(model([texture('c1'), texture('c2')]), () => false);
   for (let i = 0; i < 3; i++) await frame();
   assert.deepEqual(frames, [['programs'], ['c1'], ['c2']]);
+});
+
+test('a page that was only busy does not hand everything over at once: its next frame comes just after the timer', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { p, did, frames, frame } = setup();
+  const both = ['a', 'b'].map((n) => state(p.prepare(model([texture(n + '1'), texture(n + '2')]), () => false)));
+  await frame(); await frame();                             // the programs of both; four textures wait
+  t.mock.timers.tick(1000); await settle();                 // the timer runs before the frame does
+  assert.deepEqual(did, []);
+  for (let i = 0; i < 4; i++) { await frame(); t.mock.timers.tick(100); await settle(); }   // the 100 ms from then must not run on
+  assert.deepEqual(frames.map((f) => f.length), [1, 1, 1, 1, 1, 1]);
+  assert.ok(both.every((m) => m.done));
 });
 
 test('programs that never report ready hold a model back for five seconds at most, and a failure not at all', async (t) => {

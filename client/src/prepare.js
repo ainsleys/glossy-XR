@@ -5,6 +5,7 @@
 // being prepared. Until then the page treats the model as one whose file is still loading.
 
 const STILL_MS = 1000;             // no frame for this long (a tab in the background): nobody sees a picture stand still, so nothing waits for frames
+const LAST_CHANCE_MS = 100;        // but a page that was busy for that long has its next frame about to come: it gets this much more time
 const PROGRAMS_MS = 5000;          // programs that take longer than this: the model is shown all the same, and the frame waits for them as it would without this file
 
 /** The textures of an object that have their picture. An OBJ's come later, and are handed over by the frame that needs them. */
@@ -23,9 +24,10 @@ export function createPreparer({ renderer, scene, camera }) {
   const turns = [];                // work that waits for a frame of its own
   let timer = null, still = false;
 
+  function stopWaiting() { still = true; while (turns.length) turns.shift()(); }
   function watch() {
     clearTimeout(timer); timer = null;
-    if (turns.length) timer = setTimeout(() => { still = true; while (turns.length) turns.shift()(); }, STILL_MS);
+    if (turns.length) timer = setTimeout(() => { timer = setTimeout(stopWaiting, LAST_CHANCE_MS); }, STILL_MS);
   }
   const turn = (work) => new Promise((done) => {
     const go = () => { try { done(work()); } catch (e) { console.warn('model not prepared', e); done(); } };   // what could not be done ahead is left to the first frame
