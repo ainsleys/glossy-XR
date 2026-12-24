@@ -454,6 +454,8 @@ An image goes by its id. The review page names a photograph that is attached to 
 
 An address or a file name of one of the server's own recordings is no word: in all of these `(recording)` takes its place. The name of another sound file, or of an address elsewhere, stays in words as somebody typed it. A key called `text`, `transcript`, `words`, `w` or `prompt` in what a page or a program sent, such as a step's `text`, a header's `prompt` or the `text` in a logged `control`, counts as words too: names in it stay.
 
+The id of a withdrawn or an erased note, or of a thing that is left out with one, becomes `(withdrawn)` where somebody wrote it into a text: in the names, periods and descriptions of time layers and perspectives, in the texts under the keys just named, and in every text outside words. In a transcript, a corrected text, a chat message and a question it stays.
+
 **Limits of replacing a name inside a text.** Outside words the option looks for letters, not for a person:
 
 - A known name inside a longer one is replaced alone. When only "Ann" is known, "Ann Smith" becomes "P1 Smith", which ties the code to a surname.

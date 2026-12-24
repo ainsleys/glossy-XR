@@ -147,3 +147,24 @@ test('EDM: every key of the file expands to an address by the rule of JSON-LD 1.
   const plain = { ...edms[0]['@context'], glossy: 'https://github.com/ainsleys/glossy-XR#glossy-' };        // the check sees the fault it is for
   assert.ok(bareKeys(edms[0]['@graph'], [plain]).has('glossy:stage')); assert.ok(!bareKeys(edms[0]['@graph'], [plain]).has('glossy:timeLayer'));
 });
+
+test('no text of a time layer or a perspective takes the address of a recording or a withdrawn note\'s id out, at either level and in any export; a name in it stays', async () => {
+  const send = async (method, at, body) => { const r = await fetch(`${base}/api/projects${at}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); assert.ok(r.ok, `${method} ${at} ${r.status}`); return r.json(); };
+  const p = (await send('POST', '', { name: 'texts' })).id;
+  const note = async (author) => { const fd = new FormData(); fd.append('audio', new Blob([new Uint8Array(64)], { type: 'audio/webm' }), 'c.webm'); for (const [k, v] of Object.entries({ x: 0, y: 1, z: 0, author, consent: 'true' })) fd.append(k, String(v)); return (await fetch(`${base}/api/projects/${p}/annotations`, { method: 'POST', body: fd })).json(); };
+  const gone = await note('Wil Drawn'), stays = await note('Ada Quill'), said = (k) => `Ada Quill ${k} ${gone.audioUrl} ${gone.id.slice(0, 36)}`;
+  const layer = await send('POST', `/${p}/time-layers`, { name: said('name'), names: { tr: said('tr'), en: `Ada Quill, ${stays.audioUrl}` }, period: { from: gone.audioUrl.slice(0, 60), to: '1960', label: `Ada ${gone.id}` } });
+  const view = await send('POST', `/${p}/perspectives`, { name: said('name'), names: { tr: said('tr') }, description: said('description') });
+  await send('PATCH', `/${p}/annotations/${gone.id}`, { consent: false });
+  const clean = (k) => `Ada Quill ${k} (recording) (withdrawn)`;
+  for (const f of FORMS.slice(1)) {
+    const doc = await get(`/projects/${p}/export?${f}`), all = (await get(`/export?${f}`)).projects.find((x) => x.project.id === p), edm = await get(`/projects/${p}/export?format=edm&${f}`);
+    for (const project of [doc.project, all.project]) {
+      assert.deepEqual(project.timeLayers, [{ ...layer, name: clean('name'), names: { tr: clean('tr'), en: 'Ada Quill, (recording)' }, period: { from: '(recording)', to: '1960', label: 'Ada (withdrawn)' } }], f);
+      assert.deepEqual(project.perspectives, [{ ...view, name: clean('name'), names: { tr: clean('tr') }, description: clean('description') }], f);
+    }
+    for (const file of [doc, all, edm]) { const t = JSON.stringify(file); assert.ok(!t.includes('/audio/') && !t.includes(gone.id), f); }
+    assert.ok(JSON.stringify(edm).includes(clean('description')) && JSON.stringify(edm).includes(clean('tr')));
+  }
+  const full = (await get(`/projects/${p}/export`)).project; assert.deepEqual([full.timeLayers, full.perspectives], [[layer], [view]]);   // the full form has them as they were written
+});

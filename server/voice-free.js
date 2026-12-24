@@ -224,10 +224,13 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
 
   /** Of an asset's options, the one that the server knows. */
   const options = (o) => (['plane', 'sphere'].includes(o?.mode) ? { mode: o.mode } : {});
-  // Time layers and perspectives. Their texts are the project's own content, like the words of a note: nothing here reads them for names.
+  // Time layers and perspectives. Their texts are the project's own content, like the words of a note: no name is looked for in
+  // them. An address of a recording goes, and so does the id of a withdrawn note, as in every text that somebody wrote.
+  const groupText = (v) => { const s = words(v); return goneId && typeof s === 'string' ? s.replace(goneId, '(withdrawn)') : s; };
+  const groupTexts = (o) => (isObject(o) ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, groupText(v)])) : o);
   const idList = (v) => v === null || (Array.isArray(v) && v.every((id) => typeof id === 'string'));
   const orNull = (v) => v === null || isObject(v);
-  const group = (g) => { const kept = only(g, OF_GROUP, { names: orNull, period: orNull }); return { ...kept, names: plain(kept.names), ...('period' in kept ? { period: only(kept.period, OF_PERIOD) } : {}) }; };
+  const group = (g) => { const kept = only(g, OF_GROUP, { names: orNull, period: orNull }); return { ...kept, name: groupText(kept.name), names: groupTexts(plain(kept.names)), ...('period' in kept ? { period: groupTexts(only(kept.period, OF_PERIOD)) } : {}), ...('description' in kept ? { description: groupText(kept.description) } : {}) }; };
   /** The two lists of ids that a note or a state of an asset has. */
   const groupIds = (o) => Object.fromEntries(['timeLayers', 'perspectives'].filter((k) => idList(o[k])).map((k) => [k, o[k] && o[k].map(ident)]));
   const givenIds = new Set(notes.filter((n) => n.consent).map((n) => n.id));
