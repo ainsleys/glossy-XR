@@ -43,6 +43,7 @@
 // provenance is on the contribution. Notes without samples of head and hands are said to have none. The caller passes records whose names are codes already (server/voice-free.js).
 
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 const CONTEXT = {
   dc: 'http://purl.org/dc/elements/1.1/',
@@ -107,13 +108,13 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
   const ids = new Set(included.map((a) => a.id));
   const graph = [];
 
-  // one edm:TimeSpan per distinct period
+  // one edm:TimeSpan per distinct period; its address is made from the period's text, so it stays when other notes come or go
   const spans = new Map();
   const spanFor = (period) => {
     if (!period || !(period.from || period.to || period.label)) return null;
     const key = JSON.stringify([period.from || '', period.to || '', period.label || '']);
     if (!spans.has(key)) {
-      const node = { '@id': abs(`/api/projects/${pid}/export#timespan-${spans.size + 1}`), '@type': 'edm:TimeSpan', 'skos:prefLabel': period.label || [period.from, period.to].filter(Boolean).join('–') };
+      const node = { '@id': abs(`/api/projects/${pid}/export#timespan-${createHash('sha256').update(key).digest('hex').slice(0, 16)}`), '@type': 'edm:TimeSpan', 'skos:prefLabel': period.label || [period.from, period.to].filter(Boolean).join('–') };
       spans.set(key, Object.assign(node, spanTimes(period)));
     }
     return spans.get(key)['@id'];

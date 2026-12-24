@@ -33,3 +33,12 @@ test('the kind of a model, a photograph or a linked picture is dc:type; edm:type
   assert.deepEqual(graph.filter((n) => n['@type'] === 'edm:WebResource').map((n) => [n['@id'].split('/').pop(), n['dc:type']]), [['room.glb', '3D'], ['wall.jpg', 'IMAGE'], ['film.mp4', 'VIDEO'], ['a.webm', undefined], ['loom.png', 'IMAGE'], ['', undefined]]);
   assert.deepEqual(graph.filter((n) => 'edm:type' in n).map((n) => [n['@type'], n['edm:type']]), [['edm:ProvidedCHO', '3D'], ['edm:ProvidedCHO', 'SOUND']]);
 });
+
+test('a period keeps its address in every export, whatever notes come before it, and two periods never share one', () => {
+  const fifties = { from: '1950', to: '1959' }, mill = { label: 'the mill years' }, a = note('a', { period: fifties }), b = note('b', { period: mill }), c = note('c', { period: { ...mill } });
+  const at = (notes, id) => graphOf(notes).find((n) => n['@id'].endsWith(`/annotations/${id}`))['dcterms:temporal'];
+  assert.match(at([a, b], 'b'), /^http:\/\/h\/api\/projects\/p1\/export#timespan-[0-9a-f]{16}$/);
+  assert.equal(at([a, b], 'b'), at([a, b], 'b')); assert.equal(at([a, b], 'b'), at([b], 'b')); assert.equal(at([note('new', { period: { from: '1900' } }), a, b, c], 'a'), at([a], 'a')); assert.equal(at([a, b, c], 'c'), at([b], 'b'));
+  const every = [fifties, mill, { from: '1950' }, { to: '1950' }, { label: '1950' }, { from: '1950', label: '1959' }].map((period) => at([note('x', { period })], 'x'));
+  assert.equal(new Set(every).size, every.length); assert.equal(graphOf([a, b, c]).filter((n) => n['@type'] === 'edm:TimeSpan').length, 2);
+});
