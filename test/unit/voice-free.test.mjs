@@ -204,11 +204,17 @@ test('without movement the log, the steps, the chat and the labels keep what was
   assert.deepEqual(still('chat').messages, free('chat').messages); assert.deepEqual(lines(files.labels.still.text).slice(1), lines(files.labels.free.text).slice(1)); assert.deepEqual(still('sessions').sessions, free('sessions').sessions);
 });
 
+const src = path.join(ROOT, 'client/src'), kinds = new Set(fs.readdirSync(src).filter((f) => f.endsWith('.js')).flatMap((f) => [...fs.readFileSync(path.join(src, f), 'utf8').matchAll(/\blog\('([a-z:-]+)'/g)].map((m) => m[1])));
 test('every kind the page logs is either listed as no movement or named here as one', () => {
-  const src = path.join(ROOT, 'client/src'), kinds = new Set(fs.readdirSync(src).filter((f) => f.endsWith('.js')).flatMap((f) => [...fs.readFileSync(path.join(src, f), 'utf8').matchAll(/\blog\('([a-z:-]+)'/g)].map((m) => m[1])));
   const vf = createVoiceFree({ notes: [], still: true }), gone = [...kinds].filter((kind) => !vf.events([{ kind, data: null }]).length).sort();
   assert.ok(kinds.size > 40);
-  assert.deepEqual(gone, ['input:connected', 'input:disconnected', 'input:hold', 'input:ignored', 'input:microgesture', 'input:select', 'input:thumb', 'move', 'pinch', 'record:late-start', 'record:start-unseen', 'session:voice-sample']);
+  assert.deepEqual(gone, ['input:connected', 'input:disconnected', 'input:hold', 'input:ignored', 'input:microgesture', 'input:select', 'input:thumb', 'move', 'pinch', 'record:start-unseen', 'session:voice-sample']);
+});
+
+test('a kind that the page logs stays whole, also when people are called like the words in it', () => {
+  const notes = [...new Set([...kinds].flatMap((kind) => kind.split(/[:-]/)))].map((author, i) => ({ id: `n${i}`, project: 'p', author, consent: true, createdAt: '2030-01-01T00:00:00.000Z' }));
+  const vf = createVoiceFree({ notes }), told = [...kinds].filter((kind) => kind !== 'session:voice-sample');   // that one goes with the voice
+  assert.deepEqual(vf.events(told.map((kind) => ({ kind, data: null }))).map((e) => e.kind), told);
 });
 
 test('no voice-free file holds an address of a recording, a loudness, a name or a withdrawn note', () => {

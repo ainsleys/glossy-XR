@@ -28,7 +28,7 @@ const OF_EVENT = {
   'model:load': keys('asset type fetch parse index draw total gap bytes vertices triangles meshes textures texture_max'),
   'fog:timeout': ['id'], 'fog:refused': keys('id why'), 'fog:splats': ['covered'], error: keys('message source'), 'consent:reset': ['project'],
   'mic:ready': ['via'], 'mic:error': ['error'], 'mic:ended': ['recording'], 'mic:settings': keys('echoCancellation noiseSuppression autoGainControl channelCount sampleRate labelKind agc'),
-  'record:start': keys('source question layer presenting'), 'record:blocked': keys('reason via error'), 'record:end': keys('reason source durationMs'),
+  'record:start': keys('source question layer presenting'), 'record:late-start': ['source'], 'record:blocked': keys('reason via error'), 'record:end': keys('reason source durationMs'),
   'record:saved': keys('id source durationMs quiet objectId reply question'), 'record:discarded': keys('reason source durationMs error'),
   'session-audio:start': keys('part t0 mime'), 'session-audio:lost': keys('part seq error'), 'transcribe:fallback': keys('id from to reason error'),
   'chat:open': [], 'chat:listen': ['via'], 'chat:sent': keys('id ms'), 'chat:received': ['id'], 'chat:discarded': keys('reason ms'), 'chat:cap': ['ms'],
