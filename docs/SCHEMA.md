@@ -233,7 +233,7 @@ The empty list and `null` are two stored values. They stay two in the routes, in
 
 After each change the pages of the project get the socket message `timeLayers:updated` or `perspectives:updated`, `{project, timeLayers}` or `{project, perspectives}`, with the whole list. A change moves the project's `updatedAt`.
 
-**What is refused.** With 400: a field of another type, an empty name, a name over 120 characters, more than 20 languages, a language that is no ISO 639 code of two or three small letters, a description over 2000 characters, a `sort` that is no whole number. A project may have at most 200 time layers and 200 perspectives, and a thing may belong to at most 50 of each.
+**What is refused.** With 400: a field of another type, an empty name, a name over 120 characters, more than 20 languages, a language that is no ISO 639 code of two or three small letters, a description over 2000 characters, a `sort` that is no whole number or over 1,000,000,000 either way. A project may have at most 200 time layers and 200 perspectives, and a thing may belong to at most 50 of each.
 
 **An id that the project does not have.** An upload of an asset, a change of an asset and a change of a note are refused with 400, and nothing is stored. A new note is saved without that id, and the server logs it, because a recording must not be lost for a label. When no id is left, the note gets `null` and not `[]`: nobody said "always". An undo that goes back to a layer or a perspective that was deleted since does the same.
 

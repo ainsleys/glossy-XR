@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 export class LayerError extends Error { constructor(message, status = 400) { super(message); this.status = status; } }
 
 export const PER_PROJECT = 200, PER_THING = 50;   // of each kind
-const NAME_MAX = 120, DESCRIPTION_MAX = 2000, LANGUAGES_MAX = 20;
+const NAME_MAX = 120, DESCRIPTION_MAX = 2000, LANGUAGES_MAX = 20, SORT_MAX = 1e9;
 
 export const json = (v) => (v === null || v === undefined ? null : JSON.stringify(v));
 export const parsed = (t) => (t === null || t === undefined ? null : JSON.parse(t));
@@ -19,6 +19,8 @@ function idsOf(v) {
   if (typeof v === 'string') try { v = JSON.parse(v); } catch { return undefined; }
   return v === null ? null : Array.isArray(v) ? [...new Set(v)] : undefined;
 }
+/** An entry of a list, for a message. Anything but a text is only named by its type: it may be nested too deep to be written. */
+const shown = (id) => (typeof id === 'string' ? JSON.stringify(id.slice(0, 80)) : typeof id);
 /** Whether two lists name the same groups, in any order. null and the empty list differ. */
 export const sameGroups = (a, b) => (a === null || b === null ? a === b : a.length === b.length && a.every((id) => b.includes(id)));
 
@@ -55,7 +57,7 @@ export function parseGroup(key, body, { whole = false } = {}) {
   if (whole || body.name !== undefined) out.name = text(body.name, 'name', NAME_MAX);
   if (body.names !== undefined) out.names = namesOf(body.names);
   if (body.sort !== undefined) {
-    if (!Number.isSafeInteger(body.sort)) throw new LayerError('sort must be a whole number');
+    if (!Number.isInteger(body.sort) || Math.abs(body.sort) > SORT_MAX) throw new LayerError(`sort must be a whole number of at most ${SORT_MAX} either way`);
     out.sort = body.sort;
   }
   if (key === 'timeLayers' && body.period !== undefined) try { out.period = parsePeriod(body.period); } catch (e) { throw new LayerError(`period: ${e.message}`); }
@@ -129,7 +131,7 @@ export function createGroups({ db, tx, touch, table, word, field, own }) {
       if (ids === undefined) throw new LayerError(`${field} must be a list of ids, or null`);
       if (ids?.length > PER_THING) throw new LayerError(`${field} may hold at most ${PER_THING} ids`);
       const strange = ids?.find((id) => typeof id !== 'string' || !q.get.get(id, projectId));
-      if (strange !== undefined) throw new LayerError(`${field}: this project has no ${word} ${String(JSON.stringify(strange)).slice(0, 80)}`);
+      if (strange !== undefined) throw new LayerError(`${field}: this project has no ${word} ${shown(strange)}`);
       return ids;
     },
     /** The list of a note that arrives. A recording is not lost for a label: what cannot be used is left out, and `ignored` is told about it. */
@@ -138,7 +140,7 @@ export function createGroups({ db, tx, touch, table, word, field, own }) {
       const ids = idsOf(v);
       if (ids === undefined) { ignored('it is no list of ids'); return null; }
       const kept = groups.known(projectId, ids)?.slice(0, PER_THING) ?? null, left = (ids || []).filter((id) => !kept?.includes(id));
-      if (left.length) ignored(`${left.length} of its ids left out: ${JSON.stringify(left).slice(0, 200)}`);
+      if (left.length) ignored(`${left.length} of its ids left out: ${left.slice(0, 5).map(shown).join(', ')}`);
       return kept;
     },
     word, field,

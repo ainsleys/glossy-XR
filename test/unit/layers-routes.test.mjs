@@ -71,7 +71,7 @@ test('a layer or a perspective that cannot be read is refused with a reason, and
   const r = await room(), long = 'x'.repeat(121);
   const bad = [undefined, null, [], 'x', {}, { name: '' }, { name: '  ' }, { name: 5 }, { name: null }, { name: long }, { name: 'a', names: 'b' }, { name: 'a', names: [] }, { name: 'a', names: { turkish: 'b' } }, { name: 'a', names: { TR: 'b' } },
     { name: 'a', names: { tr: '' } }, { name: 'a', names: { tr: 5 } }, { name: 'a', names: { tr: long } }, { name: 'a', names: Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`a${String.fromCharCode(97 + i)}`, 'b'])) },
-    { name: 'a', sort: 1.5 }, { name: 'a', sort: '1' }, { name: 'a', sort: null }];
+    { name: 'a', sort: 1.5 }, { name: 'a', sort: '1' }, { name: 'a', sort: null }, { name: 'a', sort: 1e9 + 1 }, { name: 'a', sort: Number.MAX_SAFE_INTEGER }];
   const own = { timeLayers: [{ name: 'a', period: 5 }, { name: 'a', period: 'soon' }], perspectives: [{ name: 'a', description: 5 }, { name: 'a', description: 'x'.repeat(2001) }] };
   for (const [at, key] of KINDS) {
     const id = await r.make(at, 'stays'), was = (await r.on('GET', `${at}/${id}`)).body;
@@ -135,7 +135,7 @@ test('a note that arrives with a label that cannot be used is saved without it, 
   const r = await room(), other = await room(), l = await r.make('/time-layers', 'Morning'), foreign = await other.make('/time-layers', 'Morning');
   const many = []; for (let i = 0; i < 51; i++) many.push(await r.make('/perspectives', `${i}`));
   for (const [sent, want, said] of [
-    [{ timeLayers: [l, 'gone1234'] }, [[l], null], /timeLayers: 1 of its ids left out: \["gone1234"\]/], [{ timeLayers: [foreign] }, [null, null], new RegExp(`left out: \\["${foreign}"\\]`)],   // null and not []: nobody said "always"
+    [{ timeLayers: [l, 'gone1234'] }, [[l], null], /timeLayers: 1 of its ids left out: "gone1234"/], [{ timeLayers: [foreign] }, [null, null], new RegExp(`left out: "${foreign}"`)],   // null and not []: nobody said "always"
     [{ timeLayers: '{oops', perspectives: '5' }, [null, null], /perspectives: it is no list of ids/], [{ timeLayers: [5, null, [l]] }, [null, null], /3 of its ids left out/], [{ perspectives: many }, [null, many.slice(0, 50)], /perspectives: 1 of its ids left out/],
   ]) {
     logged = '';
@@ -144,6 +144,12 @@ test('a note that arrives with a label that cannot be used is saved without it, 
     for (let i = 0; i < 20 && !said.test(logged); i++) await new Promise((d) => setTimeout(d, 25));
     assert.match(logged, said);
   }
+});
+
+test('a list that is nested thousands deep costs a note nothing and gives a change a plain refusal', async () => {
+  const r = await room(), deep = '['.repeat(20000) + ']'.repeat(20000), made = await r.note({ timeLayers: deep });
+  assert.equal(made.status, 201); assert.deepEqual(values(made.body), [null, null]);
+  assert.equal((await r.upload({ timeLayers: deep })).status, 400); assert.equal((await r.on('PATCH', `/annotations/${made.body.id}`, { timeLayers: deep })).status, 400);
 });
 
 test('an asset that arrives, and any change, with a label that cannot be used is refused, and nothing is stored', async () => {
