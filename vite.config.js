@@ -2,6 +2,7 @@ import { defineConfig, isFileLoadingAllowed, normalizePath } from 'vite';
 import basicSsl from '@vitejs/plugin-basic-ssl';
 import fs from 'node:fs';
 import path from 'node:path';
+import { noticesPlugin } from './scripts/third-party.mjs';
 
 // WebXR and getUserMedia need a secure context. http://localhost already
 // counts as one, so plain HTTP is the default for desktop work. A headset on
@@ -76,7 +77,7 @@ const checkBeforeLoading = {
 
 export default defineConfig({
   root: path.join(here, 'client'),
-  plugins: [noRemoteControl, checkBeforeLoading, ...(useHttps ? [basicSsl()] : [])],
+  plugins: [noRemoteControl, checkBeforeLoading, ...(useHttps ? [basicSsl()] : []), noticesPlugin()],
   server: {
     port,
     strictPort: true,

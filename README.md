@@ -326,3 +326,5 @@ Not yet verified on physical hardware: the controller path (both headsets were u
 ## Licence
 
 EUPL-1.2. The full text is in [LICENSE](LICENSE).
+
+Third-party material, its licences and what is still open about them are listed in [THIRD-PARTY.md](THIRD-PARTY.md). `npm run build` writes the licence texts of the packages in the page to `dist/THIRD-PARTY-NOTICES.txt`.
