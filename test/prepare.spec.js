@@ -33,7 +33,7 @@ async function opened(page, request, name) {
   await watchFrames(page);
   await page.evaluate((sides) => {
     const { renderer, scene } = window.__glossy, gl = renderer.getContext(), make = gl.texStorage2D.bind(gl), after = scene.onAfterRender, compile = renderer.compileAsync;
-    let sent = [];
+    let sent = []; window.__drawn.length = 0;               // the frames before this one were not counted
     gl.texStorage2D = (...a) => { if (sides.some(([w, h]) => (a[3] === w && a[4] === h) || (a[3] === h && a[4] === w))) sent.push(`${a[3]}x${a[4]}`); return make(...a); };
     scene.onAfterRender = (...a) => { after(...a); Object.assign(window.__drawn.at(-1), { sent, programs: Math.max(...renderer.info.programs.map((p) => p.id)) }); sent = []; };
     let held = null;                                        // hold(): from now on programs report ready only after release()
