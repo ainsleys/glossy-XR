@@ -107,10 +107,10 @@ test('records, saves, plays back, and deletes an annotation', async ({ page, req
 
   // the export carries attribution, timestamp, spatial anchor and temporal reference on every contribution
   const exp = await exportProject(request, project.id);
-  expect(exp.schema).toBe('glossy-xr/project/0.4');
+  expect(exp.schema).toBe('glossy-xr/project/0.5');
   expect(exp.contributions).toHaveLength(1);
   const c = exp.contributions[0];
-  expect(c).toMatchObject({ id: a.id, attribution: 'Tester', timestamp: a.createdAt, anchor: a.anchor, period: null, mode: 'walk', parent: null });
+  expect(c).toMatchObject({ id: a.id, attribution: 'Tester', timestamp: a.createdAt, stage: 'default', anchor: a.anchor, period: null, mode: 'walk', parent: null });
   expect(c.words.length).toBe(done.transcription.words.length);
   expect(c.pose.length).toBe(a.pose.length);
   // the same contribution as an EDM record: provided CHO, audio web resource, aggregation
@@ -172,11 +172,13 @@ test('a reply is a clip anchored to another clip', async ({ page, request, brows
   await expect(page.locator('#annList .badge')).toHaveText(/1/);
   await expect(other.locator('#annList .badge')).toHaveText(/1/);           // the count reached the other client too
   await expect(other.locator('#annList li.reply')).toHaveCount(1);
-  // a reply to a missing parent is refused
+  // a reply whose parent is gone is kept, as a note of its own
   const clip = { audio: { name: 'c.webm', mimeType: 'audio/webm', buffer: Buffer.from('x') }, x: '0', y: '0', z: '0', author: 'x', consent: 'true' };
-  const bad = await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, parent: 'nope' } });
-  expect(bad.status()).toBe(400);
-  expect((await bad.json()).error).toMatch(/parent/);
+  const orphan = await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, parent: 'nope' } });
+  expect(orphan.status()).toBe(201);
+  const alone = await orphan.json();
+  expect(alone.parent).toBeNull();
+  expect((await request.delete(`${API}/api/projects/${project.id}/annotations/${alone.id}`)).status()).toBe(204);
   // a reply to a reply attaches to the original: one level deep
   const nested = await (await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, parent: reply.id } })).json();
   expect(nested.parent).toBe(first.id);
@@ -186,8 +188,10 @@ test('a reply is a clip anchored to another clip', async ({ page, request, brows
   expect((await request.delete(`${API}/api/projects/${project.id}/annotations/${nested.id}`)).status()).toBe(204);
   await expect(page.locator('#annList .badge')).toHaveText(/1/);
   await expect(other.locator('#annList .badge')).toHaveText(/1/);
-  // malformed pose and a bad language code are refused; a region-tagged project language is refused
-  expect((await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, pose: '[{"t":0,"p":[1,2],"q":[0,0,0,1]}]' } })).status()).toBe(400);
+  // a malformed pose costs the note its pose and not the recording; a region-tagged project language is refused
+  const unposed = await (await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, pose: '[{"t":0,"p":[1,2],"q":[0,0,0,1]}]' } })).json();
+  expect(unposed.pose).toEqual([]);
+  expect((await request.delete(`${API}/api/projects/${project.id}/annotations/${unposed.id}`)).status()).toBe(204);
   expect((await request.patch(`${API}/api/projects/${project.id}`, { data: { language: 'tr-TR' } })).status()).toBe(400);
   // erasing the parent keeps the reply, detached as a root at its own anchor
   expect((await request.delete(`${API}/api/projects/${project.id}/annotations/${first.id}`)).status()).toBe(204);
@@ -198,9 +202,9 @@ test('a reply is a clip anchored to another clip', async ({ page, request, brows
   await expect.poll(() => page.evaluate(() => { const m = [...window.__glossy.markers.values()][0]; return [m.record.parent, m.mesh.userData.reply, m.mesh.position.y]; })).toEqual([null, false, first.anchor.y]);
   await expect(page.locator('#annList li.reply')).toHaveCount(0);
   await expect(other.locator('#annList li.reply')).toHaveCount(0);
-  // a layer change from the API recolours the marker on an open client
+  // a stage change from the API, under the field's older name, recolours the marker on an open client
   await request.patch(`${API}/api/projects/${project.id}/annotations/${reply.id}`, { data: { layer: 'final' } });
-  await expect.poll(() => page.evaluate(() => [...window.__glossy.markers.values()][0].record.layer)).toBe('final');
+  await expect.poll(() => page.evaluate(() => [...window.__glossy.markers.values()][0].record.stage)).toBe('final');
   await other.close();
 });
 

@@ -7,6 +7,7 @@
 // is removed its file does not answer (server/models.js); after that it is deleted for good.
 import { isPlaced } from '../shared/transform.js';
 import { WHO } from '../shared/who.js';
+import { sameGroups } from './layers.js';
 
 const SERVER_KINDS = ['add', 'move', 'hide', 'show', 'remove', 'undo'];   // written by the server only
 const TEXT_MAX = 40, NAME_MAX = 200, STEP_MAX = 16 * 1024, KNEW_MAX = 8 * 1024, DEPTH_MAX = 64;
@@ -57,15 +58,18 @@ export function parseMeta(v = {}) {
 }
 const sameTransform = (a, b) => isPlaced(a) === isPlaced(b) && (!isPlaced(a) || ['x', 'y', 'z', 'rotX', 'rotY', 'rotZ', 'scale'].every((k) => a[k] === b[k]));
 
+const LISTS = ['timeLayers', 'perspectives'];
+
 /**
  * @param {object} o
  * @param {import('node:sqlite').DatabaseSync} o.db
  * @param {<T>(fn: () => T) => T} o.tx runs fn in one transaction; called inside another it joins that one
  * @param {object} o.assets the plain asset functions of server/db.js, which write no steps
+ * @param {{ timeLayers: object, perspectives: object }} o.groups the functions of server/layers.js for each kind
  * @param {(projectId: string, assetId: string) => string[]} o.notesOn ids of the notes on an asset
  * @param {() => string} o.now
  */
-export function createSteps({ db, tx, assets, notesOn, now }) {
+export function createSteps({ db, tx, assets, groups, notesOn, now }) {
   const q = {
     last: db.prepare(`SELECT COALESCE(MAX(n), 0) AS n FROM steps WHERE project_id = ?`),
     insert: db.prepare(`INSERT INTO steps (project_id, n, at, t, kind, who, request, item, before, after, undoes, knew, extra) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -86,7 +90,7 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
   /** An asset as a step tells it. An asset that has no place yet has null for place, turn and size. */
   function stateOf(a) {
     const t = a.transform, placed = isPlaced(t);
-    return { name: a.name, on: a.on, relation: a.relation, pos: placed ? [t.x, t.y, t.z] : null, rot: placed ? [t.rotX, t.rotY, t.rotZ] : null, scale: placed ? t.scale : null, visible: a.visible };
+    return { name: a.name, on: a.on, relation: a.relation, pos: placed ? [t.x, t.y, t.z] : null, rot: placed ? [t.rotX, t.rotY, t.rotZ] : null, scale: placed ? t.scale : null, visible: a.visible, timeLayers: a.timeLayers, perspectives: a.perspectives };
   }
   function write(projectId, kind, { who, request, knew, extra = {} }, { t = null, item = null, before = null, after = null, undoes = null } = {}) {
     const n = q.last.get(projectId).n + 1, j = (v) => (v === null || v === undefined ? null : JSON.stringify(v));
@@ -97,8 +101,12 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
   // the step it took back stand again, and so on down the chain.
   function take(projectId, s, by) { q.taken.run(by, projectId, s.n); if (s.undoes !== null) stand(projectId, q.get.get(projectId, s.undoes)); }
   function stand(projectId, s) { q.taken.run(null, projectId, s.n); if (s.undoes !== null) take(projectId, q.get.get(projectId, s.undoes), s.n); }
-  /** The first placing of an asset that came without a place belongs to its adding, and is not taken back by itself. */
-  const firstPlacing = (s) => s.kind === 'move' && JSON.parse(s.before).pos === null && JSON.parse(s.after).pos !== null;
+  /** The first placing of an asset that came without a place belongs to its adding, and is not taken back by itself. One that changed something else too is a change like any other: taking it back leaves the place. */
+  function firstPlacing(s) {
+    if (s.kind !== 'move') return false;
+    const [before, after] = [s.before, s.after].map((t) => JSON.parse(t)), rest = ({ name, pos, rot, scale, ...r }) => JSON.stringify(r);
+    return before.pos === null && after.pos !== null && rest(before) === rest(after);
+  }
 
   /** The step that an undo takes back: the one named, or the newest change that stands. */
   function toTakeBack(projectId, undoes) {
@@ -134,7 +142,8 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
       if (!cur) return null;
       const on = meta.on === undefined ? cur.on : meta.on, relation = meta.relation === undefined ? cur.relation : meta.relation;
       const related = on !== cur.on || relation !== cur.relation;
-      const kind = related || (patch.transform && !sameTransform(patch.transform, cur.transform)) ? 'move'
+      const regrouped = LISTS.some((k) => patch[k] !== undefined && !sameGroups(patch[k], cur[k]));
+      const kind = related || regrouped || (patch.transform && !sameTransform(patch.transform, cur.transform)) ? 'move'
         : patch.visible !== undefined && patch.visible !== cur.visible ? (patch.visible ? 'show' : 'hide') : null;
       assets.update(projectId, id, patch, moved);
       if (related) assets.relate(projectId, id, { on, relation });
@@ -194,7 +203,9 @@ export function createSteps({ db, tx, assets, notesOn, now }) {
           if (!was) assets.bringBack(projectId, s.item);
           const [x, y, z] = target.pos || [], [rotX, rotY, rotZ] = target.rot || [];
           const transform = target.pos ? { scale: target.scale, rotX, rotY, rotZ, x, y, z, pointSize: kept.transform.pointSize ?? 0.01 } : kept.transform;   // a state from before the asset had a place: it keeps the one it has, and its notes with it
-          assets.update(projectId, s.item, { transform, visible: target.visible }, notes);
+          // A state from before the lists has neither key: the asset keeps the ones it has. A group that was deleted since is left out.
+          const lists = Object.fromEntries(LISTS.filter((k) => k in target).map((k) => [k, groups[k].known(projectId, target[k])]));
+          assets.update(projectId, s.item, { transform, visible: target.visible, ...lists }, notes);
           assets.relate(projectId, s.item, { on: target.on, relation: target.relation });
         }
         const a = assets.get(projectId, s.item);

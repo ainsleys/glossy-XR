@@ -19,7 +19,8 @@ const OF_NOTE = ['pose', 'poseSource', 'hands', 'nearObjects'];               //
 const OF_REMARK = keys('id project session t0 t1 text words blind proposal madeBy loadedAt rev inFile revealed state review blindReview');
 const OF_PROPOSAL = keys('kind keep object ranked asset relation confidence');
 const OF_STEP = keys('n t at kind who request item before after undoes text closes stays state cleared');
-const OF_STATE = keys('name on relation pos rot scale visible');              // where a thing of the room is, not a person
+const OF_STATE = keys('name on relation pos rot scale visible timeLayers perspectives');              // where a thing of the room is, not a person
+const OF_GROUP = keys('id project name names period description sort'), OF_PERIOD = keys('from to label');   // a time layer or a perspective of the project
 const OF_SESSION = keys('session started ended events ua visitor viewport href');
 // The session log. Not here, because each tells what a head or a hand did: input:*, move, pinch, record:start-unseen.
 const OF_EVENT = {
@@ -88,13 +89,14 @@ export const namesInAddresses = (sessions) => sessions.flatMap((s) => (typeof s.
  * @param {object[]} o.notes every note that the file may speak of, as records; the codes follow the order of their times
  * @param {string[]} o.others other names that may occur: reviewers, and names in page addresses
  * @param {object[]} o.assets every asset of the projects, also the removed ones that are kept
+ * @param {{ id: string, noteId: string }[]} o.pastTies which note an asset belonged to that was deleted for good
  * @param {{ id: string, project: string, session: string }[]} o.erased notes that the session log says were saved and that are gone
  * @param {string[]} o.recordings addresses or file names of recordings that the server knows
  * @param {object[]} o.steps every step of the projects
  * @param {(note: object) => string | undefined} o.sessionOf the session in which a note was recorded, when the log tells
  * @param {boolean} o.still whether movement is left out too
  */
-export function createVoiceFree({ notes, others = [], assets = [], erased = [], recordings = [], steps = [], sessionOf, still = false }) {
+export function createVoiceFree({ notes, others = [], assets = [], pastTies = [], erased = [], recordings = [], steps = [], sessionOf, still = false }) {
   const withdrawn = notes.filter((n) => !n.consent), withdrawnIds = new Set(withdrawn.map((n) => n.id));
   const erasedIds = new Set(erased.map((n) => n.id));
   const codes = new Map(), known = new Map();                                 // folded name -> code; folded spelling -> { spelt, code, long, loose }
@@ -148,22 +150,28 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
     return seen.get(s);
   }
 
-  // A photograph that was attached to a withdrawn note goes with it, unless a note that stays has it too.
+  // What belongs to a withdrawn note goes with it, unless a note that stays has it in its links. The thing's own `noteId` tells
+  // it, whatever kind of file it is, also when the link was taken off the note. A link alone tells it for an image only: a note can link
+  // to any other thing of the room without owning it.
   const byId = new Map(assets.map((a) => [a.id, a])), byUrl = new Map(assets.map((a) => [a.url, a]));
   const attached = (list) => new Map(list.flatMap((n) => (n.links || []).map((l) => [byUrl.get(l.url)?.id ?? l.asset, l])).filter(([id]) => id));
   const staying = attached(notes.filter((n) => n.consent));
+  const tied = new Map([...assets, ...pastTies].filter((a) => withdrawnIds.has(a.noteId)).map((a) => [a.id, {}]));
   // What the server's own steps say of each thing outlives its row: the names and the places it had.
   const placeOf = (s) => (isObject(s) && s.pos ? JSON.stringify([s.pos, s.rot, s.scale]) : null);
   const told = steps.filter((s) => BY_ROOM.has(s.kind) && s.item).flatMap((s) => [s.before, s.after].filter(isObject).map((x) => ({ item: s.item, name: x.name, place: placeOf(x) })));
   const toldOf = Map.groupBy(told, (x) => x.item);
-  const gonePhotos = new Map([...attached(withdrawn)].filter(([id, l]) => !staying.has(id) && (byId.has(id) ? byId.get(id).type === 'image' : l.kind === 'image' || (toldOf.get(id) || []).some((x) => IMAGE.test(x.name)))));
-  const photoNames = new Set([...gonePhotos].flatMap(([id, l]) => [byId.get(id)?.name, l.title, l.title && Buffer.from(l.title, 'utf8').toString('latin1'), ...(toldOf.get(id) || []).map((x) => x.name)]).filter(Boolean));
+  const goneThings = new Map([...tied, ...attached(withdrawn)].filter(([id, l]) => !staying.has(id) && (tied.has(id) || (byId.has(id) ? byId.get(id).type === 'image' : l.kind === 'image' || (toldOf.get(id) || []).some((x) => IMAGE.test(x.name))))));
+  const goneNames = new Set([...goneThings].flatMap(([id, l]) => [byId.get(id)?.name, l.title, l.title && Buffer.from(l.title, 'utf8').toString('latin1'), ...(toldOf.get(id) || []).map((x) => x.name)]).filter(Boolean));
   const placeNow = ({ transform: t = {} }) => placeOf({ pos: [t.x, t.y, t.z], rot: [t.rotX, t.rotY, t.rotZ], scale: t.scale });
   const placesOf = (isIt) => new Set([...told.filter((x) => isIt(x.item)).map((x) => x.place), ...assets.filter((a) => isIt(a.id)).map(placeNow)].filter(Boolean));
-  const roomPlaces = placesOf((id) => !gonePhotos.has(id)), photoPlaces = placesOf((id) => gonePhotos.has(id));
-  /** Whether an asset's state in a list, where no id stands, is of the photograph of a withdrawn note: by a name or by a place that only it had. */
-  const isGonePhoto = (s) => photoNames.has(s?.name) || (photoPlaces.has(placeOf(s)) && !roomPlaces.has(placeOf(s)));
-  const goneIds = [...withdrawnIds, ...erasedIds, ...gonePhotos.keys()].filter((id) => typeof id === 'string' && id.length >= 6);
+  const roomPlaces = placesOf((id) => !goneThings.has(id)), gonePlaces = placesOf((id) => goneThings.has(id));
+  // Two things of the room can have one name, a model's above all: a state that the server noted of a thing that stays is that thing's.
+  const seenAs = (name, place) => JSON.stringify([name, place]);
+  const roomStates = new Set([...told.filter((x) => !goneThings.has(x.item)).map((x) => seenAs(x.name, x.place)), ...assets.filter((a) => !goneThings.has(a.id)).map((a) => seenAs(a.name, placeNow(a)))]);
+  /** Whether an asset's state in a list, where no id stands, is of a thing that went with a withdrawn note: by a name or by a place that only it had. */
+  const isGoneThing = (s) => (goneNames.has(s?.name) && !roomStates.has(seenAs(s.name, placeOf(s)))) || (gonePlaces.has(placeOf(s)) && !roomPlaces.has(placeOf(s)));
+  const goneIds = [...withdrawnIds, ...erasedIds, ...goneThings.keys()].filter((id) => typeof id === 'string' && id.length >= 6);
   const goneId = goneIds.length ? new RegExp(goneIds.map(quoted).join('|'), 'g') : null;
   const speaksOfGone = (v) => { const s = JSON.stringify(v) ?? ''; return goneIds.some((id) => s.includes(id)); };
 
@@ -221,8 +229,23 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
 
   /** Of an asset's options, the one that the server knows. */
   const options = (o) => (['plane', 'sphere'].includes(o?.mode) ? { mode: o.mode } : {});
-  const asset = (a) => ({ ...a, name: thingName(a.name, a.id, true), url: address(a.url, a.project, a.id), on: text(a.on), relation: text(a.relation), options: options(a.options) });
-  const state = (s, id, ofRoom) => (isObject(s) ? { ...walk(only(s, OF_STATE, { pos: numbers(3), rot: numbers(3) })), ...(typeof s.name === 'string' ? { name: thingName(s.name, id, ofRoom) } : {}) } : still ? null : walk(s));
+  // Time layers and perspectives. Their texts are the project's own content, like the words of a note: no name is looked for in
+  // them. An address of a recording goes, and so does the id of a withdrawn note, as in every text that somebody wrote.
+  const groupText = (v) => { const s = words(v); return goneId && typeof s === 'string' ? s.replace(goneId, '(withdrawn)') : s; };
+  const groupTexts = (o) => (isObject(o) ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, groupText(v)])) : o);
+  const idList = (v) => v === null || (Array.isArray(v) && v.every((id) => typeof id === 'string'));
+  const orNull = (v) => v === null || isObject(v);
+  const group = (g) => { const kept = only(g, OF_GROUP, { names: orNull, period: orNull }); return { ...kept, name: groupText(kept.name), names: groupTexts(plain(kept.names)), ...('period' in kept ? { period: groupTexts(only(kept.period, OF_PERIOD)) } : {}), ...('description' in kept ? { description: groupText(kept.description) } : {}) }; };
+  /** The two lists of ids that a note or a state of an asset has. */
+  const groupIds = (o) => Object.fromEntries(['timeLayers', 'perspectives'].filter((k) => idList(o[k])).map((k) => [k, o[k] && o[k].map(ident)]));
+  /** A point of a note without the id and the name of a thing that this file leaves out: it only says that the thing is gone. A mesh without a name of its own is called after the thing's file, so the name goes with the id. */
+  const pointOf = ({ assetId, objectId, ...p }) => (goneThings.has(assetId) ? { ...p, itemGone: true } : { ...(objectId === undefined ? {} : { objectId }), ...p, ...(assetId === undefined ? {} : { assetId }) });
+  // The line of the log in which a page says that it saved a note names the thing the note was saved on, before its words moved it.
+  const savedOnGone = new Set(notes.filter((n) => goneThings.has((n.anchor?.original ?? n.anchor)?.assetId)).map((n) => n.id));
+  const savedLine = (e) => (e.kind === 'record:saved' && savedOnGone.has(e.data?.id) ? { ...e, data: Object.fromEntries(Object.entries(e.data).filter(([k]) => k !== 'objectId')) } : e);
+  const givenIds = new Set(notes.filter((n) => n.consent).map((n) => n.id));
+  const asset = (a) => ({ ...a, noteId: givenIds.has(a.noteId) ? a.noteId : null, name: thingName(a.name, a.id, true), url: address(a.url, a.project, a.id), on: text(a.on), relation: text(a.relation), options: options(a.options) });
+  const state = (s, id, ofRoom) => (isObject(s) ? { ...walk(only(s, OF_STATE, { pos: numbers(3), rot: numbers(3), timeLayers: idList, perspectives: idList })), ...groupIds(s), ...(typeof s.name === 'string' ? { name: thingName(s.name, id, ofRoom) } : {}) } : still ? null : walk(s));
   const who = (w) => (['person', 'agent', 'page'].includes(w) ? w : text(w));
   const CHOSEN = ['action', 'target', 'kind', 'shownFirst', 'shown_first', 'order'];   // of a review or a label: each from a list
   const review = (r) => r && { ...walk(r), ...asStored(r, CHOSEN), ...('text' in r ? { text: words(r.text) } : {}), by: code(r.by) };
@@ -240,16 +263,16 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
   return {
     code,
     project: (p) => ({
-      ...p, name: text(p.name), assets: p.assets.filter((a) => !gonePhotos.has(a.id)).map(asset),
+      ...p, name: text(p.name), assets: p.assets.filter((a) => !goneThings.has(a.id)).map(asset), timeLayers: (p.timeLayers || []).map(group), perspectives: (p.perspectives || []).map(group),
       script: p.script && { ...walk(plain({ ...p.script, questions: undefined })), questions: (p.script.questions || []).map(question) },
     }),
     /** A note as a record, for the native export and for EDM. A withdrawn one keeps `consent: false`; the caller leaves it out. */
     note: (n) => {
-      const { audioUrl, levels, ...rest } = n, { original, ...place } = n.anchor, at = (a) => ({ ...a, ...(a.objectId ? { objectId: text(a.objectId) } : {}) });
+      const { audioUrl, levels, ...rest } = n, { original, ...place } = n.anchor, at = (a) => { const p = pointOf(a); return { ...p, ...(p.objectId ? { objectId: text(p.objectId) } : {}) }; };
       // With `still` the place stays without `original`, which is where the head pointed before the words moved the note.
       if (still) for (const k of OF_NOTE) delete rest[k];
       return {
-        ...rest, prompt: words(n.prompt), transcript: words(n.transcript), ...(rest.hands ? { hands: { ...rest.hands, joints: rest.hands.joints.map((j) => (JOINT.test(j) ? j : text(j))) } } : {}), author: code(n.author), layer: text(n.layer), anchor: { ...at(place), ...(original && !still ? { original: at(original) } : {}) }, period: walk(n.period),
+        ...rest, prompt: words(n.prompt), transcript: words(n.transcript), ...(rest.hands ? { hands: { ...rest.hands, joints: rest.hands.joints.map((j) => (JOINT.test(j) ? j : text(j))) } } : {}), author: code(n.author), stage: text(n.stage), ...asStored(n, ['updatedAt']), ...groupIds(n), ...(rest.nearObjects ? { nearObjects: rest.nearObjects.map(pointOf) } : {}), anchor: { ...at(place), ...(original && !still ? { original: at(original) } : {}) }, period: walk(n.period),
         parent: withdrawnIds.has(n.parent) ? null : n.parent, links: links(n),
       };
     },
@@ -260,16 +283,16 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
     /** The session log without the voice samples and without the lines that name a withdrawn or an erased note. */
     events: (list) => list.filter((e) => e.kind !== 'session:voice-sample' && !speaksOfGone(e.data))
       .filter((e) => !still || e.kind === 'setting' || Object.hasOwn(OF_EVENT, e.kind))
-      .map((e) => ({ ...e, session: ident(e.session), kind: Object.hasOwn(OF_EVENT, e.kind) || MOVES.test(e.kind) ? e.kind : text(e.kind), data: walk(eventData(e)) })),
+      .map(savedLine).map((e) => ({ ...e, session: ident(e.session), kind: Object.hasOwn(OF_EVENT, e.kind) || MOVES.test(e.kind) ? e.kind : text(e.kind), data: walk(eventData(e)) })),
     session: (s) => walk(only(s, OF_SESSION, { viewport: numbers(2) })),
-    /** A step. One about the photograph of a withdrawn note keeps its number and its time, and tells nothing else. */
+    /** A step. One about a thing that went with a withdrawn note keeps its number and its time, and tells nothing else. */
     step: (s) => {
-      if (gonePhotos.has(s.item)) return { n: s.n, t: s.t, at: s.at, kind: s.kind, who: who(s.who), request: null, item: null, before: null, after: null, ...('undoes' in s ? { undoes: s.undoes } : {}), ...(still ? {} : { knew: {} }) };
+      if (goneThings.has(s.item)) return { n: s.n, t: s.t, at: s.at, kind: s.kind, who: who(s.who), request: null, item: null, before: null, after: null, ...('undoes' in s ? { undoes: s.undoes } : {}), ...(still ? {} : { knew: {} }) };
       // A place that a program wrote may be anybody's. Without movement `before` and `after` are the server's own or null, and a
       // state in a list keeps its place only where the server says that a thing of the room stood there.
       const ofRoom = BY_ROOM.has(s.kind), one = (x) => (still && !ofRoom ? null : state(x, s.item, ofRoom));
-      const listed = (x) => state(still && isObject(x) && !roomPlaces.has(placeOf(x)) ? { name: x.name, on: x.on, relation: x.relation, visible: x.visible } : x, undefined, false);
-      const states = Array.isArray(s.state) ? { state: s.state.filter((x) => !isGonePhoto(x)).map(listed) } : {};
+      const listed = (x) => state(still && isObject(x) && !roomPlaces.has(placeOf(x)) ? { name: x.name, on: x.on, relation: x.relation, visible: x.visible, timeLayers: x.timeLayers, perspectives: x.perspectives } : x, undefined, false);
+      const states = Array.isArray(s.state) ? { state: s.state.filter((x) => !isGoneThing(x)).map(listed) } : {};
       return { ...walk(only(s, OF_STEP)), kind: STEP_KINDS.has(s.kind) ? s.kind : text(s.kind), who: who(s.who), before: one(s.before), after: one(s.after), ...states };
     },
     /** The header of a session of steps. What it says of its own form goes: only the server says that. */

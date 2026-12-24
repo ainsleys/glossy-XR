@@ -74,10 +74,10 @@ const whenOf = (r) => {
   const ago = (key, n) => T(plural(key, n), { n });
   return days < 1 ? T('list.today') : days < 30 ? ago('list.daysAgo', days) : days < 365 ? ago('list.monthsAgo', Math.max(1, Math.floor(days / 30))) : ago('list.yearsAgo', Math.floor(days / 365));
 };
-// One line about a clip for the status row: author · when · layer (unless default) · length · first words.
+// One line about a clip for the status row: author · when · stage (unless default) · length · first words.
 const linksOf = (r) => { const n = (r.links || []).length; return n ? T(plural((r.links || []).every((l) => l.kind === 'image') ? 'list.photos' : 'list.attachments', n), { n }) : ''; };
 const spokenText = (r) => (r.transcript && !unclearReason(r.transcript) ? r.transcript : '');   // older records may hold a loop the guard now catches
-const describeRecord = (r) => [r.author, whenOf(r), r.layer !== 'default' ? r.layer : '', fmtDur(r.durationMs), linksOf(r), r.hands ? T('list.gesture') : '', spokenText(r) ? '“' + snippet(spokenText(r)) + '”' : ''].filter(Boolean).join(' · ');
+const describeRecord = (r) => [r.author, whenOf(r), r.stage !== 'default' ? r.stage : '', fmtDur(r.durationMs), linksOf(r), r.hands ? T('list.gesture') : '', spokenText(r) ? '“' + snippet(spokenText(r)) + '”' : ''].filter(Boolean).join(' · ');
 
 // ---- in-headset panel --------------------------------------------------------
 // The HUD does not exist in the headset. A small canvas panel fixed below the

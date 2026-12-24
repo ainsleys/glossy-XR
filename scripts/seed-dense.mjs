@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Seed a dense fixture project straight into the SQLite store: many clips in
-// one room, three periods plus timeless ones, several authors and layers,
+// one room, three periods plus timeless ones, several authors and stages,
 // replies, and creation dates spread over a year. Used by the test suite and
 // by hand to see how the viewer behaves when a room is crowded.
 //
@@ -24,7 +24,7 @@ export const PERIODS = [
   null,                                                        // timeless / unspecified
 ];
 const AUTHORS = ['Ayşe', 'Mehmet', 'Fatma', 'Deniz', 'Ainsley', 'Elif', 'Can'];
-const LAYERS = ['default', 'default', 'default', 'draft', 'review', 'final'];
+const STAGES = ['default', 'default', 'default', 'draft', 'review', 'final'];
 const THINGS = ['pekmez cauldron', 'vine terrace', 'cool room', 'well', 'loom', 'bread oven', 'walnut tree', 'guest room', 'stable door', 'cistern'];
 const VERBS = ['stood here', 'was kept here', 'was mended every spring', 'was shared with the neighbours', 'was moved after the road came', 'was used only in August'];
 
@@ -68,7 +68,7 @@ export function seedDense({ dataDir, name = 'dense', count = 200, seed = 1, repl
     const createdAt = new Date(now - ageDays * 86400e3 - i * 1000).toISOString();
     const rec = db.annotations.create(project.id, {
       author: pick(AUTHORS), createdAt, x, y, z, objectId: parent ? parent.anchor.objectId : (y < 0.8 ? 'table' : 'walls'),
-      layer: pick(LAYERS), audioUrl: '/audio/dense-fixture.wav', durationMs: 1400, consent: true,
+      stage: pick(STAGES), audioUrl: '/audio/dense-fixture.wav', durationMs: 1400, consent: true,
       transcript: text, transcriptStatus: 'done', parent: parent?.id ?? null, period,
       mode: rand() < 0.3 ? 'interview' : 'walk', prompt: null, language: 'en',
     });

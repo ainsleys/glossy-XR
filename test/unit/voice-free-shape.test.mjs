@@ -9,6 +9,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createVoiceFree } from '../../server/voice-free.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const OBJ = 'v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n';
@@ -73,7 +74,7 @@ test('a name can never change a key, a number or the shape of a file', async () 
   const r = await room();
   const hands = { joints: ['wrist'], rate: 20, frames: [{ t: 0, l: [1, 1, 1], r: null }, { t: 50, l: null, r: null }, { t: 100, l: [1, 1, 1], r: null }] }, notes = [];
   const lamp = await r.asset('lamp 1.obj', { name: 'x lamp', step: { request: 'r1', on: 'id', relation: 'n', knew: { x: 1, t: 2, id: 'a1', near: ['x'], pos: [1, 2] } } });
-  for (const name of SHORT) notes.push(await r.note(name, { objectId: `${name} chair`, assetId: lamp.id, layer: `${name} layer`, period: { from: '1950', label: `${name} years` }, pose: [{ t: 0, p: [1, 2, 3], q: [0, 0, 0, 1] }], hands, prompt: 'x or t?', levels: { mean: 0.1, peak: 0.2, floor: 0 }, parent: notes[0]?.id ?? '' }));
+  for (const name of SHORT) notes.push(await r.note(name, { objectId: `${name} chair`, assetId: lamp.id, stage: `${name} stage`, period: { from: '1950', label: `${name} years` }, pose: [{ t: 0, p: [1, 2, 3], q: [0, 0, 0, 1] }], hands, prompt: 'x or t?', levels: { mean: 0.1, peak: 0.2, floor: 0 }, parent: notes[0]?.id ?? '' }));
   await r.on('PATCH', `/annotations/${notes[1].id}`, { links: [{ kind: 'image', asset: 'none', url: 'https://example.org/x.png', title: 't' }] });
   await r.on('PATCH', '', { script: { questions: [{ id: 'x', text: 'what is x?', tr: 'x ne?', n: 4 }], id: 'x', t: 3 } });
   await r.on('PATCH', `/assets/${lamp.id}`, { transform: { x: 4, y: 2, z: 3, rotY: 90 }, step: { who: 'person', knew: { n: 1 } } });
@@ -136,7 +137,7 @@ test('an id and what points to it stay whole, also for an author who is called l
     assert.deepEqual([doc.proposals[0].id, doc.proposals[0].session, (await r.get('/chat', query)).messages[0].session, (await r.get('/steps.jsonl', query))[0].session], [`${sid}-1`, sid, sid, sid]);
     assert.deepEqual(doc.contributions.map((c) => c.attribution), [...blocks, sid].reduce((l, _n, i) => [...l, `P${i + 2}`], ['P1']));
   }
-  await r.on('PATCH', `/annotations/${note.id}`, { layer: `${blocks[4]} layer` }); assert.equal((await r.get('/export', FREE)).contributions[0].layer, 'P6 layer');   // outside an id the name still goes
+  await r.on('PATCH', `/annotations/${note.id}`, { stage: `${blocks[4]} stage` }); assert.equal((await r.get('/export', FREE)).contributions[0].stage, 'P6 stage');   // outside an id the name still goes
 });
 
 test('a known name goes in every spelling: letters taken apart, any letter case, a file name read in another encoding', async () => {
@@ -144,7 +145,7 @@ test('a known name goes in every spelling: letters taken apart, any letter case,
   const spelt = (n) => [n, n.normalize('NFD'), n.toUpperCase(), n.toLowerCase(), n.toLocaleUpperCase('tr'), n.toLocaleLowerCase('tr'), n.toLocaleUpperCase('tr').normalize('NFD')];
   await r.log('s1', people.flatMap((n) => spelt(n).map((s) => ['error', { message: `of ${s}, and ${s}'s` }])));
   for (const n of people) {
-    await r.note(n, { layer: `of ${n}`.normalize('NFD') });
+    await r.note(n, { stage: `of ${n}`.normalize('NFD') });
     for (const file of [`rug ${n}.obj`, `rug ${n} 2.obj`, `rug ${n.normalize('NFD')}.obj`, `rug ${n.toLocaleUpperCase('tr')}.obj`]) await r.asset(file);
     await r.asset(`film ${n}.webm`, {}, 'x');
   }
@@ -154,7 +155,7 @@ test('a known name goes in every spelling: letters taken apart, any letter case,
   for (const query of [FREE, STILL]) {
     const doc = await r.get('/export', query);
     assert.deepEqual(doc.contributions.map((c) => c.attribution), ['P1', 'P2', 'P3', 'P4', 'P5', 'P2', 'P3']);
-    assert.deepEqual(doc.contributions.slice(0, 5).map((c) => c.layer), ['of P1', 'of P2', 'of P3', 'of P4', 'of P5']);
+    assert.deepEqual(doc.contributions.slice(0, 5).map((c) => c.stage), ['of P1', 'of P2', 'of P3', 'of P4', 'of P5']);
     assert.deepEqual(doc.project.assets.map((a) => a.name), people.flatMap((_n, i) => [`rug P${i + 1}.obj`, `rug P${i + 1} 2.obj`, `rug P${i + 1}.obj`, `rug P${i + 1}.obj`, `film P${i + 1}.webm`]));
     for (const a of doc.project.assets) assert.match(a.url, new RegExp(`^/models/${r.id}/${a.id}\\.(obj|webm)$`));      // each file name held a name
     for (const file of ['/export', '/export?format=edm', '/steps', '/events']) {
@@ -199,7 +200,8 @@ test('without movement a place in a step is the room\'s own, whatever kind of st
   await r.on('POST', '/steps', { kind: 'end' });
   const steps = (await r.get('/steps', STILL)).steps, mine = steps.slice(2, -1);
   assert.deepEqual(mine.map((s) => [s.kind, s.before, s.after, s.state]), kinds.map((kind) => [kind, null, null, [bare, bare, real]]));
-  assert.deepEqual(steps.at(-1).state, [real]); assert.deepEqual(steps[1].after, real);
+  const own = { ...real, timeLayers: null, perspectives: null };                   // what the server writes has both lists
+  assert.deepEqual(steps.at(-1).state, [own]); assert.deepEqual(steps[1].after, own);
   assert.ok(!M.some((n) => JSON.stringify(steps).includes(String(n))));
   assert.deepEqual((await r.get('/steps', FREE)).steps[2].before, marked);       // with movement a program's word stays
 });
@@ -220,6 +222,113 @@ test('the place of a withdrawn note\'s photograph stays out after the photograph
   await q.on('PATCH', `/annotations/${gone.id}`, { links: [{ kind: 'image', asset: one.id, url: one.url }] }); await q.on('POST', '/steps', { kind: 'end' });
   await q.on('PATCH', `/annotations/${gone.id}`, { consent: false }); await q.on('DELETE', `/assets/${one.id}?purge=1`);
   for (const query of [FREE, STILL]) assert.deepEqual((await q.get('/steps', query)).steps.find((s) => s.kind === 'end').state.map((x) => x.name), [`${two.id}.png`]);
+});
+
+test('a photograph with the noteId of a withdrawn note goes with its place, also when its link was taken off before; one without a noteId can stay', async () => {
+  const r = await room(), note = await r.note('Wil Drawn'), stays = await r.note('Ann Other');
+  await r.on('POST', '/steps/header', { session: 's1' });
+  const at = (x, more) => ({ mode: 'plane', transform: { x, y: 1, z: 1 }, ...more });
+  const tied = await r.asset('attic.png', at(77.125, { noteId: note.id }), 'x'), loose = await r.asset('cellar.png', at(66.125), 'x'), shared = await r.asset('porch.png', at(55.125, { noteId: note.id }), 'x'), other = await r.asset('stable.png', at(44.125, { noteId: stays.id }), 'x');
+  const removed = await r.asset('loft.png', at(33.125, { noteId: note.id }), 'x'), link = (a) => ({ kind: 'image', asset: a.id, url: a.url, title: 'x' });
+  await r.on('PATCH', `/annotations/${note.id}`, { links: [link(tied), link(loose)] }); await r.on('PATCH', `/annotations/${stays.id}`, { links: [link(shared)] });
+  await r.on('POST', '/steps', { kind: 'end' }); await r.on('DELETE', `/assets/${removed.id}`);
+  await r.on('PATCH', `/annotations/${note.id}`, { links: [] });
+  const there = async (query) => (await r.get('/export', query)).project.assets.map((a) => [a.id, a.noteId]);
+  for (const query of [FREE, STILL]) assert.equal((await there(query)).length, 4, 'nothing is withdrawn yet');
+  await r.on('PATCH', `/annotations/${note.id}`, { consent: false });
+  for (const query of [FREE, STILL]) {
+    assert.deepEqual(await there(query), [[loose.id, null], [shared.id, null], [other.id, stays.id]], query);
+    for (const file of FILES.filter((f) => !f.startsWith('/traces'))) { const t = await r.text(file, query); for (const gone of [tied.id, 'attic', '77.125', removed.id, 'loft', '33.125']) assert.ok(!t.includes(gone), `${file} ${query} holds ${gone}`); }
+    const { steps } = await r.get('/steps', query);
+    assert.deepEqual(steps.filter((s) => s.kind === 'add').map((s) => s.after?.pos[0] ?? null), [null, 66.125, 55.125, 44.125, null]); assert.deepEqual(steps.find((s) => s.kind === 'end').state.map((x) => x.pos[0]), [66.125, 55.125, 44.125]);
+  }
+  assert.equal((await there()).length, 4);                                       // the full form has them all
+});
+
+test('a video or a model with the noteId of a withdrawn note goes like an image does; one that the note only links to stays, and so does another thing of the same name', async () => {
+  const r = await room(), note = await r.note('Wil Drawn'), at = (x, more) => ({ transform: { x, y: 1, z: 1 }, ...more }), link = (a) => ({ kind: 'url', asset: a.id, url: a.url, title: 'x' });
+  await r.on('POST', '/steps/header', { session: 's1' });
+  const film = await r.asset('film.webm', at(77.125, { noteId: note.id }), 'x'), jug = await r.asset('jug.obj', at(66.125, { noteId: note.id })), other = await r.asset('jug.obj', at(55.125)), linked = await r.asset('shelf.obj', at(44.125));
+  await r.on('PATCH', `/annotations/${note.id}`, { links: [link(film), link(linked)] }); await r.on('POST', '/steps', { kind: 'end' });
+  await r.on('PATCH', `/annotations/${note.id}`, { consent: false });
+  for (const query of [FREE, STILL]) {
+    assert.deepEqual((await r.get('/export', query)).project.assets.map((a) => a.id), [other.id, linked.id], query);
+    for (const file of FILES.filter((f) => !f.startsWith('/traces'))) { const t = await r.text(file, query); for (const gone of [film.id, 'film.webm', '77.125', jug.id, '66.125']) assert.ok(!t.includes(gone), `${file} ${query} holds ${gone}`); }
+    assert.deepEqual((await r.get('/steps', query)).steps.find((s) => s.kind === 'end').state.map((x) => [x.name, x.pos[0]]), [['jug.obj', 55.125], ['shelf.obj', 44.125]], query);
+  }
+});
+
+test('what belonged to a withdrawn note stays out of the steps after it was deleted for good, by an end or at once, before the withdrawal or after', async () => {
+  for (const order of ['withdrawn first', 'deleted first']) for (const how of ['end', 'purge']) {
+    const r = await room(), note = await r.note('Wil Drawn'), stays = await r.note('Ann Other'), at = (x, more) => ({ transform: { x, y: 1, z: 1 }, ...more });
+    await r.on('POST', '/steps/header', { session: 's1' });
+    const things = [await r.asset('attic.png', at(77.125, { noteId: note.id }), 'x'), await r.asset('jug.obj', at(66.125, { noteId: note.id })), await r.asset('stable.png', at(44.125, { noteId: stays.id }), 'x')];
+    await r.on('POST', '/steps', { kind: 'say' });
+    const withdraw = () => r.on('PATCH', `/annotations/${note.id}`, { consent: false });
+    if (order === 'withdrawn first') await withdraw();
+    for (const t of things) await r.on('DELETE', `/assets/${t.id}${how === 'purge' ? '?purge=1' : ''}`);
+    if (how === 'end') await r.on('POST', '/steps', { kind: 'end' });
+    if (order === 'deleted first') await withdraw();
+    assert.deepEqual((await r.get('/export')).project.assets, []);
+    for (const query of [FREE, STILL]) {
+      for (const file of FILES.filter((f) => !f.startsWith('/traces'))) { const t = await r.text(file, query); for (const gone of [things[0].id, 'attic', '77.125', things[1].id, 'jug', '66.125']) assert.ok(!t.includes(gone), `${order}, ${how}: ${file} ${query} holds ${gone}`); }
+      assert.deepEqual((await r.get('/steps', query)).steps.filter((s) => s.kind === 'add').map((s) => s.after?.pos[0] ?? null), [null, null, 44.125], `${order}, ${how}, ${query}`);
+    }
+    const all = await r.get('/steps'); assert.equal(all.steps[0].after.pos[0], 77.125);                        // everything is still in the full form, in the shape it had
+    for (const s of all.steps) assert.ok(Object.keys(s).every((k) => ['n', 't', 'at', 'kind', 'who', 'request', 'item', 'before', 'after', 'undoes', 'knew', 'state', 'cleared'].includes(k)), Object.keys(s).join(' '));
+    for (const file of ['/steps', '/steps.jsonl', '/assets']) { const t = await r.text(file); assert.ok(!t.includes(note.id) && !/tie/i.test(t), `${file} says nothing of the tie`); }
+  }
+});
+
+test('nothing that stays points by id at a thing that went with a withdrawn note', async () => {
+  const r = await room(), note = await r.note('Wil Drawn'), at = (x, more) => ({ transform: { x, y: 1, z: 1 }, ...more });
+  await r.on('POST', '/steps/header', { session: 's1' });
+  const shelf = await r.asset('shelf.obj', at(66.125, { noteId: note.id })), lamp = await r.asset('lamp.obj', at(55.125));
+  const near = [{ objectId: 'jug', assetId: shelf.id, angle: 5, x: 1, y: 2, z: 3 }, { objectId: 'bulb', assetId: lamp.id, angle: 9, x: 4, y: 5, z: 6 }];
+  const on = await r.note('Ann Other', { objectId: 'zzshelf', assetId: shelf.id, nearObjects: near }), beside = await r.note('Ann Other', { objectId: 'bulb', assetId: lamp.id });
+  const reply = await r.note('Ann Other', { parent: on.id, assetId: shelf.id });
+  // everything else that can name a thing by its id (a link of a note that stays would keep the thing in the file): what a thing goes with, a program's step, a remark, the log
+  await r.on('PATCH', `/annotations/${on.id}`, { links: [{ kind: 'url', asset: lamp.id, url: lamp.url, title: 'the lamp' }] });
+  await r.on('PATCH', `/assets/${lamp.id}`, { transform: { x: 54.125, y: 1, z: 1 }, step: { on: shelf.id, relation: `on ${shelf.id}`, request: 'r1', knew: { near: [shelf.id] } } });
+  await r.on('POST', '/steps', { kind: 'say', text: `by ${shelf.id}`, item: shelf.id }); await r.on('POST', '/steps', { kind: 'confirm', text: 'x', item: lamp.id, thing: { is: shelf.id } });
+  await r.remarks('s1', [{ id: 'r1', proposal: { asset: shelf.id, object: shelf.id } }]); await r.log('s1', [['model:load', { asset: shelf.id }], ['model:load', { asset: lamp.id }], ['xr:end', {}]]);
+  await r.on('PATCH', `/annotations/${note.id}`, { consent: false });
+  const nothing = async (when) => { for (const query of [FREE, STILL]) {
+    for (const file of FILES.filter((f) => !f.startsWith('/traces'))) { const t = await r.text(file, query), i = t.indexOf(shelf.id); assert.equal(i, -1, `${when}: ${file} ${query} points at the shelf: …${t.slice(Math.max(0, i - 90), i + 60)}`); }
+    const notes = (await r.get('/export', query)).contributions, graph = (await r.get('/export?format=edm', query))['@graph'];
+    for (const [id, want] of [[on.id, { x: 1.5, y: 2.5, z: 3.5, itemGone: true }], [reply.id, { x: 1.5, y: 2.5, z: 3.5, itemGone: true }]]) {
+      assert.deepEqual(notes.find((n) => n.id === id).anchor, want, when); assert.deepEqual(graph.find((n) => n['@id'].endsWith(`/annotations/${id}`))['glossy:anchor'], want, when);
+    }
+    for (const t of [notes, graph]) assert.ok(!JSON.stringify(t).includes('zzshelf'), when);
+    assert.deepEqual([on, beside].map((n) => graph.find((g) => g['@id'].endsWith(`/annotations/${n.id}`))['dcterms:spatial']), ['room', 'room, on bulb'], when);
+    assert.deepEqual(notes.find((n) => n.id === beside.id).anchor.assetId, lamp.id); assert.deepEqual(notes.find((n) => n.id === on.id).links.map((l) => l.asset), [lamp.id]);
+  } };
+  await nothing('withdrawn'); await r.on('DELETE', `/assets/${shelf.id}?purge=1`); await nothing('and deleted for good');
+  assert.equal((await r.get('/export')).contributions.find((n) => n.id === on.id).anchor.assetId, shelf.id);          // the full form has it
+  // the place before the words moved a note, and the near objects, which only the record has
+  const vf = createVoiceFree({ sessionOf: () => 's', notes: [{ id: 'gone-note', project: 'p', author: 'A', createdAt: '1', consent: false, anchor: {} }], assets: [{ id: 'a-shelf', project: 'p', name: 's', url: '/models/p/s.obj', noteId: 'gone-note' }] });
+  const n = vf.note({ id: 'n', project: 'p', author: 'B', createdAt: '2', consent: true, links: [], anchor: { x: 1, y: 1, z: 1, assetId: 'a-lamp', original: { x: 2, y: 2, z: 2, objectId: 'jug', assetId: 'a-shelf' } }, nearObjects: [{ objectId: 'jug', assetId: 'a-shelf', x: 3 }, { objectId: 'bulb', assetId: 'a-lamp', x: 4 }, { objectId: 'wall', x: 5 }] });
+  assert.deepEqual([n.anchor, n.nearObjects], [{ x: 1, y: 1, z: 1, assetId: 'a-lamp', original: { x: 2, y: 2, z: 2, itemGone: true } }, [{ x: 3, itemGone: true }, { objectId: 'bulb', assetId: 'a-lamp', x: 4 }, { objectId: 'wall', x: 5 }]]);
+});
+
+test('the log line of a note that stays does not name the thing it was left on when that thing went with a withdrawn note', async () => {
+  const r = await room(), note = await r.note('Wil Drawn'), attic = await r.asset('zzattic.obj', { noteId: note.id }), lamp = await r.asset('lamp.obj');
+  const on = await r.note('Ann Other', { objectId: 'zzattic', assetId: attic.id }), beside = await r.note('Ann Other', { objectId: 'lamp of Ann Other', assetId: lamp.id });   // a mesh without a name is called after the file
+  await r.log('s1', [[on, 'zzattic'], [beside, 'lamp of Ann Other']].map(([n, objectId]) => ['record:saved', { id: n.id, source: 'pinch', durationMs: 1200, objectId }]));
+  await r.log('s2', [['record:saved', { id: note.id, objectId: 'zzattic' }]]);
+  await r.on('PATCH', `/annotations/${note.id}`, { consent: false });
+  for (const when of ['withdrawn', 'and deleted for good']) {
+    for (const query of [FREE, STILL]) {
+      for (const file of FILES.filter((f) => /events|sessions/.test(f))) assert.ok(!(await r.text(file, query)).includes('zzattic'), `${when}: ${file} ${query}`);
+      assert.deepEqual((await r.get('/events', query)).events.map((e) => e.data), [{ id: on.id, source: 'pinch', durationMs: 1200 }, { id: beside.id, source: 'pinch', durationMs: 1200, objectId: 'lamp of P1' }], `${when} ${query}`);
+    }
+    if (when === 'withdrawn') await r.on('DELETE', `/assets/${attic.id}?purge=1`);
+  }
+  assert.equal((await r.get('/events'))[0].data.objectId, 'zzattic');
+  // the line says where the note was saved, also when its words moved it to another thing since
+  const at = (assetId, original) => ({ x: 1, y: 1, z: 1, assetId, ...(original ? { original: { x: 2, y: 2, z: 2, assetId: original } } : {}) }), n = (id, more) => ({ id, project: 'p', author: 'B', createdAt: '2', consent: true, links: [], ...more });
+  const vf = createVoiceFree({ sessionOf: () => 's', assets: [{ id: 'a-attic', project: 'p', name: 'zzattic.obj', url: '/models/p/z.obj', noteId: 'gone-note' }], notes: [n('gone-note', { consent: false, anchor: {} }), n('note-from', { anchor: at('a-lamp', 'a-attic') }), n('note-to', { anchor: at('a-attic', 'a-lamp') })] });
+  assert.deepEqual(vf.events(['note-from', 'note-to'].map((id) => ({ kind: 'record:saved', session: 's', data: { id, objectId: 'x' } }))).map((e) => e.data), [{ id: 'note-from' }, { id: 'note-to', objectId: 'x' }]);
 });
 
 test('a header cannot say which form a file is', async () => {

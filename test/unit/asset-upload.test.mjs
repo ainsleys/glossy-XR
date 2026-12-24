@@ -181,5 +181,7 @@ test('a .gltf with a byte order mark is changed like any other, and one nested t
   const r = await send(null, [['here.jpg', 'H']], deep);
   assert.deepEqual([r.status, r.stored === deep, r.body.files], [201, true, undefined]);
   assert.equal((await list()).length, before + 1);
-  assert.equal(fs.readdirSync(path.join(dir, 'models', assets.split('/').at(-2))).length, (await list()).length);   // a folder for each asset, and none without one
+  const folders = () => fs.readdirSync(path.join(dir, 'models', assets.split('/').at(-2))).length, want = (await list()).length;
+  for (let i = 0; i < 40 && folders() > want; i++) await new Promise((d) => setTimeout(d, 50));   // the folder of a refused upload goes just after the answer
+  assert.equal(folders(), want);   // a folder for each asset, and none without one
 });
