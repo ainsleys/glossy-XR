@@ -583,7 +583,7 @@ Three environment variables configure it:
 | `ore:Aggregation`, the project | `/api/projects/<id>#aggregation` | `edm:aggregatedCHO`, `edm:dataProvider`, `edm:provider`, `edm:rights`, `edm:isShownAt` (the main page, `/?project=<id>`), `edm:isShownBy` (the first 3D asset, else the first asset; absent with no assets), `edm:hasView` (the other assets, when there is more than one). |
 | `edm:ProvidedCHO`, each contribution | `/api/projects/<id>/annotations/<aid>` | `dc:title` (`Answer to “<prompt>”`, else the first eight words of the transcript, else `Voice annotation by <author>`), `dc:creator` (author), `dcterms:created`, `dc:type` (`reply to a voice annotation`, `interview answer` or `voice annotation`), `edm:type` `SOUND`, `dcterms:isPartOf` (the project), `dcterms:spatial` (project name and `on <objectId>`), `dc:description` (the transcript, tagged with its language; absent when empty or rejected as unclear), `dc:language` (when a language is known), `dcterms:temporal` (the TimeSpan of the note's own `period`, and nothing else; absent without one), `glossy:timeLayer` (its time layers), `dc:subject` (its perspectives), `edm:isRelatedTo` and `glossy:replyTo` (the parent, when it is included), and the `glossy:` properties below. |
 | `edm:WebResource`, each recording | the audio URL | `dc:format` `audio/webm`, `audio/ogg` or `audio/mp4` by the stored file's extension, else `application/octet-stream`, `ebucore:duration` (milliseconds, a number) and `dcterms:extent` (the same as an ISO 8601 duration, to the millisecond, `PT1.25S`), both absent when the length is not known, `dcterms:created`, `dc:creator`, `edm:rights`, `dcterms:provenance`: a sentence of paradata saying whether the clip was recorded in a headset or on a desktop, whether a hand trace exists and how many of its frames were reconstructed, and which model and backend transcribed it (with "after the local transcription was rejected as <reason>" when the cloud fallback produced the text, or "a cloud transcription was attempted and failed"), whether the language was detected or set, or that transcription failed or was not done. |
-| `edm:WebResource`, each linked file | the link's `url` | For every link that has a `url` (photographs, documents and pages alike): `dc:title` (title, else the URL), `dc:type` `photograph` for a link of kind `image`, `edm:rights`. |
+| `edm:WebResource`, each linked file | the link's `url` | For every link that has a `url` (photographs, documents and pages alike): `dc:title` (title, else the URL), `dc:type` `image` for a link of kind `image`, `edm:rights`. |
 | `ore:Aggregation`, each contribution | `/api/projects/<id>/annotations/<aid>#aggregation` | `edm:aggregatedCHO`, `edm:dataProvider`, `edm:provider`, `edm:rights`, `edm:ugc` `"true"` (a string), `edm:isShownBy` (the audio), `edm:isShownAt` (the clip in the scene, `/?project=<id>&focus=<aid>`), `edm:hasView` (the linked files, when any). |
 | `edm:TimeSpan`, one per distinct period | `/api/projects/<id>/export#timespan-<hash>`, 16 hex characters made from the text of `from`, `to` and `label`: the same period has the same address in every export of the project in the same form, also after other notes came or went. In a reduced form a label that holds a contributor's name is written with a code, so its address is another | `skos:prefLabel` (the label, else `from–to`), `edm:begin` and `edm:end` (`from` and `to`, when they are a year or a date), `skos:note` (any other text, as below). |
 | `edm:TimeSpan`, one per time layer | `/api/projects/<id>/time-layers/<layerId>` | `skos:prefLabel` (the name, and each of `names` tagged with its language), `edm:begin` and `edm:end` as above, `skos:note` (the period's label, and any text that is no year or date), `glossy:sort`. |
@@ -591,7 +591,7 @@ Three environment variables configure it:
 
 A property with one value has the value itself, and one with several has a list.
 
-**What a file is.** `dc:type` on a web resource is a word, and not one of the values of `edm:type`, because EDM asks that the two differ.
+**What a file is.** `dc:type` on a web resource is a word, and not one of the values of `edm:type` (`3D`, `IMAGE`, `VIDEO`), because EDM asks that the two differ.
 
 | `dc:type` | The asset |
 |---|---|
@@ -599,7 +599,7 @@ A property with one value has the value itself, and one with several has a list.
 | `point cloud` | `pcd` |
 | `Gaussian splat` | `splat` |
 | `3D model, point cloud or Gaussian splat` | `ply`: the file can hold any of them, and only the page looks inside |
-| `photograph` | `image`, and a linked file of kind `image` |
+| `image` | `image`, and a linked file of kind `image`: a photograph, a drawing or a map, which the server cannot tell |
 | `panorama` | `image` with `options.mode` `sphere` |
 | `video`, `panorama video` | `video`, and with `options.mode` `sphere` |
 
@@ -726,7 +726,7 @@ No versioning rule has been written down before; this section records the practi
 
 - `ebucore:duration` is a number of milliseconds, and the ISO form is `dcterms:extent`, exact to the millisecond. A length that is not known is absent; it was zero.
 - `edm:begin` and `edm:end` are written only for a year or a date. They held any text of a period; such text is now in `skos:note`.
-- A file's kind is `dc:type` and not `edm:type`, in words of its own (`3D model`, `photograph`) and no longer `3D`, `IMAGE` or `VIDEO`.
+- A file's kind is `dc:type` and not `edm:type`, in words of its own (`3D model`, `image`, `panorama`) and no longer `3D`, `IMAGE` or `VIDEO`.
 - The address of a period is made from its text and not from its number in the file.
 - The context says that `glossy:` is a prefix, so a JSON-LD 1.1 reader expands every `glossy:` term. Before, only the few with an entry of their own were expanded. The coordinates in `glossy:anchor` have an address too; they had none and were dropped.
 - New: the TimeSpan of a time layer, the Concept of a perspective, `dc:subject`, and under `glossy:` the terms `timeLayer`, `perspective`, `everyTimeLayer`, `everyPerspective` and `sort`.
