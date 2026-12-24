@@ -7,8 +7,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createServer } from 'vite';
-import { copyPage } from '../fixtures/page-copy.mjs';
+import { copyPage, startPage } from '../fixtures/page-copy.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const MARK = 'PRIVATE-MARKER-0123456789-ABCDEFGHIJ';
@@ -22,13 +21,8 @@ const PRIVATE = {
   'package.json': JSON.stringify({ type: 'module', description: MARK }), 'package-lock.json': JSON.stringify({ name: MARK }),
   '.env': `KEY=${MARK}`, '.env.local': `KEY=${MARK}`, 'client/.env': `KEY=${MARK}`,
 };
-let dir, server, port, forbidden;
-const envBefore = process.env.GLOSSY_DATA, folderBefore = process.cwd();
+let dir, page, port, forbidden;
 
-const start = () => createServer({
-  configFile: path.join(dir, 'vite.config.js'), cacheDir: path.join(dir, '.cache'), logLevel: 'silent',
-  server: { port: 0, strictPort: false, host: '127.0.0.1' },
-});
 // http.request sends the path as it is written; fetch would tidy ../ away before it is sent
 const get = (url, headers = {}) => new Promise((resolve, reject) => {
   http.request({ host: '127.0.0.1', port, path: url, headers }, (res) => {
@@ -50,20 +44,12 @@ before(async () => {
   const own = config.filter((file) => /\.[cm]?[jt]s$/.test(file) && !/^(client|shared)\//.test(file));
   for (const file of own) fs.appendFileSync(path.join(dir, file), `\n// ${MARK}\n`);
   forbidden = [...new Set([...Object.keys(PRIVATE), ...own])];
-  process.env.GLOSSY_DATA = path.join(dir, 'recordings');
-  process.chdir(dir);   // as npm does: the page server is started from the checkout's folder
-  server = await start();
-  await server.listen();
-  port = server.httpServer.address().port;
+  page = await startPage(dir, { env: { GLOSSY_DATA: path.join(dir, 'recordings') } });
+  port = page.port;
 });
 after(async () => {
-  process.chdir(folderBefore);
-  // Closing waits for every request that Vite still works on, so one that hangs would keep it, and the folder, for ever.
-  let timer;
-  await Promise.race([server?.close(), new Promise((resolve) => { timer = setTimeout(resolve, 5000); })]);
-  clearTimeout(timer);
-  if (envBefore === undefined) delete process.env.GLOSSY_DATA; else process.env.GLOSSY_DATA = envBefore;
-  fs.rmSync(dir, { recursive: true, force: true });
+  await page?.stop();
+  if (dir) fs.rmSync(dir, { recursive: true, force: true });
 });
 
 // Vite also lets a file through once a module that imports it was asked for, so this comes before any other request:
@@ -188,16 +174,8 @@ test('the wasm files of the page and of the packages still load', async () => {
 });
 
 test('the page server does not start when the data folder is inside a folder that is handed out', async () => {
-  const kept = process.env.GLOSSY_DATA;
-  try {
-    fs.symlinkSync(path.join(dir, 'client'), path.join(dir, 'link'), 'junction');
-    for (const inside of ['client/public/data', 'shared/data', 'node_modules/data', 'client', 'link/new', 'link/new/deeper', 'dist', 'dist/data']) {
-      process.env.GLOSSY_DATA = path.join(dir, inside);
-      await assert.rejects(async () => { await (await start()).close(); }, /GLOSSY_DATA is inside/, inside);
-    }
-    for (const beside of ['client-data', 'dist-data', 'new/deeper']) {
-      process.env.GLOSSY_DATA = path.join(dir, beside);
-      await (await start()).close();
-    }
-  } finally { process.env.GLOSSY_DATA = kept; }
+  fs.symlinkSync(path.join(dir, 'client'), path.join(dir, 'link'), 'junction');
+  const start = async (folder) => { await (await startPage(dir, { env: { GLOSSY_DATA: path.join(dir, folder) }, cacheDir: '.cache-start' })).stop(); };
+  for (const inside of ['client/public/data', 'shared/data', 'node_modules/data', 'client', 'link/new', 'link/new/deeper', 'dist', 'dist/data']) await assert.rejects(start(inside), /GLOSSY_DATA is inside/, inside);
+  for (const beside of ['client-data', 'dist-data', 'new/deeper']) await start(beside);
 });
