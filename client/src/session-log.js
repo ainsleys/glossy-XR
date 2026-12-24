@@ -6,7 +6,7 @@
 // scripts/session-report.mjs turns them into a readable summary.
 //
 // Vocabulary (kind → data):
-//   session:start      { ua, visitor, viewport, href }
+//   session:start      { ua, visitor, viewport, href }   href: the page's address without its `name` parameter
 //   project:open       { id, name, assets }
 //   model:load         { asset, type, fetch?, parse?, index?, draw?, total?, gap?, bytes?, vertices, triangles, meshes, textures, texture_max? }   one line for each model the page loads, a second after the first frame that drew it; the stages in ms (README, Session log)
 //   xr:start / xr:end  {}
@@ -35,7 +35,13 @@
 //   error              { message, source? }
 //   control            { action, args }      an operator message received (POST /api/projects/:id/control)
 // `t` is ms since the page loaded, `at` the client clock; the server adds `received`.
-// Nothing here carries audio or transcript text.
+// Nothing here carries audio or transcript text, or the wearer's name. Texts that somebody typed are in it in five places:
+// the project's name (project:open); the layer (record:start); the args of a control message (the text of a `say`); the
+// name of an object inside a model file (GLB, glTF, OBJ) that was aimed at or walked into; and, where that object has no
+// name, the name of the asset or of its file, for aiming also where the name is an exporter's, such as mesh_0. The last two
+// are in record:end (about), record:saved (objectId) and move (blockedBy). A photo's object is always called `image`.
+
+import { withoutName } from '../../shared/page-address.js';
 
 const FLUSH_MS = 2000, FLUSH_AT = 50;
 
@@ -71,6 +77,8 @@ export function createSessionLog({ fetchImpl = fetch } = {}) {
   }
   /** Events logged before a project is open wait for it. */
   log.setProject = (id) => { projectId = id; if (queue.length) flush(); };
+  /** The first line of the log. */
+  log.begin = ({ visitor }) => log('session:start', { ua: navigator.userAgent.slice(0, 200), visitor, viewport: [innerWidth, innerHeight], href: withoutName(location.pathname + location.search) });
   log.flush = flush;
   log.session = session;
   Object.defineProperty(log, 'pending', { get: () => queue.length });
@@ -78,7 +86,8 @@ export function createSessionLog({ fetchImpl = fetch } = {}) {
 
   // a page going away sends what it has
   addEventListener('pagehide', () => { log('session:end'); flush({ beacon: true }); });
-  addEventListener('error', (e) => log('error', { message: String(e.message || e.error || 'error').slice(0, 300), source: e.filename ? `${e.filename.split('/').pop()}:${e.lineno}` : undefined }));
+  // the source of an error in the page itself is the page's address
+  addEventListener('error', (e) => log('error', { message: String(e.message || e.error || 'error').slice(0, 300), source: e.filename ? `${withoutName(e.filename).split('/').pop()}:${e.lineno}` : undefined }));
   addEventListener('unhandledrejection', (e) => log('error', { message: String(e.reason?.message || e.reason || 'rejection').slice(0, 300) }));
   return log;
 }

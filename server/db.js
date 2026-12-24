@@ -122,6 +122,9 @@ export function openDb(dataDir, { readOnly = false } = {}) {
       UNIQUE (project_id, n)
     );
   `);
+  // Deleted text is overwritten in the file, not only taken out of the tables. A setting of this connection: it writes nothing.
+  // Its cost, on a database of 315 MB: 0.2 ms more for each stored transcript or erased note, nothing measurable for a new note or for events.
+  db.exec('PRAGMA secure_delete = ON');
   // columns added after the first release
   const addCols = (table, defs) => {
     const have = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
@@ -152,6 +155,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     ['script', 'TEXT'],             // interview script: JSON {questions:[{id, text, ...}]}
     ['cloud_fallback', 'INTEGER NOT NULL DEFAULT 0'],  // unclear local transcripts may go to the cloud backend, for clips that consented
     ['ui_language', 'TEXT'],        // language of the contributor strings in the page and headset panel: en | tr; NULL = en
+    ['deleted_at', 'TEXT'],         // when the project was deleted: it counts as gone, and its rows go once its files are deleted (server/project-files.js)
   ]);
   addCols('chat', [['t0', 'REAL'], ['t1', 'REAL']]);   // where the voice of a spoken message began, and its last sound: page time, ms
   addCols('assets', [
@@ -181,12 +185,18 @@ export function openDb(dataDir, { readOnly = false } = {}) {
   const q = {
     listProjects: db.prepare(`
       SELECT p.*, (SELECT COUNT(*) FROM annotations a WHERE a.project_id = p.id) AS annotation_count
-      FROM projects p ORDER BY updated_at DESC`),
-    getProject: db.prepare(`SELECT * FROM projects WHERE id = ?`),
+      FROM projects p WHERE p.deleted_at IS NULL ORDER BY updated_at DESC`),
+    getProject: db.prepare(`SELECT * FROM projects WHERE id = ? AND deleted_at IS NULL`),
     insertProject: db.prepare(`INSERT INTO projects (id, name, transform, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`),
     updateProject: db.prepare(`UPDATE projects SET name = ?, transform = ?, language = ?, script = ?, cloud_fallback = ?, ui_language = ?, updated_at = ? WHERE id = ?`),
     setModel: db.prepare(`UPDATE projects SET model_url = ?, model_type = ?, model_name = ?, updated_at = ? WHERE id = ?`),
-    deleteProject: db.prepare(`DELETE FROM projects WHERE id = ?`),
+    markDeleted: db.prepare(`UPDATE projects SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL`),
+    listDeleted: db.prepare(`SELECT id FROM projects WHERE deleted_at IS NOT NULL`),
+    deleteProject: db.prepare(`DELETE FROM projects WHERE id = ? AND deleted_at IS NOT NULL`),
+    projectSounds: db.prepare(`SELECT audio_url AS url FROM annotations WHERE project_id = ?1 UNION SELECT audio_url FROM chat WHERE project_id = ?1 AND audio_url IS NOT NULL`),
+    liveSounds: db.prepare(`SELECT s.audio_url AS url FROM (SELECT project_id, audio_url FROM annotations UNION ALL SELECT project_id, audio_url FROM chat WHERE audio_url IS NOT NULL) s
+      JOIN projects p ON p.id = s.project_id WHERE p.deleted_at IS NULL`),
+    liveModelUrls: db.prepare(`SELECT a.url FROM assets a JOIN projects p ON p.id = a.project_id WHERE p.deleted_at IS NULL AND a.clearing_at IS NULL`),
     listAnnotations: db.prepare(`${ANN} WHERE a.project_id = ? ORDER BY a.created_at`),
     listNoteFacts: db.prepare(`SELECT id, author, created_at, consent, parent_id FROM annotations WHERE project_id = ? ORDER BY created_at`),
     listAllAnnotations: db.prepare(`${ANN} ORDER BY a.project_id, a.created_at`),
@@ -330,7 +340,26 @@ export function openDb(dataDir, { readOnly = false } = {}) {
           (cloudFallback === undefined ? !!row.cloud_fallback : cloudFallback) ? 1 : 0, uiLanguage === undefined ? row.ui_language : uiLanguage, now(), id);
         return api.projects.get(id);
       },
-      remove: (id) => q.deleteProject.run(id).changes > 0,
+      /** Marks the project as deleted. It counts as gone; projectFiles.finish deletes its files and then calls forget. */
+      markDeleted: (id) => q.markDeleted.run(now(), id).changes > 0,
+      /** The ids of the projects that are marked, whose files are still to be deleted. */
+      deleting: () => q.listDeleted.all().map((r) => r.id),
+      /** Deletes the row of a marked project, and with it every row of every table that belongs to it. */
+      forget: (id) => { q.deleteProject.run(id); },
+      /**
+       * Writes the log beside the database (`glossy.db-wal`) into it and empties the log, which else keeps deleted text.
+       * Returns false when another program is reading just now. It does not wait for that one: the server would stand still.
+       */
+      emptyLog: () => {
+        db.exec('PRAGMA busy_timeout = 0');
+        try { return !db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy; } finally { db.exec('PRAGMA busy_timeout = 5000'); }
+      },
+      /** The addresses of the sounds of a project's notes and messages, also of a marked one. */
+      sounds: (id) => q.projectSounds.all(id).map((r) => r.url),
+      /** The same of all projects that are not marked. */
+      liveSounds: () => q.liveSounds.all().map((r) => r.url),
+      /** The addresses of the models of all projects that are not marked. */
+      liveModelUrls: () => q.liveModelUrls.all().map((r) => r.url),
     },
     assets: {
       list: (projectId) => q.listAssets.all(projectId).map(assetRow),

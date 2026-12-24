@@ -215,9 +215,10 @@ export function labelOf(p) {
 
 /**
  * Cuts remarks out of session recordings. `sessionDir` holds a folder of recordings for each project (the session-audio
- * routes write it); the cut files go to a folder for each project under `cutDir` and are used again.
+ * routes write it); the cut files go to a folder for each project under `cutDir` and are used again. `exists` says whether a
+ * project is still there: for a deleted one no folder is made.
  */
-export function createCutter({ sessionDir, cutDir, ffmpeg = process.env.FFMPEG || 'ffmpeg', execFile = nodeExecFile }) {
+export function createCutter({ sessionDir, cutDir, exists = () => true, ffmpeg = process.env.FFMPEG || 'ffmpeg', execFile = nodeExecFile }) {
   const run = (args) => new Promise((resolve, reject) => execFile(ffmpeg, ['-v', 'error', ...args], { timeout: 60_000 },
     (err, stdout, stderr) => (err ? reject(new Error(`ffmpeg failed: ${String(stderr || '').trim() || err.message}`)) : resolve(String(stdout)))));
   const lengths = new Map();   // recording -> { stamp, ms }: a promise of its length, kept until the file changes
@@ -252,7 +253,8 @@ export function createCutter({ sessionDir, cutDir, ffmpeg = process.env.FFMPEG |
     const dir = path.join(cutDir, p.project), file = path.join(dir, `${s.name}-${s.from}-${s.to}.m4a`);
     // a recording that has grown since the cut was made may hold more of the stretch, so it is cut again
     try { if ((await fsp.stat(file)).mtimeMs >= (await fsp.stat(s.recording)).mtimeMs) return file; } catch {}
-    await fsp.mkdir(dir, { recursive: true });
+    if (!exists(p.project)) return null;                                    // deleted while the recording was looked at
+    fs.mkdirSync(dir, { recursive: true });                                 // at once, so that no deletion comes in between
     const tmp = path.join(dir, `${randomUUID()}.tmp`);                      // renamed when complete, so no request is sent half a file
     try {
       await run(['-y', '-ss', String(s.from / 1000), '-i', s.recording, '-t', String((s.to - s.from) / 1000), '-vn', '-ac', '1', '-c:a', 'aac', '-b:a', '64k', '-movflags', '+faststart', '-f', 'mp4', tmp]);
@@ -267,6 +269,5 @@ export function createCutter({ sessionDir, cutDir, ffmpeg = process.env.FFMPEG |
     cut,
     /** Where the page finds the sound of a proposal, and the page time at which that sound begins; null when there is none. */
     clip: async (p) => { const s = await stretch(p); return s && { url: `/api/projects/${p.project}/proposals/${encodeURIComponent(p.id)}/audio`, t0: s.t0 + s.from }; },
-    remove: (projectId) => fsp.rm(path.join(cutDir, projectId), { recursive: true, force: true }),
   };
 }

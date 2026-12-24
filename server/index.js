@@ -31,6 +31,7 @@ import { carry, isPlaced } from '../shared/transform.js';
 import { applyWords } from './words.js';
 import { parseMeta, StepError } from './steps.js';
 import { createModelFiles, gatherGltf } from './models.js';
+import { createProjectFiles } from './project-files.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
 import { createOriginCheck, parseOrigins } from './origin.js';
@@ -67,6 +68,7 @@ function queueTranscription(record) {
   if (!transcriber.enabled) return;
   const file = path.join(AUDIO_DIR, path.basename(record.audioUrl));
   const project = db.projects.get(record.project);
+  if (!project) return;                                      // deleted, and its files are not all deleted yet
   // language: the clip's own setting, else the project's, else the backend detects
   const language = record.language || project?.language || undefined;
   const allowCloud = () => {
@@ -77,7 +79,7 @@ function queueTranscription(record) {
   const names = (record.nearObjects || []).map((o) => o?.objectId).filter(Boolean);
   transcriber.enqueue(record.id, file, { language, allowCloud, names }, (err, result) => {
     const cur = db.annotations.get(record.project, record.id);
-    if (!cur) return;                                        // deleted while queued
+    if (!cur || !db.projects.get(record.project)) return;    // deleted while queued, the note or its project
     const unclear = err ? null : unclearReason(result.text);      // the model looped, or transcribed silence as a subtitle credit: keep the raw text in meta, store no transcript
     const cloud = result?.cloud ? { cloud: result.cloud } : {};      // the local text was rejected and the clip was sent to the cloud backend (with `error` if that failed)
     const updated = err
@@ -285,14 +287,17 @@ io.engine.use((req, res, next) => {
 });
 app.use((req, res, next) => { const why = refusal(req); if (why) res.status(403).json({ error: why }); else next(); });
 
-app.use('/audio', express.static(AUDIO_DIR, { maxAge: '1h' }));
-// max-age 0: a re-uploaded file keeps its name, so browsers must revalidate (the ETag changes) instead of showing yesterday's model for a day
 const modelFiles = createModelFiles({ dir: MODEL_DIR, assets: db.assets });
-app.use('/models', (req, res, next) => {
+const projectFiles = createProjectFiles({ dataDir: DATA_DIR, projects: db.projects, modelFiles });
+const unlessHeldBack = (held) => (req, res, next) => {
   let at; try { at = decodeURIComponent(req.path); } catch { return next(); }   // express.static answers a malformed address
-  if (modelFiles.heldBack(at)) return res.status(404).end();
+  if (held(at)) return res.status(404).end();
   next();
-});
+};
+app.use('/audio', unlessHeldBack((at) => projectFiles.heldBack('audio', at)));
+app.use('/audio', express.static(AUDIO_DIR, { maxAge: '1h' }));
+app.use('/models', unlessHeldBack((at) => modelFiles.heldBack(at) || projectFiles.heldBack('models', at)));
+// max-age 0: a re-uploaded file keeps its name, so browsers must revalidate (the ETag changes) instead of showing yesterday's model for a day
 app.use('/models', express.static(MODEL_DIR, { maxAge: 0, setHeaders: (res, p) => {
   if (p.endsWith('.gltf')) res.setHeader('Content-Type', 'model/gltf+json');
   if (p.endsWith('.glb')) res.setHeader('Content-Type', 'model/gltf-binary');
@@ -322,6 +327,7 @@ const modelUpload = multer({
     // A folder for each upload, so that two uploads with one file name do not share a file. The names inside stay as they
     // were, because a model names its sidecars by them.
     destination: (req, _file, cb) => {
+      if (!db.projects.get(req.params.id)) return cb(new Error('project not found'));   // deleted since the upload began: its folder is not made again
       req.uploadId ||= randomUUID().slice(0, 8);
       const dir = path.join(MODEL_DIR, req.params.id, req.uploadId);
       fs.mkdirSync(dir, { recursive: true });
@@ -338,6 +344,13 @@ const projectOr404 = (req, res, next) => {
   req.project = db.projects.get(req.params.id);
   if (!req.project) return res.status(404).json({ error: 'project not found' });
   next();
+};
+// For the routes that receive a body in pieces: the project may have been deleted while it came. The sound that was stored
+// meanwhile is deleted again. Between this check and the end of the route nothing may wait before the row is written.
+const stillThere = async (req, res, next) => {
+  if (db.projects.get(req.params.id)) return next();
+  if (req.file) await fsp.rm(req.file.path, { force: true }).catch((e) => console.warn(`audio: ${req.file.filename} is not deleted (${e.message})`));
+  res.status(404).json({ error: 'project not found' });
 };
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, projects: db.projects.list().length, transcription: transcriber.info() }));
@@ -391,18 +404,15 @@ function sanitizeScript(sc) {
   return { ...sc, questions };
 }
 app.delete('/api/projects/:id', projectOr404, async (req, res) => {
-  for (const a of db.annotations.list(req.params.id)) await fsp.unlink(path.join(AUDIO_DIR, path.basename(a.audioUrl))).catch(() => {});
-  await fsp.rm(path.join(MODEL_DIR, req.params.id), { recursive: true, force: true });
-  await fsp.rm(path.join(DATA_DIR, 'session-audio', req.params.id), { recursive: true, force: true });   // the session recordings are the visitor's voice, like the clips
-  await cutter.remove(req.params.id);
-  db.projects.remove(req.params.id);
+  db.projects.markDeleted(req.params.id);                          // first, so that nothing new is stored while the files go
   io.emit('project:deleted', { id: req.params.id });
-  res.status(204).end();
+  if (await projectFiles.finish([req.params.id])) return res.status(204).end();
+  res.status(500).json({ error: 'the project is deleted, but not yet all of its files: the server tries again within the hour' });
 });
 
 // assets: a project holds any number (meshes, clouds, splats, images, video), each with its own transform
 // upload: field "model" (the main file) plus optional sidecar files in "files" and an optional "transform" (JSON text)
-app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: 'model', maxCount: 1 }, { name: 'files', maxCount: 50 }]), (req, res) => {
+app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: 'model', maxCount: 1 }, { name: 'files', maxCount: 50 }]), stillThere, (req, res) => {
   const main = req.files?.model?.[0];
   const refuse = (error) => {                                      // a refused upload leaves no file
     if (req.uploadId) modelFiles.dropUpload(req.params.id, req.uploadId);
@@ -473,9 +483,10 @@ app.delete('/api/projects/:id/assets/:aid', projectOr404, async (req, res) => {
   if (purge) await modelFiles.finish([done.asset]);
   res.json({ step: brief(done.step) });
 });
-/** What was removed is kept for a day (server/steps.js). Looked at now, and then every hour. */
+/** What was removed is kept for a day (server/steps.js), and a deletion may be unfinished. Looked at now, and then every hour. */
 async function clearOld() {
   try { db.steps.clearOld(); } catch (e) { console.warn(`models: ${e.message}`); }
+  await projectFiles.finish();
   await modelFiles.finish();                                       // also what an earlier run, or a server that was stopped, did not finish
 }
 clearOld();
@@ -535,7 +546,7 @@ function sanitizeTransform(t) {
 // annotations (scoped to a project)
 app.get('/api/projects/:id/annotations', projectOr404, (req, res) => res.json(db.annotations.list(req.params.id)));
 
-app.post('/api/projects/:id/annotations', projectOr404, audioUpload.single('audio'), async (req, res) => {
+app.post('/api/projects/:id/annotations', projectOr404, audioUpload.single('audio'), stillThere, async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'audio file is required' });
   const v = validateAnnotation(req.body, req.params.id);
   if (v.errors.length) {
@@ -655,7 +666,7 @@ const SESSION_DIR = path.join(DATA_DIR, 'session-audio');
 const sessionName = (s) => String(s).replace(/[^a-z0-9-]/gi, '').slice(0, 40);
 const SESSION_PART_MAX = 512 * 1024 * 1024;   // one part: about 24 hours of speech at the usual 48 kbit/s
 const readSessionMeta = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };   // missing or unreadable: as if the part had not begun
-app.post('/api/projects/:id/session-audio/:session', projectOr404, express.raw({ type: () => true, limit: '8mb' }), (req, res) => {
+app.post('/api/projects/:id/session-audio/:session', projectOr404, express.raw({ type: () => true, limit: '8mb' }), stillThere, (req, res) => {
   const session = sessionName(req.params.session), part = Number(req.query.part) | 0, seq = Number(req.query.seq) | 0;
   if (!session || !Buffer.isBuffer(req.body) || !req.body.length || part < 0 || seq < 0) return res.status(400).json({ error: 'a session, a part, a seq and a body are required' });
   const dir = path.join(SESSION_DIR, req.params.id); fs.mkdirSync(dir, { recursive: true });
@@ -692,7 +703,7 @@ app.get('/api/projects/:id/session-audio/:file', projectOr404, (req, res) => {
 // of speech it was, which object it is about). The server keeps each as it was loaded, beside what a person at the
 // review page did with it (server/proposals.js). `clip` on a record says where its sound is, cut from the session
 // recording; it is null when the recording is not here.
-const cutter = createCutter({ sessionDir: SESSION_DIR, cutDir: path.join(DATA_DIR, 'proposal-audio') });
+const cutter = createCutter({ sessionDir: SESSION_DIR, cutDir: path.join(DATA_DIR, 'proposal-audio'), exists: (id) => !!db.projects.get(id) });
 const withClip = async (p) => ({ ...p, clip: await cutter.clip(p) });
 const listProposals = (projectId, query) => Promise.all(db.proposals.list(projectId, query).map(withClip));
 app.post('/api/projects/:id/proposals', projectOr404, (req, res) => {
@@ -745,6 +756,7 @@ async function speakRow(projectId, row) {
   }
   try {
     const file = await speaker.speak(row.text.slice(0, SPEECH_MAX_CHARS));
+    if (!db.projects.get(projectId)) return await fsp.rm(path.join(AUDIO_DIR, file), { force: true });   // deleted while the sound was made
     io.to(projectId).emit('chat', db.chat.setAudio(row.id, { audioUrl: `/audio/${file}` }));
   } catch (e) { console.warn(`speech: chat ${row.id}: ${e.message}`); }
 }
@@ -757,7 +769,7 @@ app.post('/api/projects/:id/chat', projectOr404, (req, res) => {
   res.status(201).json(row);
   if (req.body?.speak === true && row.role === 'operator') speakRow(req.params.id, row);
 });
-app.post('/api/projects/:id/chat/audio', projectOr404, audioUpload.single('audio'), (req, res) => {
+app.post('/api/projects/:id/chat/audio', projectOr404, audioUpload.single('audio'), stillThere, (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'audio file is required' });
   // Where the voice began and its last sound, in page time. Times that make no sense are left out: they must not cost the message.
   const ms = (v) => (typeof v === 'string' && v.trim() && Number(v) >= 0 && Number.isFinite(Number(v)) ? Number(v) : null);
@@ -769,6 +781,7 @@ app.post('/api/projects/:id/chat/audio', projectOr404, audioUpload.single('audio
   if (!transcriber.enabled) return;
   const language = req.body?.language || db.projects.get(req.params.id)?.language || undefined;
   transcriber.enqueue(`chat-${row.id}`, req.file.path, { language }, (err, result) => {
+    if (!db.projects.get(req.params.id)) return;                   // deleted while queued
     const updated = db.chat.setText(row.id, err ? { text: '', status: 'failed' } : { text: result.text, status: 'done' });
     io.to(req.params.id).emit('chat', updated);
   });
@@ -845,7 +858,8 @@ if (process.env.NODE_ENV === 'production') {
 }
 
 // multer and other errors as JSON
-app.use((err, _req, res, _next) => {
+app.use((err, req, res, _next) => {
+  if (req.project && !db.projects.get(req.project.id)) return res.status(404).json({ error: 'project not found' });   // it failed because the project was deleted meanwhile
   const code = err.code === 'LIMIT_FILE_SIZE' || err.type === 'entity.too.large' ? 413 : err instanceof StepError || err.type === 'entity.parse.failed' ? err.status : 500;
   res.status(code).json({ error: err.message || 'server error' });
 });
