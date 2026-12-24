@@ -60,9 +60,12 @@ test('review page: search, seek by word, period, photo link, consent, erase', as
   await chip.click();
   await expect(page.locator('article:not(.dim)')).toHaveCount(30);
 
+  // photo: placed by the upload itself, so no page that is open can fit it first
+  const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/assets'));
   // photo: becomes an image asset standing at the clip's anchor, and the record links to it
   await card.locator('input.photo').setInputFiles({ name: 'loom.png', mimeType: 'image/png', buffer: PNG });
   await expect(card.locator('.links img')).toHaveCount(1);
+  expect((await (await (await sent).response()).json()).transform.scale).toBe(0.5);
   const linked = await getOne(target.id);
   expect(linked.links).toHaveLength(1);
   expect(linked.links[0]).toMatchObject({ kind: 'image', title: 'loom.png' });

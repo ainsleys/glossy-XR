@@ -107,7 +107,7 @@ export function wordsTarget(transcript, anchor, near, language) {
   const may = !own || anchor.background || anchor.by === 'cone'
     || (chosen.size > 0 && anchor.size > 0 && chosen.size < SMALLER * anchor.size && chosen.angle <= CLOSE_DEG);
   if (!may) return null;
-  return { objectId: chosen.objectId, x: chosen.x, y: chosen.y, z: chosen.z, ...(chosen.size ? { size: chosen.size } : {}) };
+  return { objectId: chosen.objectId, x: chosen.x, y: chosen.y, z: chosen.z, ...(chosen.size ? { size: chosen.size } : {}), ...(chosen.assetId ? { assetId: chosen.assetId } : {}) };
 }
 
 /**
@@ -141,7 +141,7 @@ export function parseNearObjects(v) {
     if (!o || typeof o !== 'object' || !o.objectId) continue;
     const angle = num(o.angle), x = num(o.x), y = num(o.y), z = num(o.z), size = num(o.size);
     if (![angle, x, y, z].every(Number.isFinite) || !(angle >= 0 && angle <= 180)) continue;
-    out.push({ objectId: String(o.objectId).slice(0, 200), angle: Math.round(angle * 10) / 10, x: mm(x), y: mm(y), z: mm(z), ...(Number.isFinite(size) && size > 0 ? { size: mm(size) } : {}) });
+    out.push({ objectId: String(o.objectId).slice(0, 200), angle: Math.round(angle * 10) / 10, x: mm(x), y: mm(y), z: mm(z), ...(Number.isFinite(size) && size > 0 ? { size: mm(size) } : {}), ...(typeof o.assetId === 'string' && o.assetId ? { assetId: o.assetId.slice(0, 40) } : {}) });
   }
   return out;
 }

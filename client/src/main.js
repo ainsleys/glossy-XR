@@ -26,6 +26,7 @@ import { PointerLockControls } from 'three/addons/controls/PointerLockControls.j
 import { VoiceRecorder, SessionAudio } from './recorder.js';
 import { connect, projects as projectsApi, assets as assetsApi, annotations as annotationsApi, chat as chatApi } from './api.js';
 import { loadModel, SUPPORTED_EXTENSIONS } from './loaders.js';
+import { createFog, clearOfFog } from './fog.js';
 import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
 import { t, num, plural, LANGS, STRINGS } from '../../shared/strings.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
@@ -42,14 +43,14 @@ import {
 import {
   micState, readyMic, reopenMic, level, levelNode, measureLevel, updateLevel, recorder,
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
-  beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
+  carryPoints, beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
   messaging, onChat, spoken, updateTalk, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
   wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
 } from './capture.js';
 import { LAYERS, MARKER_RADIUS, PLAY_DISTANCE, DEFAULT_TRANSFORM } from './config.js';
 import {
   markers, markerGroup, fullDistance, updateFullDistance, addMarker, removeMarker, clearMarkers, updateCount, recolour,
-  applyLayerFilter, inTime, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
+  applyLayerFilter, shown, toDrawn, placeAgain, moveNotes, refreshNotes, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
   armDelete, pickForPinch, hoverId, updateHover, forgetHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
   forgetBands, raycaster, aimRay, aimMarker, aimPoint, playsNotes, inView,
 } from './playback.js';
@@ -165,7 +166,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
-renderer.xr.addEventListener('sessionstart', () => { log('xr:start'); forgetLearned(); sess.sampled = false; sess.askedAt = 0; });   // each headset session asks for one voice sample
+renderer.xr.addEventListener('sessionstart', () => { log('xr:start'); fog.warmUp(); forgetLearned(); sess.sampled = false; sess.askedAt = 0; });   // each headset session asks for one voice sample
 renderer.xr.addEventListener('sessionend', () => { log('xr:end'); resetPush(); forgetHeld(); });
 document.body.appendChild(renderer.domElement);
 const vrButton = VRButton.createButton(renderer, { optionalFeatures: ['hand-tracking'] });   // hands, when the headset tracks them, are part of a clip
@@ -228,17 +229,27 @@ let project = null;               // current project record
 let selectedId = null;            // asset whose transform the panel edits
 const selected = () => loaded.get(selectedId) || null;
 
-async function showAssets(p) {
-  for (const e of loaded.values()) {
-    e.model?.object.traverse((o) => o.geometry?.boundsTree && o.geometry.disposeBoundsTree());
-    assetsRoot.remove(e.group); e.model?.dispose();
-  }
-  loaded.clear();
-  const list = p.assets || [];
-  const isScene = (a) => !['image', 'video'].includes(a.type) || a.options?.mode === 'sphere';   // a photo linked to a clip hangs in the default room; it does not replace it
+const isScene = (a) => !['image', 'video'].includes(a.type) || a.options?.mode === 'sphere';   // a photo linked to a clip hangs in the default room; it does not replace it
+const hasTransform = (a) => Object.keys(a.transform || {}).length > 0;   // {} means "not placed yet"
+
+/** Take one model out of the scene and free what it holds. */
+function unloadAsset(e) {
+  e.model?.object.traverse((o) => o.geometry?.boundsTree && o.geometry.disposeBoundsTree());
+  assetsRoot.remove(e.group); e.model?.dispose();
+}
+/** What follows from the list alone: the default room or the grid, and which asset the panel edits. */
+function applyAssetList(list) {
   room.visible = !list.some(isScene);
   floorGrid.visible = !room.visible;
   selectedId = list.some((a) => a.id === selectedId) ? selectedId : (list[0]?.id ?? null);
+}
+
+/** Open a project's assets: everything that was shown goes, everything in the list is loaded. */
+async function showAssets(p) {
+  for (const e of loaded.values()) unloadAsset(e);
+  loaded.clear();
+  const list = p.assets || [];
+  applyAssetList(list);
   renderAssets();
   await Promise.all(list.map((a, i) => loadAsset(a, i)));
   frameAll();
@@ -248,32 +259,129 @@ async function showAssets(p) {
   if (focusId && markers.has(focusId)) { focusMarker(focusId); focusId = null; }   // the clip picked on the review page wins over framing
 }
 
+/**
+ * Bring the open project's models in line with a changed list, in place. Only a new model is loaded, only a missing one
+ * is removed, and one whose file or options changed is loaded again; every other model stays in the scene as it is.
+ * The view is framed only when the first scene model arrives in a project that had none.
+ */
+function updateAssets(p) {
+  const list = p.assets || [], ids = new Set(list.map((a) => a.id));
+  const hadScene = [...loaded.values()].some((e) => isScene(e.asset));
+  for (const [id, e] of loaded) if (!ids.has(id)) { loaded.delete(id); unloadAsset(e); }
+  applyAssetList(list);
+  const source = (a) => JSON.stringify([a.url, a.options || {}]);
+  const loads = [];
+  list.forEach((a, i) => {
+    const e = loaded.get(a.id);
+    if (!e || source(a) !== source(e.asset)) {
+      if (e) { moveNotes(a.id, e.drawnAt, e.stored); if (e.shownAt) carryPoints(a.id, e.shownAt, e.stored); unloadAsset(e); }
+      loads.push(loadAsset(a, i));
+      return;
+    }
+    if (!hasTransform(e.asset)) e.drawnAt = null;           // it had no stored place, so the server carries no note from there and neither does the page
+    e.asset = a; e.stored = a.transform;
+    if (changedElsewhere(e, 'visible', a.visible)) { e.group.visible = a.visible !== false; e.drawn = false; }
+    if (changedElsewhere(e, 'transform', a.transform) && hasTransform(a)) { e.transform = { ...DEFAULT_TRANSFORM, ...a.transform }; applyTransform(e); }
+    if (hasTransform(a)) e.drawnAt ??= { ...e.transform };   // this page placed it, and the server has the place now
+  });
+  const settle = () => { assetsRoot.updateMatrixWorld(true); updateFullDistance(); renderAssets(); };
+  settle();
+  refreshNotes();
+  if (loads.length) Promise.all(loads).then(() => {
+    if (project?.id !== p.id) return;                       // another project was opened meanwhile
+    if (!hadScene && list.some(isScene)) frameAll();
+    settle();
+  });
+}
+
+// The server sends every stored change to every page, also to the page that made it. A page must not apply its own
+// change when it comes back, because the person may have moved the model further since. So each entry keeps the value
+// last heard from the server (`known`) and the values this page has sent and not yet heard back (`sent`). A value that is
+// neither came from somewhere else and is applied. It also empties `sent`: if a value of this page's was stored after
+// it, that value comes next and is applied like any other, so the page ends on what the server holds.
+const storedKey = {
+  transform: (t) => (Object.keys(t || {}).length ? Object.keys(DEFAULT_TRANSFORM).map((k) => t[k] ?? DEFAULT_TRANSFORM[k]).join() : ''),
+  visible: (v) => String(v !== false),
+};
+function changedElsewhere(e, field, value) {
+  const key = storedKey[field](value), sent = e.sent[field];
+  if (key === e.known[field]) return false;
+  e.known[field] = key;
+  const i = sent.indexOf(key);
+  sent.splice(0, i < 0 ? sent.length : i + 1);
+  return i < 0;
+}
+/** Store one field of an asset, noting it as this page's own change. */
+async function saveAsset(e, field, value, only = {}) {
+  const key = storedKey[field](value), sent = e.sent[field];
+  const forget = () => { const i = sent.indexOf(key); if (i >= 0) sent.splice(i, 1); };
+  sent.push(key);
+  // One at a time for each asset: two requests at once may reach the server in either order, and the older value would stay.
+  const body = { [field]: field === 'transform' ? { ...value } : value, ...only }, projectId = project.id;
+  e.saving = (e.saving || Promise.resolve()).catch(() => {}).then(() => assetsApi.update(projectId, e.asset.id, body));
+  try {
+    const a = await e.saving;
+    if (storedKey[field](a[field]) !== key) forget();       // the server kept what it had, and that value comes, or came, by itself
+  } catch (err) { forget(); throw err; }
+}
+
+/**
+ * Note when a model is really drawn: three.js calls onBeforeRender only in a frame in which it draws that object. The splat
+ * renderer draws its splats itself and never calls it, so a splat counts as drawn once the scene holds it for a frame.
+ */
+function noteDrawn(entry) {
+  if (entry.model.kind === 'splat') { entry.drawn = true; return; }
+  entry.model.object.traverse((o) => {
+    if (!o.isMesh && !o.isPoints && !o.isLine) return;
+    const before = o.onBeforeRender;
+    o.onBeforeRender = function (...a) { before.apply(this, a); entry.drawn = true; };
+  });
+}
+
+// Fog over what is changing, raised and lifted from the laptop with the control action `fog` (client/src/fog.js).
+const fog = createFog({
+  scene, log,
+  asset(id) {
+    const e = loaded.get(id), here = !!e?.model && e.group.visible;
+    if (!here) return { here, drawn: false };
+    e.group.updateWorldMatrix(true, false);
+    return { here, drawn: e.drawn, box: e.model.box.clone().applyMatrix4(e.group.matrixWorld) };
+  },
+  hasSplats: () => [...loaded.values()].some((e) => e.model?.kind === 'splat' && e.group.visible),
+});
+
 async function loadAsset(asset, index = loaded.size) {
   const group = new THREE.Group();
   group.name = asset.name;
   assetsRoot.add(group);
-  const entry = { asset, group, model: null, transform: { ...DEFAULT_TRANSFORM, ...asset.transform }, error: null, progress: 0 };
+  const entry = { asset, group, model: null, drawn: false, transform: { ...DEFAULT_TRANSFORM, ...asset.transform }, error: null, progress: 0,
+    stored: asset.transform, drawnAt: hasTransform(asset) ? { ...DEFAULT_TRANSFORM, ...asset.transform } : null, shownAt: null,   // see toDrawn in playback.js
+    known: { transform: storedKey.transform(asset.transform), visible: storedKey.visible(asset.visible) }, sent: { transform: [], visible: [] } };
   loaded.set(asset.id, entry);
+  const gone = () => loaded.get(asset.id) !== entry;         // removed, or replaced, while it was loading
   group.visible = asset.visible !== false;
   try {
-    entry.model = await loadModel({
+    const model = await loadModel({
       url: asset.url, type: asset.type, options: asset.options || {}, renderer, scene, camera, pointSize: entry.transform.pointSize,
       onProgress: (e) => { if (e.lengthComputable) { entry.progress = e.loaded / e.total; renderAssets(); } },
     });
+    if (gone()) { model.dispose(); return; }
+    entry.model = model; noteDrawn(entry);
     group.add(entry.model.object);
     if (entry.model.kind === 'mesh' && entry.model.imageMode !== 'sphere') {
       entry.model.object.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position && !o.geometry.boundsTree) o.geometry.computeBoundsTree(); });
     }
     applyTransform(entry);
-    if (!asset.transform || Object.keys(asset.transform).length === 0) {
+    if (!hasTransform(entry.asset)) {                       // entry.asset, not asset: a position may have arrived while the file loaded
       autoFit(entry, index);                                // first time this asset is shown
-      entry.asset = await assetsApi.update(project.id, asset.id, { transform: entry.transform });
+      await saveAsset(entry, 'transform', entry.transform, { ifUnplaced: true });   // a place that somebody gave it meanwhile stays
     }
   } catch (e) {
+    if (gone()) return;
     console.error(e);
     entry.error = e.message;
   }
-  renderAssets();
+  if (!gone()) renderAssets();
 }
 
 function applyTransform(entry) {
@@ -281,6 +389,9 @@ function applyTransform(entry) {
   g.scale.setScalar(t.scale);
   g.rotation.set(THREE.MathUtils.degToRad(t.rotX), THREE.MathUtils.degToRad(t.rotY), THREE.MathUtils.degToRad(t.rotZ));
   g.position.set(t.x, t.y, t.z);
+  if (hasTransform({ transform: entry.stored })) moveNotes(entry.asset.id, entry.drawnAt, t);
+  if (entry.shownAt) carryPoints(entry.asset.id, entry.shownAt, t);
+  entry.drawnAt = { ...t }; entry.shownAt = { ...t };
   if (entry.model?.kind === 'points') entry.model.object.material.size = t.pointSize;
 }
 
@@ -377,7 +488,7 @@ hud.resetFit.addEventListener('click', () => { const e = selected(); if (!e) ret
 hud.autoFit.addEventListener('click', () => { const e = selected(); if (!e) return; autoFit(e, [...loaded.keys()].indexOf(e.asset.id)); frameAll(); });
 hud.saveTransform.addEventListener('click', async () => {
   const e = selected(); if (!e || !project) return;
-  e.asset = await assetsApi.update(project.id, e.asset.id, { transform: e.transform });
+  await saveAsset(e, 'transform', e.transform);
   setStatus('transform saved');
 });
 
@@ -393,12 +504,12 @@ function renderAssets() {
     li.innerHTML = `<input type="checkbox" class="vis" ${e.group?.visible === false ? '' : 'checked'} title="visible" /><span class="name" title="${esc(a.name)}">${esc(a.name)}</span><span class="meta">${esc(a.type)}${e.model?.imageMode ? ' · ' + e.model.imageMode : ''} · ${info}</span><button class="del" title="remove asset">✕</button>`;
     li.querySelector('.name').addEventListener('click', () => { selectedId = a.id; renderAssets(); });
     li.querySelector('.vis').addEventListener('change', async (ev) => {
-      if (e.group) e.group.visible = ev.target.checked;
-      e.asset = await assetsApi.update(project.id, a.id, { visible: ev.target.checked });
+      if (e.group) { e.group.visible = ev.target.checked; refreshNotes(); }
+      await saveAsset(e, 'visible', ev.target.checked);
       renderAssets();
     });
     li.querySelector('.del').addEventListener('click', async () => {
-      await assetsApi.remove(project.id, a.id);            // server broadcasts project:updated → reload
+      await assetsApi.remove(project.id, a.id);            // the server sends project:updated and the page takes it out
       setStatus('removed ' + a.name);
     });
     ul.appendChild(li);
@@ -423,7 +534,7 @@ hud.assetFile.addEventListener('change', async () => {
     if (/\.(png|jpe?g|webp|avif|mp4|webm|mov)$/i.test(main.name) && $('as360').checked) extra.mode = 'sphere';
     const asset = await assetsApi.upload(project.id, main, files.filter((f) => f !== main), (p) => { hud.uploadProgress.value = p; }, extra);
     setStatus('uploaded ' + main.name);
-    selectedId = asset.id;                                  // project:updated will reload the asset list
+    selectedId = asset.id;                                  // project:updated loads it
   } catch (e) { setStatus('upload failed: ' + e.message); }
   hud.uploadProgress.hidden = true; hud.assetFile.value = '';
 });
@@ -443,8 +554,32 @@ async function refreshProjectList() {
   return list;
 }
 
+// The newest state of each project that a message brought.
+const heard = new Map();
+/** Fetch a project. A message that comes while the answer is on its way is as new or newer, so it wins. */
+async function fetchProject(id) {
+  heard.delete(id);
+  const p = await projectsApi.get(id);
+  return heard.get(id) || p;
+}
+/** The open project changed: take over its settings and its models. */
+function takeProject(p) {
+  const settingsChanged = p.language !== project.language || p.uiLanguage !== project.uiLanguage || !!p.cloudFallback !== !!project.cloudFallback || JSON.stringify(p.script) !== JSON.stringify(project.script);
+  project = p;
+  if (settingsChanged) projectToHud();
+  updateAssets(p);
+}
+/**
+ * The page has a connection, for the first time or again. What changed without it was not heard, so the project is
+ * fetched first and the notes are asked for after it: a note's place only fits the model's transform of the same moment.
+ */
+async function catchUp(id) {
+  try { const p = await fetchProject(id); if (project?.id === id) takeProject(p); } catch (e) { console.warn('project not fetched again', e); }
+  if (project?.id === id) net.join(id);
+}
+
 async function openProject(id) {
-  project = await projectsApi.get(id);
+  project = await fetchProject(id);
   forgetHeld();                                             // a held line about the project that was open
   hud.project.value = id;
   hud.exportLink.href = `/api/projects/${id}/export`;
@@ -457,6 +592,7 @@ async function openProject(id) {
   chatPanel.messages.length = 0; chatApi.list(id).then((rows) => { for (const m of rows.slice(-20)) onChat(m, { history: true }); }).catch(() => {});
   selectedId = null;
   clearMarkers();
+  fog.clear();
   net.join(id);
   projectToHud({ fresh: true });
   await showAssets(project);
@@ -607,22 +743,23 @@ let focusId = new URLSearchParams(location.search).get('focus'), assetsReady = f
 // and drawn over the surface it sits on.
 const cursor = new THREE.Mesh(new THREE.SphereGeometry(MARKER_RADIUS * 1.2, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff3333, wireframe: true }));
 cursor.userData.recordMaterial = cursor.material;
-cursor.userData.aimMaterial = new THREE.MeshBasicMaterial({ color: 0xb0b0b0, wireframe: true, transparent: true, opacity: 0.5, depthTest: false, depthWrite: false });
+cursor.userData.aimMaterial = new THREE.MeshBasicMaterial({ color: 0xb0b0b0, wireframe: true, transparent: true, opacity: 0.5, depthTest: false, depthWrite: false, fog: false });
 cursor.userData.kind = null;
 cursor.visible = false;
+clearOfFog(cursor, { over: true });
 scene.add(cursor);
 
 
 // ---- XR controllers --------------------------------------------------------
 
-const controllerModelFactory = new XRControllerModelFactory();
+const controllerModelFactory = new XRControllerModelFactory(null, (model) => clearOfFog(model, { over: true }));
 const xrControllers = [];
 for (let i = 0; i < 2; i++) {
   const ctrl = renderer.xr.getController(i);
   xrControllers.push(ctrl);
   ctrl.add(new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]),
-    new THREE.LineBasicMaterial({ color: 0x88ccff, transparent: true, opacity: 0.5 }),
+    new THREE.LineBasicMaterial({ color: 0x88ccff, transparent: true, opacity: 0.5, fog: false }),
   ));
   // Every select is logged with its hand and what the page set out to do with it (input:select), once the aim tests have
   // said what is under the ray and before the page acts. Until 18 Dec 2026 only the right hand's pick wrote a row
@@ -678,6 +815,7 @@ const xrHands = {};                  // handedness -> XRHandSpace while connecte
 for (let i = 0; i < 2; i++) {
   const hand = renderer.xr.getHand(i);
   hand.add(handModelFactory.createHandModel(hand, 'spheres'));
+  hand.addEventListener('connected', () => clearOfFog(hand, { over: true }));   // the hand's mesh is made by the factory's own listener, which runs first
   hand.addEventListener('connected', (e) => { if (e.data?.hand) xrHands[e.data.handedness] = hand; if (e.data?.hand && renderer.xr.isPresenting) readyMic(); });   // with hands there is no trigger: voice start needs the microphone open
   hand.addEventListener('disconnected', (e) => { for (const k of Object.keys(xrHands)) if (xrHands[k] === hand) delete xrHands[k]; });
   rig.add(hand);
@@ -685,6 +823,7 @@ for (let i = 0; i < 2; i++) {
 const handsPresent = () => Object.keys(xrHands).length > 0;
 
 // The wrist microphone is in client/src/capture.js; it joins the scene here.
+clearOfFog(wristMic.group, { over: true });
 scene.add(wristMic.group);
 
 
@@ -763,7 +902,7 @@ const net = connect({
     setStatus(markers.size ? '' : T(VISITOR ? 'status.emptyVisitor' : 'status.empty'), { hold: markers.size ? 0 : 6000 });
     if (focusId && markers.has(focusId)) { focusMarker(focusId); if (assetsReady) focusId = null; }   // opened from the review page: stand in front of that clip (again once the assets have framed the view)
   },
-  onNew: (a) => a.project === project?.id && addMarker(a),
+  onNew: (a) => { if (a.project === project?.id) (markers.has(a.id) ? placeAgain : addMarker)(a); },
   onChat,
   onControl: (c) => {                 // an operator at a laptop (POST /api/projects/:id/control) steering this page; see the README
     if (c.session && c.session !== log.session) return;
@@ -784,6 +923,7 @@ const net = connect({
       case 'project': if (a.id && a.id !== project?.id) openProject(a.id); break;
       case 'reload': log.flush().finally(() => location.reload()); break;
       case 'exitVR': renderer.xr.getSession()?.end(); break;
+      case 'fog': fog.command(a); break;
       case 'trace': tracer.on = a.on !== false; setStatus(tracer.on ? 'tracing hands and head' : 'tracing off', { hold: 1500 }); break;
     }
   },
@@ -791,27 +931,22 @@ const net = connect({
   onUpdated: (a) => {                 // transcript, period, reply count or parent changed for an existing marker
     const m = markers.get(a.id);
     if (!m || a.project !== project?.id) return;
+    toDrawn(a);
     if (m.record.parent && !a.parent) { m.mesh.position.set(a.anchor.x, a.anchor.y, a.anchor.z); m.mesh.userData.reply = false; }   // parent erased: now a root
     m.record = a;
     recolour(m);                     // period or age may have changed
     applyLayerFilter();
-    m.mesh.visible = inTime(a);
+    m.mesh.visible = shown(a);
     renderList();
     if (hoverId === a.id) { forgetHover(); updateHover(); }
   },
-  onProjectUpdated: async (p) => {
+  onProjectUpdated: (p) => {
+    heard.set(p.id, p);
     refreshProjectList();
-    if (p.id !== project?.id) return;
-    const key = (x) => JSON.stringify((x.assets || []).map((a) => [a.id, a.url, a.visible, a.options]));
-    const changed = key(p) !== key(project);
-    const settingsChanged = p.language !== project.language || p.uiLanguage !== project.uiLanguage || !!p.cloudFallback !== !!project.cloudFallback || JSON.stringify(p.script) !== JSON.stringify(project.script);
-    project = p;
-    if (settingsChanged) projectToHud();
-    if (changed) await showAssets(p);
-    else { for (const a of p.assets || []) { const e = loaded.get(a.id); if (e) e.asset = a; } renderAssets(); }
+    if (p.id === project?.id) takeProject(p);
   },
   onProjectsChanged: refreshProjectList,
-  onStatus: (s) => { say('status.' + s); if (s === 'connected' && project) net.join(project.id); },
+  onStatus: (s) => { say('status.' + s); if (s === 'connected' && project) catchUp(project.id); },
 });
 
 // dev-only handle for poking at the scene from the console
@@ -836,7 +971,7 @@ if (import.meta.env.DEV) window.__glossy = {
   ghost, viewpoint: { get visible() { return viewpoint.visible; }, get headShown() { return viewpoint.headShown; }, get position() { return viewpoint.position; }, get forward() { return viewpoint.forward; } }, xrHands, get handsPresent() { return handsPresent(); }, log, microgesture: (hand, gesture) => queuedMicro.push([hand, gesture]),
   thumbHold: (side, sample) => holdDev.inject(side, sample), get hold() { return holdDev.state(); },
   chat: { get spoken() { return { count: spoken.count, lastId: spoken.lastId, playing: !!spoken.sound, volume: spoken.sound ? spoken.sound.getVolume() : null }; }, begin: beginMessage, end: endMessage, toggle: toggleMessage, get listening() { return !!messaging; }, get messages() { return chatPanel.messages; }, panel: chatPanel },
-  wristMic, tracer,
+  wristMic, tracer, fog,
   handRay: (side) => { const c = xrControllers.find((x) => x.userData.handedness === side && x.visible); if (!c) return null; aimRay(c); return [...raycaster.ray.origin.toArray(), ...raycaster.ray.direction.toArray()]; },   // the ray the page aims with, for comparing with the trace
   debugHead() { headWorld(); const xr = renderer.xr.getCamera(); const d1 = new THREE.Vector3(); xr.getWorldDirection(d1); const d2 = new THREE.Vector3(); camera.getWorldDirection(d2); const d3 = new THREE.Vector3(); camera.updateWorldMatrix(true, false); camera.getWorldDirection(d3); return { fwd: [+_fwd.x.toFixed(3), +_fwd.z.toFixed(3)], xrCam: [+d1.x.toFixed(3), +d1.z.toFixed(3)], userCam: [+d2.x.toFixed(3), +d2.z.toFixed(3)], userCamUpdated: [+d3.x.toFixed(3), +d3.z.toFixed(3)], rigYaw: +((rig.rotation.y * 180) / Math.PI).toFixed(1), xrParent: xr.parent?.type || null, camParent: camera.parent?.type || null }; },
 };
@@ -907,6 +1042,7 @@ renderer.setAnimationLoop(() => {
   traceTick(performance.now());
   if (stats.due) { const line = stats.take(); if (renderer.xr.isPresenting || noteRunning()) log('stats', { presenting: renderer.xr.isPresenting, recording: recorder.isRecording, ...line, thumb: thumbTrail.left.length ? thumbTrail.left.filter((s, i, a) => i === a.length - 1 || i % Math.max(1, Math.round(a.length / 15)) === 0).map((s) => [Math.round(s[1] * 1000), Math.round(s[2] * 1000)]) : undefined }); }   // thumb: the left thumb tip along / off the index finger, mm, ~15 Hz over the last second, while a hand is seen
 
+  fog.update(dt);
   renderer.render(scene, camera);
 });
 

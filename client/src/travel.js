@@ -632,7 +632,7 @@ const bars = {};
 function makeBar(side) {
   const canvas = document.createElement('canvas'); canvas.width = BAR_W; canvas.height = BAR_H_ACROSS;
   const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, side: THREE.DoubleSide }));
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, side: THREE.DoubleSide, fog: false }));
   mesh.name = `hold-bar-${side}`; mesh.renderOrder = 10; mesh.visible = false;
   scene.add(mesh);
   return (bars[side] = { mesh, canvas, tex, key: '', arrow: 'none', draws: 0, hollow: false });

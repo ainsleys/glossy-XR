@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
 import { plural } from '../../shared/strings.js';
 import { GENERIC_NAME } from '../../shared/name-words.js';   // exporters' names such as mesh_0 and Object_12, which say nothing about the thing
+import { carry, isPlaced } from '../../shared/transform.js';
 import { describeHands } from './hands.js';
 import { annotations as annotationsApi } from './api.js';
 import { MARKER_RADIUS, PLAY_DISTANCE, NEAR_VIEW_DEG, NEAR_KEEP_DEG, BLOOM_MS, DELETE_ARM_MS, MAX_FULL, OLD_AFTER_DAYS } from './config.js';
@@ -43,7 +44,7 @@ function markerColor(record) {
 }
 function recolour(m) { const c = markerColor(m.record); m.mesh.material.color.copy(c); m.mesh.material.emissive.copy(c); }
 const RING_GEO = new THREE.RingGeometry(MARKER_RADIUS * 1.5, MARKER_RADIUS * 1.8, 28);
-const RING_MAT = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false });
+const RING_MAT = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false, fog: false });
 let fullDistance = 4.5;                           // set from the scene's size in updateFullDistance()
 // How far a marker may be and still draw in full: half the scene's diagonal,
 // so a 6 m room and a 40 m courtyard both thin by distance.
@@ -54,11 +55,63 @@ function updateFullDistance() {
   fullDistance = Math.max(3, 0.5 * box.getSize(new THREE.Vector3()).length());
 }
 
+// ---- notes on a model --------------------------------------------------------
+// A note keeps its place on the model it was left on (anchor.assetId). The server moves the stored anchor when the
+// model's stored transform changes. A model may be drawn elsewhere than it is stored, while the person at this page moves
+// it and has not saved. So each record's anchor is turned into the place on the model as drawn when the record arrives. A
+// new note is sent with the transforms its points were measured against (drawnTransforms), and the server turns them into
+// the stored place. An entry has `stored`, the transform last heard; `drawnAt`, the one its notes are placed by; and
+// `shownAt`, the one drawn, which it has also while nothing is stored yet.
+function toDrawn(record) {
+  const e = loaded.get(record.anchor.assetId);
+  if (e?.drawnAt) Object.assign(record.anchor, carry(record.anchor, e.stored, e.drawnAt));
+  return record;
+}
+/** The transforms at which these assets are drawn now, by id. */
+const drawnTransforms = (ids) => Object.fromEntries(ids.filter((id) => loaded.get(id)?.shownAt).map((id) => [id, { ...loaded.get(id).shownAt }]));
+/**
+ * The server's message about a new note came, and the page has the note already from the answer to its own upload. That
+ * answer may have overtaken the message about a model's move, and then the note was carried once too often. The messages
+ * keep the server's order, so the place in this one is right.
+ */
+function placeAgain(record) {
+  const m = markers.get(record.id);
+  if (!m) return;
+  m.record.anchor = toDrawn(record).anchor;
+  if (!m.mesh.userData.bunch && !m.mesh.userData.reply) m.mesh.position.copy(record.anchor);
+}
+/** A model was given another transform: its notes go along in the same frame, not when the server's records come. */
+function moveNotes(assetId, from, to) {
+  if (!isPlaced(from) || !isPlaced(to)) return;
+  for (const { mesh, record } of markers.values()) {
+    if (record.anchor.assetId !== assetId) continue;
+    const { x, y, z } = record.anchor, p = carry(record.anchor, from, to);
+    Object.assign(record.anchor, p);
+    if (mesh.userData.bunch) { mesh.position.x += p.x - x; mesh.position.y += p.y - y; mesh.position.z += p.z - z; }   // drawn a little off its anchor
+    else if (!mesh.userData.reply) mesh.position.copy(p);     // a reply stands above its parent, and follows it
+  }
+  frameNo = 0;                                              // bunches are formed again in the next frame, from the new places
+}
+/** Whether the model a note is on is in the project and shown. A note on no model has nothing to go with. */
+function onShownItem(record) {
+  const id = record.anchor.assetId;
+  return !id || !!loaded.get(id)?.group.visible;
+}
+const shown = (record) => inTime(record) && onShownItem(record);
+/** Models came, went, or were shown or hidden: their notes with them. */
+function refreshNotes() {
+  applyLayerFilter();
+  if (playingId && !markers.get(playingId)?.mesh.visible) stopAll('hidden');
+  frameNo = 0;
+  renderList();
+}
+
 function addMarker(record) {
   if (markers.has(record.id)) return;
+  toDrawn(record);
   const mesh = new THREE.Mesh(
     new THREE.SphereGeometry(MARKER_RADIUS, 20, 14),
-    new THREE.MeshStandardMaterial({ color: markerColor(record), emissive: markerColor(record), emissiveIntensity: 0.35 }),
+    new THREE.MeshStandardMaterial({ color: markerColor(record), emissive: markerColor(record), emissiveIntensity: 0.35, fog: false }),
   );
   mesh.position.set(record.anchor.x, record.anchor.y, record.anchor.z);
   const isReply = !!record.parent && markers.has(record.parent);   // a reply whose parent is gone stands as a root
@@ -109,7 +162,7 @@ function applyLayerFilter() {
     mesh.material.transparent = true;
     mesh.userData.baseScale = active ? 1 : 0.7;
     mesh.userData.layerActive = active;
-    mesh.visible = inTime(record);
+    mesh.visible = shown(record);
   }
   updateYearBounds();
 }
@@ -193,7 +246,7 @@ function renderBands() {
 }
 function applyTime() {
   for (const m of markers.values()) {
-    m.mesh.visible = inTime(m.record);
+    m.mesh.visible = shown(m.record);
     if (!m.mesh.visible && m.sound.isPlaying) { m.sound.stop(); if (playingId === m.record.id) stopAll(); }
   }
   updateYearBounds();
@@ -644,6 +697,11 @@ function namedNode(o) {
   while (!o.name && o.parent && o.parent !== scene) o = o.parent;
   return o;
 }
+/** The id of the asset an object belongs to; undefined for the default room. */
+function assetOf(o) {
+  while (o && o.parent !== assetsRoot) o = o.parent;
+  if (o) for (const [id, e] of loaded) if (e.group === o) return id;
+}
 function aimResult(hit, source) {
   if (hit) {
     // name the thing that was hit: the mesh's own name, unless it is a generic
@@ -653,7 +711,7 @@ function aimResult(hit, source) {
       let g = hit.object; while (g && g.parent !== assetsRoot) g = g.parent;
       if (g?.name) name = g.name.replace(/\.[^.]+$/, '');                 // asset file name without extension
     }
-    return { point: hit.point.clone(), objectId: name || undefined };
+    return { point: hit.point.clone(), objectId: name || undefined, assetId: assetOf(hit.object) };
   }
   const ahead = source === camera ? FALLBACK_AHEAD.camera : FALLBACK_AHEAD.controller;
   return { point: raycaster.ray.at(ahead, new THREE.Vector3()), objectId: undefined };
@@ -827,7 +885,7 @@ function headAim(source, near) {
     if (!(ang <= NEAR_CONE)) continue;                         // written so that a NaN angle is left out too
     if (near) {
       const k = near.get(e.node);
-      if (!k || ang < k.angle) near.set(e.node, { name: e.name, node: e.node, angle: ang, origin: ray.origin.clone(), ray: ray.direction.clone(), p: _cp.clone() });
+      if (!k || ang < k.angle) near.set(e.node, { name: e.name, node: e.node, assetId: assetOf(e.node), angle: ang, origin: ray.origin.clone(), ray: ray.direction.clone(), p: _cp.clone() });
     }
     if (open && ang <= ABOUT_CONE && thinFrom(e, ray.origin)) _hits.push({ e, ang, p: _cp.clone() });
   }
@@ -847,7 +905,7 @@ function headAim(source, near) {
     // else is nearer than the point.
     const first = coneCaster.intersectObjects(targets, true).find((h) => h.object.type !== 'GridHelper');
     const clear = !first || isIn(first.object, e.node) || first.distance > on.distance - 0.005;
-    if (clear && (!hit || on.distance < hit.distance + BEYOND_M)) return { plain, about: { point: on.point.clone(), objectId: e.name, by: 'cone', size: largest(e.box) } };
+    if (clear && (!hit || on.distance < hit.distance + BEYOND_M)) return { plain, about: { point: on.point.clone(), objectId: e.name, assetId: assetOf(e.node), by: 'cone', size: largest(e.box) } };
   }
   return { plain, about: plain };
 }
@@ -857,6 +915,7 @@ function headAim(source, near) {
  * largest side of its box in metres. When no ray finds the object, the point and angle are its box's.
  */
 function nearObjects(near) {
+  objectIndex();                                               // a model may have moved since the last frame
   const out = [];
   for (const k of [...near.values()].sort((a, b) => a.angle - b.angle).slice(0, 20)) {
     const e = objects.byNode.get(k.node);
@@ -864,7 +923,7 @@ function nearObjects(near) {
     const p = on ? on.point : k.p, ray = new THREE.Ray(k.origin, k.ray);
     const deg = THREE.MathUtils.radToDeg(on ? angleOf(ray, p) : k.angle);
     if (!Number.isFinite(deg) || ![p.x, p.y, p.z].every(Number.isFinite)) continue;
-    out.push({ objectId: k.name, angle: +deg.toFixed(1), x: p.x, y: p.y, z: p.z, size: e ? +largest(e.box).toFixed(3) : undefined });
+    out.push({ objectId: k.name, assetId: k.assetId, angle: +deg.toFixed(1), x: p.x, y: p.y, z: p.z, size: e ? +largest(e.box).toFixed(3) : undefined });
   }
   return out;
 }
@@ -878,7 +937,7 @@ function forgetBands() { shownBands = null; }
 
 export {
   markers, markerGroup, fullDistance, updateFullDistance, addMarker, removeMarker, clearMarkers, updateCount, recolour,
-  applyLayerFilter, inTime, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
+  applyLayerFilter, shown, toDrawn, drawnTransforms, placeAgain, moveNotes, refreshNotes, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
   armDelete, pickForPinch, hoverId, updateHover, forgetHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
   forgetBands, raycaster, aimRay, aimMarker, aimPoint, headAim, nearObjects, playsNotes, inView,
 };

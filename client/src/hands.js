@@ -122,12 +122,12 @@ export class GhostHands {
     const nJ = JOINTS.length;
     this._seen = new THREE.Color(SEEN); this._inferred = new THREE.Color(INFERRED);
     // skeleton: beads and lines
-    this.joints = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8, depthWrite: false }), nJ * 2);
+    this.joints = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8, depthWrite: false, fog: false }), nJ * 2);
     this.bonePos = new Float32Array(BONES.length * 2 * 2 * 3);
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(this.bonePos, 3));
-    this.bones = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xcfe8ff, transparent: true, opacity: 0.6, depthWrite: false }));
+    this.bones = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xcfe8ff, transparent: true, opacity: 0.6, depthWrite: false, fog: false }));
     // solid: capsules (a unit cylinder scaled to each bone, round joints at its ends) and a palm pad
-    const lit = () => new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.72, depthWrite: false, roughness: 0.55, metalness: 0 });
+    const lit = () => new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.72, depthWrite: false, fog: false, roughness: 0.55, metalness: 0 });
     this.capsules = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 10, 1, true), lit(), BONES.length * 2);
     this.knuckles = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 9), lit(), nJ * 2);
     this.palms = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 16, 12), lit(), 2);
@@ -139,7 +139,7 @@ export class GhostHands {
     this.trails = {};
     for (const side of ['l', 'r']) {
       const geo = new LineGeometry(); geo.setPositions([0, 0, 0, 0, 0, 0]); geo.setColors([0, 0, 0, 0, 0, 0]);
-      const mat = new LineMaterial({ vertexColors: true, worldUnits: true, linewidth: 0.012, transparent: true, opacity: 0.85, depthWrite: false });
+      const mat = new LineMaterial({ vertexColors: true, worldUnits: true, linewidth: 0.012, transparent: true, opacity: 0.85, depthWrite: false, fog: false });
       const line = new Line2(geo, mat); line.frustumCulled = false; line.visible = false;
       this.trails[side] = line; this.group.add(line);
     }
@@ -169,7 +169,7 @@ export class GhostHands {
       const object = cloneSkeleton(gltf.scene.children[0]);
       const mesh = object.getObjectByProperty('type', 'SkinnedMesh');
       mesh.frustumCulled = false;
-      mesh.material = new THREE.MeshStandardMaterial({ color: SEEN, transparent: true, opacity: 0.7, depthWrite: false, roughness: 0.6 });
+      mesh.material = new THREE.MeshStandardMaterial({ color: SEEN, transparent: true, opacity: 0.7, depthWrite: false, fog: false, roughness: 0.6 });
       object.userData.bones = JOINTS.map((n) => object.getObjectByName(n) || null);
       object.userData.mesh = mesh;
       object.visible = this._style === 'mesh';

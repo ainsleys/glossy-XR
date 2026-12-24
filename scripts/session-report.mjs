@@ -29,7 +29,7 @@ const ASLEEP_MS = 5000;                                      // the date moved t
 /** Milliseconds in VR at FPS_BAR or more, under it, and without a reading; how long the headset slept; and whether the log misses the start or the end of a stay in VR. */
 function frameTime(events) {
   const n = { over: 0, under: 0, none: 0, asleep: 0, noStart: false, noEnd: false };
-  let last = null, ended = false;                            // the reading before this one, or the start of VR; whether the page has closed
+  let last = null, closed = -Infinity;                      // the reading before this one, or the start of VR; when the page last closed
   const missing = (ms, e) => { n.none += ms; const slept = Date.parse(e.at) - Date.parse(last.at) - (e.t - last.t); if (slept > ASLEEP_MS) n.asleep += slept; };
   const close = (e) => { if (last && e.t - last.t > GAP_MS) missing(e.t - last.t, e); last = null; };
   for (const e of events) {
@@ -37,8 +37,8 @@ function frameTime(events) {
     if (last && (e.kind === 'xr:start' || (reading && !inVr))) n.noEnd = true;
     if (e.kind === 'xr:start' || e.kind === 'xr:end' || e.kind === 'session:end' || (reading && !inVr)) close(e);
     if (e.kind === 'xr:start') last = e;
-    if (e.kind === 'xr:end' && !open && !ended) n.noStart = true;   // the page may log this once more as it closes
-    if (e.kind === 'session:end') ended = true; else if (e.kind === 'xr:start' || inVr) ended = false;
+    if (e.kind === 'xr:end' && !open && e.t - closed > GAP_MS) n.noStart = true;   // the page may log this once more as it closes
+    if (e.kind === 'session:end') closed = e.t;
     if (!inVr) continue;
     if (!last) n.noStart = true;
     const gap = last ? e.t - last.t : 1000, ms = gap > GAP_MS ? 1000 : gap;   // after a gap a reading is counted for one second, and the rest of the gap as not known

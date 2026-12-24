@@ -36,7 +36,7 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 |---|---|---|---|---|
 | `audioUrl` | string | never | server | Path of the recording on this server, `/audio/<id>.webm` (or `.ogg`, `.m4a`, by the uploaded container). |
 | `durationMs` | integer | null when the client did not send it | client | Length of the clip in milliseconds. |
-| `anchor` | object | never | client, server | Where the clip is pinned in the scene. The server moves it once when the transcript names an object in `nearObjects` (see `anchor.by`). |
+| `anchor` | object | never | client, server | Where the clip is pinned in the scene. The server moves it when the asset it lies on moves (see `anchor.assetId`), and once when the transcript names an object in `nearObjects` (see `anchor.by`). |
 | `anchor.x` | number | never | client, server | Scene metres. |
 | `anchor.y` | number | never | client, server | Scene metres, up. |
 | `anchor.z` | number | never | client, server | Scene metres. |
@@ -44,6 +44,8 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 | `anchor.by` | string | absent when the centre ray chose the object, or when the note is on no object | client, server | How the object was chosen. `cone` (client): most of the head's samples on the object came from the 10 degree cone around the head ray, not from the ray hitting it. `words` (server): when the transcript arrived it named an object in `nearObjects`, and the server moved the note to it (`shared/name-words.js`); the anchor is then that object's point in `nearObjects`. When the note is transcribed again it is judged again from `anchor.original`: it goes back there when nothing is named, moves when another object is named, and stays when the same one is named. |
 | `anchor.size` | number | absent when unknown | client, server | The largest side of the object's bounding box, metres, as the client measured it for a head note. After a move, the named object's `nearObjects[].size`. |
 | `anchor.background` | boolean | absent unless true | client | `true` when the object counts as background: its box spans more than half of the scene's extent on two axes (a wall, a floor, a scan in one piece). |
+| `anchor.assetId` | string | absent when the anchor lies on no asset, and on records from before this field | client, server | The id of the asset the anchor lies on. When that asset's transform changes, the server moves `anchor.x`, `.y` and `.z` with it, so they stay the note's place in the scene now. At creation a client may send `assetTransforms`, `{assetId: transform}`, the transforms at which it drew the assets when it measured the points; the server carries `anchor` and `nearObjects[]` from there to where the assets are stored. It is not kept in the record. `pose` and `hands` do not move: they say where the speaker was. |
+| `anchor.itemGone` | boolean | absent unless true | server | `true` when the asset in `anchor.assetId` is no longer in the project. The record stays, at its last place; the main page does not draw it. |
 | `anchor.original` | object | absent unless moved | server | The anchor the note was saved with, before the words moved it, with the same keys as `anchor` other than `original`. |
 | `anchor.original.x` | number | never | server | Scene metres. |
 | `anchor.original.y` | number | never | server | Scene metres, up. |
@@ -51,6 +53,7 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 | `anchor.original.objectId` | string | absent when the note was saved on no object | server | The object the note was saved on. |
 | `anchor.original.by` | string | absent when the centre ray chose it | server | `cone` when the cone chose the object the note was saved on. |
 | `anchor.original.size` | number | absent when unknown | server | As `anchor.size`, for the object the note was saved on. |
+| `anchor.original.assetId` | string | absent when the note was saved on no asset | server | As `anchor.assetId`. This place moves with its own asset, which may be another than the anchor's. |
 | `anchor.original.background` | boolean | absent unless true | server | As `anchor.background`, for the object the note was saved on. |
 | `nearObjects` | array | empty array when none | client | For a note recorded by the head (the always-recording mode or the wrist microphone), the named objects whose nearest part came within 30 degrees of the head ray while the note was recorded, nearest first, at most 20. In the always-recording mode that is from when the voice began; with the wrist microphone it is the whole clip. The server drops an entry with a missing name or a number that is not finite, and keeps the rest. Objects with generic exporter names and objects counted as background (a box spanning more than half of the scene's extent on two axes) are left out. The server keeps them to match against the transcript. Not exported. |
 | `nearObjects[].objectId` | string | never | client | The object's name, as `anchor.objectId` would carry it. Two objects with one name are two entries. |
@@ -58,6 +61,7 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 | `nearObjects[].x` | number | never | client | That point of the object, scene metres. |
 | `nearObjects[].y` | number | never | client | As `x`, up. |
 | `nearObjects[].z` | number | never | client | As `x`. |
+| `nearObjects[].assetId` | string | absent when the object is in no asset | client | The id of the asset the object is in. The point moves with that asset, as the anchor does. |
 | `nearObjects[].size` | number | absent when unknown | client | The largest side of the object's bounding box, metres. The server compares it with `anchor.size`: a note on an object the centre ray hit moves only to a named object under half that size which came within 10 degrees. |
 | `levels` | object | null when the client measured none, or sent a malformed value | client | How loud the clip's voiced part was, from the client's level meter: four times the RMS of the microphone signal over the analyser's last 512 samples, capped at 1, read once a frame. The voiced part is the frames at or above the level that counts as a pause. Numbers are rounded to three decimals. Null when no level meter ran, when the meter ran but no frame reached the pause level, or when the value the client sent was malformed or out of range (the server stores null and keeps the note). |
 | `levels.mean` | number | never | client | Mean level over the voiced frames. |
@@ -176,7 +180,7 @@ An asset is one file in the scene (`GET /api/projects/:id/assets`, or embedded i
 | `name` | string | never | The uploaded file name, or a name given later, up to 120 characters. |
 | `sort` | integer | never | Display order. |
 | `createdAt` | string | never | ISO 8601. |
-| `transform` | object | never | `{}` until the client fits the asset on first load; then all eight keys below. |
+| `transform` | object | never | As sent with the upload; otherwise `{}` until the client fits the asset on first load. When set, all eight keys below. |
 | `transform.scale` | number | absent while `{}` | Uniform scale (1 when unset). |
 | `transform.rotX` | number | absent while `{}` | Rotation about X, degrees. |
 | `transform.rotY` | number | absent while `{}` | Rotation about Y, degrees. |
@@ -229,6 +233,8 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 | `anchor.by` | string | absent unless set | As in the record. |
 | `anchor.size` | number | absent when unknown | As in the record. |
 | `anchor.background` | boolean | absent unless true | As in the record. |
+| `anchor.assetId` | string | absent when unset | As in the record. |
+| `anchor.itemGone` | boolean | absent unless true | As in the record. |
 | `anchor.original` | object | absent unless moved | As in the record. |
 | `anchor.original.x` | number | never | Scene metres. |
 | `anchor.original.y` | number | never | Scene metres, up. |
@@ -236,6 +242,7 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 | `anchor.original.objectId` | string | absent when the note was saved on no object | As in the record. |
 | `anchor.original.by` | string | absent unless set | As in the record. |
 | `anchor.original.size` | number | absent when unknown | As in the record. |
+| `anchor.original.assetId` | string | absent when unset | As in the record. |
 | `anchor.original.background` | boolean | absent unless true | As in the record. |
 | `period` | object | null when unspecified | As in the record. |
 | `period.from` | string | absent when unset | As in the record. |
@@ -423,10 +430,10 @@ The names this document describes, checked against the code by `test/unit/schema
     "id", "project", "author", "createdAt", "layer", "consent", "cloudConsent",
     "audioUrl", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
-    "anchor.by", "anchor.size", "anchor.background",
+    "anchor.by", "anchor.size", "anchor.background", "anchor.assetId", "anchor.itemGone",
     "anchor.original", "anchor.original.x", "anchor.original.y", "anchor.original.z", "anchor.original.objectId",
-    "anchor.original.by", "anchor.original.size", "anchor.original.background",
-    "nearObjects", "nearObjects[].objectId", "nearObjects[].angle", "nearObjects[].x", "nearObjects[].y", "nearObjects[].z", "nearObjects[].size",
+    "anchor.original.by", "anchor.original.size", "anchor.original.background", "anchor.original.assetId",
+    "nearObjects", "nearObjects[].objectId", "nearObjects[].angle", "nearObjects[].x", "nearObjects[].y", "nearObjects[].z", "nearObjects[].size", "nearObjects[].assetId",
     "period", "period.from", "period.to", "period.label",
     "pose", "pose[].t", "pose[].p", "pose[].q", "poseSource",
     "hands", "hands.joints", "hands.rate", "hands.frames",
@@ -444,9 +451,9 @@ The names this document describes, checked against the code by `test/unit/schema
   "contribution": [
     "id", "attribution", "timestamp", "layer", "consent", "cloudConsent", "audio", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
-    "anchor.by", "anchor.size", "anchor.background",
+    "anchor.by", "anchor.size", "anchor.background", "anchor.assetId", "anchor.itemGone",
     "anchor.original", "anchor.original.x", "anchor.original.y", "anchor.original.z", "anchor.original.objectId",
-    "anchor.original.by", "anchor.original.size", "anchor.original.background",
+    "anchor.original.by", "anchor.original.size", "anchor.original.background", "anchor.original.assetId",
     "period", "period.from", "period.to", "period.label",
     "parent", "mode", "prompt", "language", "transcript",
     "words", "words[].w", "words[].s", "words[].e",

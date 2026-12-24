@@ -86,7 +86,7 @@ function noteGroups(pid, groups) {
   const own = all.find(([p]) => p === String(process.pid))?.[2];
   for (const [p, , group] of all) if (below.has(p) && group !== own) groups.add(group);
 }
-const alive = (groups) => ps('pgid=,pid=,command=').filter(([group]) => groups.has(group)).map(([, ...words]) => words.join(' ').slice(0, 100));
+const alive = (groups) => ps('pgid=,pid=,command=').filter(([group]) => groups.has(group)).map(([, ...words]) => words.join(' ').slice(0, 100)).filter((p) => !p.includes('<defunct>'));   // a program that has ended may stay listed until its parent asks for its exit code
 
 /** Run the install test on one case. Resolves with its name when the answer is wrong, or null. */
 async function run([name, breakIt, expected, how = {}]) {
@@ -125,9 +125,11 @@ async function run([name, breakIt, expected, how = {}]) {
   if (expected && !expected.test(text)) wrong.push(`it did not say ${expected}`);
   if (how.stopAt && /INSTALL (PASS|FAIL)/.test(text)) wrong.push('it gave a verdict after it was stopped');
   if (state() !== before) wrong.push('it changed the repository it was pointed at');
-  for (let i = 0; i < 20 && alive(groups).length; i++) await new Promise((ok) => setTimeout(ok, 100));   // a program that was told to end may need a moment
-  const left = fs.readdirSync(tmp).filter((f) => f.startsWith('glossy-install-')), still = alive(groups);
-  if (how.stopAt && !groups.size) wrong.push('no program was seen before it was stopped, so what it leaves running is not known');
+  // the browser's own helpers may need a moment to end; a command of the README that still runs now was left running
+  const browser = (p) => /chrom/i.test(p), commands = alive(groups).filter((p) => !browser(p));
+  for (let i = 0; i < 20 && alive(groups).some(browser); i++) await new Promise((ok) => setTimeout(ok, 100));
+  const left = fs.readdirSync(tmp).filter((f) => f.startsWith('glossy-install-')), still = [...commands, ...alive(groups).filter(browser)];
+  if ((how.stopAt || how.cutAt) && !groups.size) wrong.push('no program was seen before it was stopped, so what it leaves running is not known');
   if (left.length) wrong.push(`it left ${left.join(', ')} behind`);
   if (still.length) wrong.push(`it left programs running: ${still.join(' | ')}`);
   const verdict = /INSTALL (?:PASS|FAIL).*/.exec(text)?.[0] || (how.cutAt ? 'nobody read the rest' : 'stopped');
