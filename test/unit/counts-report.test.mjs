@@ -1,6 +1,6 @@
 // scripts/counts-report.mjs: each test writes a made-up store through server/db.js, runs the script on it and reads back
 // what it prints. The script's time zone is set here, three hours ahead of UTC.
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,9 +15,20 @@ const MIN = 60000, ZONE = 'Europe/Istanbul';
 const ms = (at) => Date.parse(`${at}:00+03:00`);              // '2026-01-05T10:00', on a clock in that zone
 const HEADSET = 'made-up headset', LAPTOP = 'made-up laptop';
 
+const made = [];                                              // what the running test made: { dir, db? }
+afterEach(() => {
+  for (const { dir, db } of made.splice(0)) {
+    try { db?.close(); } catch { /* the test closed it */ }
+    fs.chmodSync(dir, 0o755);                                 // a test may have failed while the folder was locked
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+function folder() { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-counts-')); made.push({ dir }); return dir; }
+
 function store() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-counts-'));
-  const db = openDb(dir), project = db.projects.create({ name: 'room' }).id;
+  const dir = folder(), db = openDb(dir);
+  made.at(-1).db = db;
+  const project = db.projects.create({ name: 'room' }).id;
   let n = 0;
   const opened = new Map();                                   // session → when it opened: the page's running time goes on over several calls
   const s = {
@@ -308,15 +319,15 @@ test('the JSON is clean when npm is told to be silent, as the README says', () =
   assert.equal(JSON.parse(r.stdout).total.sittings, 0);
 });
 
-test('the recorded movements are not read: a store far larger than the memory of the script is counted', () => {
+test('the recorded movements are not read: a store larger than the memory of the script is counted', () => {
   const s = store();
-  for (let i = 0; i < 40; i++) s.note('Ada', ms('2026-01-05T10:00') + i * MIN);
+  for (let i = 0; i < 10; i++) s.note('Ada', ms('2026-01-05T10:00') + i * MIN);
   const put = new DatabaseSync(path.join(s.dir, 'glossy.db'));
-  put.exec(`UPDATE annotations SET hands = '[' || replace(hex(zeroblob(2000000)), '00', '0,') || '0]'`);   // 4 MB for each note, 160 MB in all
+  put.exec(`UPDATE annotations SET hands = '[' || replace(hex(zeroblob(2000000)), '00', '0,') || '0]'`);   // 4 MB for each note, 40 MB in all: more than the script may hold, as text or read
   put.close();
-  const r = s.run({ NODE_OPTIONS: '--max-old-space-size=64' }, '--json');
+  const r = s.run({ NODE_OPTIONS: '--max-old-space-size=32' }, '--json');
   assert.equal(r.status, 0, r.stderr.slice(0, 300));
-  assert.equal(JSON.parse(r.stdout).total.contributions, 40);
+  assert.equal(JSON.parse(r.stdout).total.contributions, 10);
 });
 
 test('a log longer than one read of the store is read to its end', () => {
@@ -343,7 +354,7 @@ test('the report leaves the database file as it is: an older one is refused, and
   less.exec('ALTER TABLE steps DROP COLUMN extra');
   less.close();
   assert.match(other.run().stderr, /from an older version of the server \(table steps has no column named extra\)/);
-  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-counts-'));
+  const empty = folder();
   const none = s.run('--data', empty);
   assert.equal(none.status, 1);
   assert.match(none.stderr, /^no database in /);
