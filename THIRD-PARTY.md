@@ -12,7 +12,7 @@ This file lists the material in and around this repository that was not written 
 4. **Compiler code inside the decoder builds** (`client/public/decoders/`): which versions of Emscripten and of the Closure Compiler made them, and does the text of the LLVM licence belong beside them too? See [The decoder files](#the-decoder-files).
 5. **The two Chrome builds** fetched for the tests (Chrome Headless Shell and Chrome for Testing): which terms cover each build as a whole? See [Fetched for the tests](#fetched-for-the-tests).
 6. **This project's own notice**: which copyright line, and where? See [The notice the EUPL describes](#the-notice-the-eupl-describes).
-7. **Code bundled inside `three` and `@sparkjsdev/spark`**: which notices does the built page need for it, beyond those it now carries? See [The built page](#the-built-page).
+7. **Code from elsewhere inside the packages of the built page** (`three`, `@sparkjsdev/spark`, `three-mesh-bvh`, `engine.io-client`, `engine.io-parser` and `socket.io-client`): which notices does the built page need for it, beyond those it now carries? See [The built page](#the-built-page).
 
 ## Files in the repository
 
@@ -157,7 +157,7 @@ No package lacks a licence statement, and no licence file that was read contradi
 
 **Code in it.** Code from ten packages: `three`, `three-mesh-bvh`, `@sparkjsdev/spark`, `socket.io-client`, `socket.io-parser`, `engine.io-client`, `engine.io-parser`, `@socket.io/component-emitter`, and a few lines each from `vite` and `rolldown`. All ten state MIT.
 
-**Notices in it.** The build drops comments. A search of every script in `dist/assets/` and both HTML files for "copyright", "@license", "licensed under" and "permission is hereby" found nothing. The MIT licence asks for its copyright and permission notice in all copies. Since this was found, a build step (`noticesPlugin` in `scripts/third-party.mjs`) writes `THIRD-PARTY-NOTICES.txt` into the page's folder. It holds the licence file of each of the ten packages, and the copyright comments in the modules used. The page has no link to it.
+**Notices in it.** The build drops comments. A search of every script in `dist/assets/` and both HTML files for "copyright", "@license", "licensed under" and "permission is hereby" found nothing. The MIT licence asks for its copyright and permission notice in all copies. Since this was found, a build step (`noticesPlugin` in `scripts/third-party.mjs`) writes `THIRD-PARTY-NOTICES.txt` into the page's folder. It holds the licence file of each of the ten packages, a `NOTICE` file where a package has one (none does today), and the comments in the modules used that name a copyright, a licence or an import from another address. For `vite` it holds Vite's own licence and not the list of what the Vite program bundles. The page has no link to it.
 
 **Decoder files in it.** `DRACOLoader.js` and `KTX2Loader.js` in `three` name their own decoder files, so the build copies seven more into `dist/assets/`, beside the five in `dist/decoders/`. The page sets its own paths to `/decoders/`.
 
@@ -169,12 +169,40 @@ No package lacks a licence statement, and no licence file that was read contradi
 
 The texts for Draco, Basis Universal, Zstandard, Emscripten, musl and the Closure Compiler in `dist/decoders/LICENSES/` are those of the projects behind these seven files too. `THIRD-PARTY-NOTICES.txt` points to that folder. The open points about compiler code are the same as for the five.
 
-**Open.** Two of the packages carry code of others whose notice is not in the new file, because the package does not include it:
+**Code from elsewhere inside these packages.** The packages say so themselves, in the comments and file names listed here. The code named is in the built page unless the last column says otherwise.
 
-- `three`: `motion-controllers` 1.0.0, `ktx-parse` and `zstddec`, in `examples/jsm/libs/`. `zstddec` also holds a compiled decoder for Zstandard data. Their files have no licence line. The fourth, `meshoptimizer`, has one, and it is in the notices.
-- `@sparkjsdev/spark`: `fflate`, and a compiled Rust program with the Rust libraries it uses. Its `LICENSE` names none of them.
+| Package | Code | What the package says about it | In the notices file |
+|---|---|---|---|
+| `engine.io-client` | `contrib/parseqs.js` | imported from [galkn/querystring](https://github.com/galkn/querystring) | that comment |
+| `engine.io-client` | `contrib/parseuri.js` | imported from [galkn/parseuri](https://github.com/galkn/parseuri); author Steven Levithan, "MIT license" | those comments |
+| `engine.io-client` | `contrib/has-cors.js` | imported from [component/has-cors](https://github.com/component/has-cors) | that comment |
+| `engine.io-parser` | `contrib/base64-arraybuffer.js` | imported from [socketio/base64-arraybuffer](https://github.com/socketio/base64-arraybuffer) | that comment |
+| `socket.io-client` | `contrib/backo2.js` | no source named; the file has the name of the npm package `backo2` | nothing |
+| `three` | `libs/meshopt_decoder.module.js` | meshoptimizer, MIT, with a copyright line | that comment |
+| `three` | `libs/motion-controllers.module.js` | `@webxr-input-profiles/motion-controllers` 1.0.0 | nothing |
+| `three` | `libs/ktx-parse.module.js`, `libs/zstddec.module.js` | nothing; `zstddec` also holds a compiled decoder for Zstandard data | nothing |
+| `three` | `PCDLoader.js`, `decompressLZF` | from [taketwo/three-pcd-loader](https://gitlab.com/taketwo/three-pcd-loader) | nothing |
+| `three` | `Triangle.closestPointToPoint` | "(c) 2005 Elsevier Inc., under the accompanying license", from the book Real-Time Collision Detection | that comment |
+| `three` | `Matrix4.invert` | based on [gl-matrix](https://github.com/toji/gl-matrix) | nothing |
+| `three` | `Ray.distanceSqToSegment` | from [GeometricTools](https://github.com/pmjoniak/GeometricTools) | nothing |
+| `three` | `BufferGeometry.computeTangents` | based on a page at terathon.com | nothing |
+| `three` | `generateUUID` | a link to an answer on Stack Overflow | nothing |
+| `three` | `KTX2Loader.js`, the table of transcoder formats | source: Basis Universal's texture test page | nothing |
+| `three-mesh-bvh` | `MathUtilities.js` | links to two files of [MathGeoLib](https://github.com/juj/MathGeoLib) and to an answer on Stack Overflow | nothing |
+| `three-mesh-bvh` | `ExtendedTriangle.js` | based on Möller's algorithm, with a link to a [reference implementation](https://github.com/erich666/jgt-code) | nothing |
+| `three-mesh-bvh` | `ThreeRayIntersectUtilities.js` | "Ripped and modified" from three.js | the licence of `three` |
+| `@sparkjsdev/spark` | `fflate` | named in Spark's source map | nothing |
+| `@sparkjsdev/spark` | a compiled Rust program, with the Rust libraries it uses | named in Spark's source map; `LICENSE` names no library | nothing |
 
-The question is which licences and copyright lines these parts have, at the versions bundled. A list from the two projects would answer it. The smallest next step is to take the licence texts from the projects of `motion-controllers`, `ktx-parse`, `zstddec` and `fflate`, and let the build step add them. The Rust libraries need Spark's own lock file.
+`three.core.js` also names mapbox/earcut, paper.js and lightgl.js as sources. That code is not in this page, because the build drops what the page does not use.
+
+**How this was searched.** A script took the source file of every module in the build. It read the comments, and the shader text inside strings, for words such as "imported", "copied", "adapted", "ported", "taken", "based on", "thanks", "author", "copyright", "(c)" and "licence", and for links to other sites. The hits were read by hand, and links to standards, papers, articles and issue pages were left out. A second build that keeps function names showed which of the named functions are in the page. Files named `contrib` or `libs` and Spark's source map were looked at too.
+
+**What the search cannot find.** Code that came from elsewhere and does not say so, a credit in other words, credits that a package removed before it was published (Spark, `ktx-parse` and `zstddec` are published in a compiled or shortened form), and anything inside compiled code.
+
+**Open.** The question is which licences and copyright lines these parts have, at the versions bundled, and which of them the notices file has to carry. A comment that names a source is not its licence text. The texts of `fflate` can be read in this installation: npm installs version 0.8.3 for Spark, with its licence file, in `node_modules/fflate`. Which version Spark's own file holds is not shown. The smallest next step is to collect the licence texts from the projects named in the table and let the build step add them. The Rust libraries need Spark's own lock file.
+
+**A limit of the build step.** It expects `rolldown` at the top of `node_modules`, where `npm ci` puts it. If it stood inside `vite`, the build would stop with an error.
 
 ## Fetched when the tool runs
 
