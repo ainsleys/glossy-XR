@@ -35,7 +35,7 @@
     "@playwright/test": "^1.64.0",
     "@vitejs/plugin-basic-ssl": "^2.3.0",
     "concurrently": "^9.1.2",
-    "iwer": "^2.6.0",
+    "iwer": "2.10.0",
     "sharp": "^0.35.5",
     "socket.io-client": "^4.8.4",
     "three": "^0.186.1",
