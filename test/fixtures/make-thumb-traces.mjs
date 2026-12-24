@@ -11,23 +11,28 @@
 //   blocks  what the thumb was made to do: per block its start and end in ms and the counts a right reader must find.
 //   thumb   per frame, where the thumb was put before noise: { along, across } in metres, or null when lost.
 //
-// What is modelled, and the size of it (sizes are round numbers near those of headset recordings):
-//   frames      one every 54 to 57 ms (about 18 a second), and a late one of 66 to 74 ms once in a hundred
-//   hand        a left hand of round sizes, index finger bent 16 degrees to the palm, wrist swaying up to about 10 mm
-//               and the hand slowly rolling; in the joystick trace it is also carried through the room, up to 0.5 m/s
-//   hover       the thumb is never on the finger: about 14 mm above it at the knuckle, about 65 mm near the tip
+// Two things are sized after headset recordings, as summary figures: how often a frame comes and how much the joints
+// jitter. Everything else is a round number chosen here: no count of strokes or lost frames, no length, pause, order or
+// sequence comes from a recording.
+//
+// What is modelled:
+//   frames      one every 54 to 57 ms (about 18 a second), and a late one of 65 to 80 ms once in a hundred
 //   jitter      a slow tremor of 0.5 mm on the thumb in each direction, 0.5 mm shared by the whole hand from frame to
 //               frame, 0.1 mm on each joint alone, and the rounding to a millimetre
-//   strokes     ten to a block of the slides, 8 to 22 to a block of the joystick trace; each one's length varies by 6 %
-//               and its time by 12 % either way
-//   rests       about a second between strokes of the joystick trace and three at the start of a block. The reader wants
-//               350 ms of frames under 35 mm/s, which a millimetre of jitter often breaks; with shorter rests the count
-//               would depend on the seed
-//   lost hand   37 frames without a hand at the end of the slides; 74 in the middle of a joystick block, lost while the
-//               thumb moves and found again with the thumb somewhere else
-//   misreads    the thumb seen 35 mm away for one frame and back in the next; the thumb wandering off in another direction
-//   near misses moves of 15 mm (too small to count), a stroke that turns back half way home and goes out again (one
-//               stroke, not two), and a thumb that floats 150 mm above the finger while it moves (too far to read)
+//   hand        a left hand of round sizes, index finger bent 16 degrees to the palm, wrist swaying up to about 10 mm
+//               and the hand slowly rolling; in the joystick trace it is also carried through the room, up to 0.5 m/s
+//   hover       the thumb is never on the finger: about 14 mm above it at the knuckle, about 70 mm near the tip
+//   strokes     twelve to a block of the slides; long and short ones in the joystick trace, down to 26 mm, and creeping ones
+//               of 40 mm/s; the usual ones vary by 6 % in length and 12 % in time either way
+//   rests       more than a second between strokes of the joystick trace and three at the start of a block. The reader
+//               wants 350 ms of frames under 35 mm/s, which a millimetre of jitter often breaks; with shorter rests the
+//               count would depend on the seed
+//   lost hand   3 s without a hand at the end of the slides; 2.5 s in the middle of a joystick block, lost while the thumb
+//               moves and found again with the thumb somewhere else
+//   misreads    the thumb seen 35 mm away for one frame and back in the next
+//   near misses moves of 18 mm (too small to count), a stroke that turns back half way home and goes out again (one
+//               stroke, not two), strokes that come back to 8 mm from rest and go out again (each one counts), and a thumb
+//               that floats 150 mm above the finger while it moves (too far to read)
 //
 // What is not modelled: a real hand's shape, a finger that bends as the thumb moves, noise that grows when the thumb is
 // hidden, pinches, or how any person means a stroke. A reader that passes on these traces is not shown to work on a headset.
@@ -64,8 +69,8 @@ const wave = (t, period) => { const k = (t / period) % 1; return k < 0.5 ? 2 * e
 const FINGER = [0, -0.28, -0.96];                                      // the index finger's direction, bent toward the palm
 const TO_MIDDLE = [-1, 0, 0];                                          // across the finger, toward the middle finger
 const ABOVE = [0, 0.96, -0.28];                                        // out of the back of the finger
-const WRIST = [0, 0, 0], INDEX_META = [0.02, 0, -0.04], PINKY_META = [-0.025, 0, -0.035], INDEX_PROX = [0.025, 0, -0.1];
-const INDEX_TIP = add(INDEX_PROX, times(FINGER, 0.075));
+const WRIST = [0, 0, 0], INDEX_META = [0.02, 0, -0.045], PINKY_META = [-0.025, 0, -0.04], INDEX_PROX = [0.025, 0, -0.11];
+const INDEX_TIP = add(INDEX_PROX, times(FINGER, 0.08));
 const hover = (along) => 14 + 0.8 * Math.max(0, along);                // mm above the finger, for a thumb `along` mm from the knuckle
 
 /** The script of a thumb: where it is asked to be, in mm, over time. */
@@ -97,7 +102,7 @@ function write(script, { about, seed, carried }) {
   const round = (v) => v.map((x) => Math.round(x * 1000) / 1000 + 0);
   const shake = (mm) => [rnd.normal() * mm * MM, rnd.normal() * mm * MM, rnd.normal() * mm * MM];
   let tremor = [0, 0, 0];                                              // 0.5 mm on each axis, nine tenths of it kept from one frame to the next
-  for (let t = 0; t <= script.now; t += rnd.unit() < 0.01 ? 66 + Math.floor(rnd.unit() * 9) : 54 + Math.floor(rnd.unit() * 4)) {
+  for (let t = 0; t <= script.now; t += rnd.unit() < 0.01 ? 65 + Math.floor(rnd.unit() * 16) : 54 + Math.floor(rnd.unit() * 4)) {
     // carried: about 6 m one way and back again, 17 s each, at most 0.5 m/s, the hand turning about the vertical meanwhile
     const go = carried ? wave(t, 34000) : 0, rig = [2 * go, 0.3 * go, -2 * go, 0];
     const lost = script.lost.some(([a, b]) => t >= a && t < b);
@@ -115,49 +120,58 @@ function write(script, { about, seed, carried }) {
 }
 const many = (n, f) => { for (let i = 0; i < n; i++) f(i); };
 
-/** Four blocks of ten strokes each: slow toward the tip and fast back, slow toward the knuckle and fast back, and across
- * the finger both ways. `strokes` is the count, `along` or `across` the length in metres as the joints show it. */
+/** Four blocks of twelve strokes each: across the finger both ways, slow toward the knuckle and fast back, slow toward the
+ * tip and fast back. `strokes` is the count, `along` or `across` the length in metres as the joints show it. */
 export function slidesTrace(seed = 1) {
-  const s = new Script(randomFrom(seed), [6, -30]);
-  s.block('tip', { strokes: 10, along: 0.068 }, () => { s.hold(500); many(10, () => s.stroke([6, -30], [74, -10], { out: 2200, back: 450, wait: 250 })); });
-  s.to([72, -20], 900);
-  s.block('knuckle', { strokes: 10, along: 0.064 }, () => { s.hold(500); many(10, () => s.stroke([72, -20], [8, -30], { out: 1400, back: 500, wait: 500 })); });
-  s.to([36, 5], 900);
+  const s = new Script(randomFrom(seed), [40, 0]);
   // away from the middle finger the whole stroke is seen
-  s.block('acrossAway', { strokes: 10, across: 0.06 }, () => { s.hold(500); many(10, () => s.stroke([36, 5], [40, -55], { out: 600, stay: 300, back: 230, wait: 1200 })); });
-  s.to([34, -15], 900);
-  // toward it the finger hides the thumb: the same strokes show half their length, and three times the thumb is seen elsewhere for a frame
-  s.block('acrossToward', { strokes: 10, across: 0.03 }, () => { s.hold(500); many(10, (i) => { s.stroke([34, -15], [36, 15], { out: 400, stay: 300, back: 350, wait: 1000 }); if (i % 3 === 2) s.jump([0, -35], 300); }); });
-  s.lose(37 * 56, [34, -15]).hold(1000);
-  return write(s, { seed, carried: false, about: 'A left hand standing still, thumb strokes along and across the index finger; the hand is lost for 37 frames near the end.' });
+  s.block('acrossAway', { strokes: 12, across: 0.05 }, () => { s.hold(500); many(12, () => s.stroke([40, 0], [40, -50], { out: 600, stay: 300, back: 300, wait: 1000 })); });
+  s.to([40, -10], 1000);
+  // toward it the finger hides the thumb: the same strokes show half their length, and four times the thumb is seen elsewhere for a frame
+  s.block('acrossToward', { strokes: 12, across: 0.025 }, () => { s.hold(500); many(12, (i) => { s.stroke([40, -10], [40, 15], { out: 400, stay: 300, back: 400, wait: 1000 }); if (i % 3 === 2) s.jump([0, -35], 300); }); });
+  s.to([70, -20], 1000);
+  s.block('knuckle', { strokes: 12, along: 0.06 }, () => { s.hold(500); many(12, () => s.stroke([70, -20], [10, -30], { out: 1800, back: 400, wait: 400 })); });
+  s.to([5, -30], 1000);
+  s.block('tip', { strokes: 12, along: 0.07 }, () => { s.hold(500); many(12, () => s.stroke([5, -30], [75, -10], { out: 1800, back: 400, wait: 400 })); });
+  s.lose(3000, [5, -30]).hold(1000);
+  return write(s, { seed, carried: false, about: 'A left hand standing still, thumb strokes along and across the index finger; the hand is lost for 3 seconds near the end.' });
 }
 
 /** Four blocks for the joystick reader. `fires` is what a right reader reports, per direction, misreads included: a
  * thumb seen elsewhere for a frame cannot be told from a stroke. */
 export function joystickTrace(seed = 2) {
-  const s = new Script(randomFrom(seed), [62, -18]);
-  s.block('forward', { fires: { knuckle: 21, 'across-': 2, tip: 1 } }, () => {
-    const rest = [62, -18], end = [6, -42], pace = { out: 500, back: 600, wait: 1300 };
-    s.hold(3000); many(8, () => s.stroke(rest, end, pace));
-    many(3, () => s.stroke(rest, [47, -18], { out: 250, back: 250, wait: 700 }));                                     // too small to count
-    many(2, () => s.to(end, 500).to([45, -20], 350).to(end, 350).to(rest, 600).hold(900));                            // back half way and out again: one stroke
-    s.jump([0, -35]);
-    s.to(rest, 300, 150).to([20, -18], 300, 150).to(rest, 300, 150).to(rest, 300).hold(900);                          // floating 150 mm above the finger: not read
-    many(5, () => s.stroke(rest, end, pace));
-    s.to([40, -18], 400).lose(70 * 56, [30, -18], 200).hold(3000);                                                  // lost in mid move, found again in another place: not a stroke
-    s.stroke([30, -18], [68, -18], pace).to(rest, 6000).hold(1500);                                                   // one stroke the other way, then a slow drift back to rest
-    many(6, () => s.stroke(rest, end, pace)); s.jump([0, -35]);
+  const s = new Script(randomFrom(seed), [20, -30]);
+  s.block('right', { fires: { tip: 15, 'across-': 1 } }, () => {
+    const rest = [20, -30];
+    s.hold(3000); many(12, () => s.stroke(rest, [70, -10], { out: 500, back: 400, wait: 1300 })); s.jump([0, -35]);
+    many(3, () => s.to([70, -30], 1250).hold(60).to(rest, 400).hold(1300));                                           // creeping out at 40 mm/s: too fast to be a rest, so a stroke
+  });
+  s.to([60, -20], 1500);
+  s.block('left', { fires: { knuckle: 16, 'across-': 2 } }, () => {
+    const rest = [60, -20], end = [10, -25];
+    s.hold(3000); many(2, () => { many(6, () => s.stroke(rest, end, { out: 500, back: 500, wait: 1300 })); s.jump([0, -35]); });
+    many(2, () => s.to(end, 500).to([52, -20], 500).hold(100).to(end, 500).to(rest, 500).hold(1300));                 // home but for 8 mm, and out again: two strokes each
   });
   s.to([35, -20], 1500);
-  s.block('flick', { fires: { 'across+': 14, tip: 3 } }, () => {
-    const rest = [35, -20], flick = { out: 170, stay: 80, back: 220, wait: 1300 };
-    s.hold(3000); many(3, () => { many(4, () => s.stroke(rest, [38, 32], flick)); s.stroke(rest, [70, -12], { out: 400, back: 400, wait: 1300 }); }); many(2, () => s.stroke(rest, [38, 32], flick));
+  s.block('flick', { fires: { 'across+': 15, tip: 3 } }, () => {
+    const rest = [35, -20], flick = { out: 150, stay: 100, back: 200, wait: 1300 };
+    s.hold(3000); many(3, () => { many(5, () => s.stroke(rest, [40, 30], flick)); s.stroke(rest, [70, -10], { out: 400, back: 400, wait: 1300 }); });
   });
-  s.to([62, -20], 1500);
-  s.block('left', { fires: { knuckle: 8, 'across-': 2 } }, () => { s.hold(3000); many(2, () => { many(4, () => s.stroke([62, -20], [16, -25], { out: 500, back: 450, wait: 1300 })); s.jump([0, -35]); }); });
-  s.to([20, -28], 1500);
-  s.block('right', { fires: { tip: 9, 'across-': 1 } }, () => { s.hold(3000); many(9, () => s.stroke([20, -28], [74, -10], { out: 450, back: 350, wait: 1300 })); s.jump([0, -35]); });
-  return write(s, { seed, carried: true, about: 'A left hand carried through the room while its thumb strokes the index finger; the hand is lost for 74 frames in the first block.' });
+  s.to([60, -20], 1500);
+  s.block('forward', { fires: { knuckle: 30, 'across-': 2, tip: 1 } }, () => {
+    const rest = [60, -20], end = [5, -40], pace = { out: 500, back: 600, wait: 1300 };
+    s.hold(3000); many(8, () => s.stroke(rest, end, pace));
+    many(3, () => s.stroke(rest, [42, -20], { out: 250, back: 250, wait: 700 }));                                     // too small to count
+    many(4, () => s.to([34, -20], 300).hold(100).to(rest, 300).hold(1300));                                           // 26 mm: just long enough to count
+    many(2, () => s.to(end, 500).to([44, -20], 350).to(end, 350).to(rest, 600).hold(1300));                           // back half way and out again: one stroke
+    s.jump([0, -35]);
+    s.to(rest, 300, 150).to([20, -20], 300, 150).to(rest, 300, 150).to(rest, 300).hold(1300);                         // floating 150 mm above the finger: not read
+    many(8, () => s.stroke(rest, end, pace));
+    s.to([40, -20], 400).lose(2300, [30, -20], 200).hold(3000);                                                       // lost in mid move, found again in another place: not a stroke
+    s.stroke([30, -20], [70, -20], pace).to(rest, 6000).hold(1500);                                                   // one stroke the other way, then a slow drift back to rest
+    many(8, () => s.stroke(rest, end, pace)); s.jump([0, -35]);
+  });
+  return write(s, { seed, carried: true, about: 'A left hand carried through the room while its thumb strokes the index finger; the hand is lost for 2.5 seconds in the last block.' });
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

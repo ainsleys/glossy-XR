@@ -54,7 +54,7 @@ function acrossAwayIsLarger(away, toward) {
 }
 
 test('the made-up traces say that they are made up, and are the same text on every machine', () => {
-  for (const [name, trace, sha] of [['slides', made, 'a622321321512aae'], ['joystick', joystickTrace(), 'fba678ad40f9dae7']]) {
+  for (const [name, trace, sha] of [['slides', made, 'ae720943cd752a2f'], ['joystick', joystickTrace(), 'c1e599b6ef5d96f3']]) {
     const first = JSON.parse(trace.text.slice(0, trace.text.indexOf('\n')));
     assert.ok(first.madeUp === true && /^Made up, not recorded/.test(first.about), `${name}: ${first.about}`);
     // A changed sum means a changed generator (then check the traces and write the new sum) or arithmetic that differs here.
