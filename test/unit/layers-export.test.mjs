@@ -72,16 +72,17 @@ test('without movement a key that is not on the list goes, at every depth of a l
 const layerAt = (l) => `${base}/api/projects/${pid}/time-layers/${l.id}`, viewAt = (v) => `${base}/api/projects/${pid}/perspectives/${v.id}`;
 const node = (graph, id, type) => graph.find((n) => n['@id'] === id && (!type || n['@type'] === type));
 
-test('EDM: a time layer is a TimeSpan and a perspective a Concept, at an address that answers, with a label for each language and the layers in sequence', async () => {
+test('EDM: a time layer is a TimeSpan and a perspective a Concept, at an address that answers, with a label for each language and the project\'s own order, which is no statement about time', async () => {
   for (const edm of edms) {
     const graph = edm['@graph'], [morning, noon, evening] = layers;
     assert.deepEqual(layers.map((l) => node(graph, layerAt(l))), [
-      { '@id': layerAt(morning), '@type': 'edm:TimeSpan', 'skos:prefLabel': ['Morning', { '@value': 'Sabah', '@language': 'tr' }, { '@value': 'Ada', '@language': 'ada' }], 'edm:begin': '1950', 'edm:end': '1959-12-31', 'skos:note': 'the fifties of Ada' },
-      { '@id': layerAt(noon), '@type': 'edm:TimeSpan', 'skos:prefLabel': 'Ada', 'edm:isNextInSequence': layerAt(morning) },
-      { '@id': layerAt(evening), '@type': 'edm:TimeSpan', 'skos:prefLabel': 'Evening', 'edm:end': '1960', 'skos:note': 'from: after the war', 'edm:isNextInSequence': layerAt(noon) }]);
+      { '@id': layerAt(morning), '@type': 'edm:TimeSpan', 'skos:prefLabel': ['Morning', { '@value': 'Sabah', '@language': 'tr' }, { '@value': 'Ada', '@language': 'ada' }], 'edm:begin': '1950', 'edm:end': '1959-12-31', 'skos:note': 'the fifties of Ada', 'glossy:sort': 0 },
+      { '@id': layerAt(noon), '@type': 'edm:TimeSpan', 'skos:prefLabel': 'Ada', 'glossy:sort': 5 },
+      { '@id': layerAt(evening), '@type': 'edm:TimeSpan', 'skos:prefLabel': 'Evening', 'edm:end': '1960', 'skos:note': 'from: after the war', 'glossy:sort': 9 }]);
     assert.deepEqual(views.map((v) => node(graph, viewAt(v))), [
-      { '@id': viewAt(views[0]), '@type': 'skos:Concept', 'skos:prefLabel': ['Ada', { '@value': 'Kitchen', '@language': 'ada' }], 'skos:note': 'who cooked for Ada' }, { '@id': viewAt(views[1]), '@type': 'skos:Concept', 'skos:prefLabel': 'Stable' }]);
-    for (const k of ['edm:isNextInSequence', 'dc:subject', 'dcterms:temporal', 'glossy:timeLayer', 'glossy:perspective']) assert.deepEqual(edm['@context'][k], { '@type': '@id' }, k);
+      { '@id': viewAt(views[0]), '@type': 'skos:Concept', 'skos:prefLabel': ['Ada', { '@value': 'Kitchen', '@language': 'ada' }], 'skos:note': 'who cooked for Ada', 'glossy:sort': 0 }, { '@id': viewAt(views[1]), '@type': 'skos:Concept', 'skos:prefLabel': 'Stable', 'glossy:sort': 1 }]);
+    assert.ok(!JSON.stringify(edm).includes('isNextInSequence'));
+    for (const k of ['dc:subject', 'dcterms:temporal', 'glossy:timeLayer', 'glossy:perspective']) assert.deepEqual(edm['@context'][k], { '@type': '@id' }, k);
   }
   assert.deepEqual([(await (await fetch(layerAt(layers[0]))).json()), (await (await fetch(viewAt(views[0]))).json())], [layers[0], views[0]]);
 });

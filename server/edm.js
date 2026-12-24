@@ -58,7 +58,6 @@ const CONTEXT = {
   'edm:isShownAt': { '@type': '@id' },
   'edm:hasView': { '@type': '@id' },
   'edm:isRelatedTo': { '@type': '@id' },
-  'edm:isNextInSequence': { '@type': '@id' },
   'edm:rights': { '@type': '@id' },
   'dc:subject': { '@type': '@id' },
   'dcterms:temporal': { '@type': '@id' },
@@ -120,10 +119,10 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
     return spans.get(key)['@id'];
   };
 
-  // the project's time layers and perspectives, also the ones that nothing uses, so that the sequence is whole
+  // the project's time layers and perspectives, also the ones that nothing uses
   const layerAt = (id) => abs(`/api/projects/${pid}/time-layers/${id}`), perspectiveAt = (id) => abs(`/api/projects/${pid}/perspectives/${id}`);
-  const layers = (project.timeLayers || []).map((l, i, all) => ({ '@id': layerAt(l.id), '@type': 'edm:TimeSpan', 'skos:prefLabel': labels(l), ...spanTimes(l.period, l.period?.label), ...(i ? { 'edm:isNextInSequence': layerAt(all[i - 1].id) } : {}) }));
-  const perspectives = (project.perspectives || []).map((p) => ({ '@id': perspectiveAt(p.id), '@type': 'skos:Concept', 'skos:prefLabel': labels(p), ...(p.description ? { 'skos:note': p.description } : {}) }));
+  const layers = (project.timeLayers || []).map((l) => ({ '@id': layerAt(l.id), '@type': 'edm:TimeSpan', 'skos:prefLabel': labels(l), ...spanTimes(l.period, l.period?.label), 'glossy:sort': l.sort }));   // the order in which the project shows them, no claim about time
+  const perspectives = (project.perspectives || []).map((p) => ({ '@id': perspectiveAt(p.id), '@type': 'skos:Concept', 'skos:prefLabel': labels(p), ...(p.description ? { 'skos:note': p.description } : {}), 'glossy:sort': p.sort }));
   /** An empty list says that the thing always belongs; without a list nobody has said. A property without a value would be lost, so the first is said outright. */
   const always = (x) => ({ ...(x.timeLayers?.length === 0 ? { 'glossy:everyTimeLayer': true } : {}), ...(x.perspectives?.length === 0 ? { 'glossy:everyPerspective': true } : {}) });
 

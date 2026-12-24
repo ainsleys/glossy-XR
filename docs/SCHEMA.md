@@ -560,12 +560,14 @@ Three environment variables configure it:
 | `edm:WebResource`, each linked file | the link's `url` | For every link that has a `url` (photographs, documents and pages alike): `dc:title` (title, else the URL), `dc:type` `IMAGE` for a link of kind `image`, `edm:rights`. |
 | `ore:Aggregation`, each contribution | `/api/projects/<id>/annotations/<aid>#aggregation` | `edm:aggregatedCHO`, `edm:dataProvider`, `edm:provider`, `edm:rights`, `edm:ugc` `"true"` (a string), `edm:isShownBy` (the audio), `edm:isShownAt` (the clip in the scene, `/?project=<id>&focus=<aid>`), `edm:hasView` (the linked files, when any). |
 | `edm:TimeSpan`, one per distinct period | `/api/projects/<id>/export#timespan-<hash>`, 16 hex characters made from the text of `from`, `to` and `label`: the same period has the same address in every export of the project, also after other notes came or went | `skos:prefLabel` (the label, else `from–to`), `edm:begin` and `edm:end` (`from` and `to`, when they are a year or a date), `skos:note` (any other text, as below). |
-| `edm:TimeSpan`, one per time layer | `/api/projects/<id>/time-layers/<layerId>` | `skos:prefLabel` (the name, and each of `names` tagged with its language), `edm:begin` and `edm:end` as above, `skos:note` (the period's label, and any text that is no year or date), `edm:isNextInSequence` (the layer before it in the order; absent on the first). |
-| `skos:Concept`, one per perspective | `/api/projects/<id>/perspectives/<perspectiveId>` | `skos:prefLabel` as for a layer, `skos:note` (the description, when there is one). |
+| `edm:TimeSpan`, one per time layer | `/api/projects/<id>/time-layers/<layerId>` | `skos:prefLabel` (the name, and each of `names` tagged with its language), `edm:begin` and `edm:end` as above, `skos:note` (the period's label, and any text that is no year or date), `glossy:sort`. |
+| `skos:Concept`, one per perspective | `/api/projects/<id>/perspectives/<perspectiveId>` | `skos:prefLabel` as for a layer, `skos:note` (the description, when there is one), `glossy:sort`. |
 
 A property with one value has the value itself, and one with several has a list.
 
 **Begin and end.** `edm:begin` and `edm:end` are written only for a year or a date with the year first, in digits: `1950`, `1950-06`, `1950-06-30`. Any other text, such as `after the war`, `1950s` or `30.06.1950`, goes into `skos:note` as `from: <text>` or `to: <text>`.
+
+**Order.** `glossy:sort` on a time layer and on a perspective is the record's `sort`: the order in which the project shows them. It claims nothing about time, because a project may show a later time first. So `edm:isNextInSequence`, which says that one time follows another, is not written.
 
 ### The glossy: namespace
 
@@ -587,7 +589,6 @@ EDM has no place for the scene coordinates, the stage, the recording mode, the i
 | `edm:isShownAt` | `{"@type": "@id"}` | Identifier. |
 | `edm:hasView` | `{"@type": "@id"}` | Identifier. |
 | `edm:isRelatedTo` | `{"@type": "@id"}` | Identifier. |
-| `edm:isNextInSequence` | `{"@type": "@id"}` | Identifier (the time layer before). |
 | `edm:rights` | `{"@type": "@id"}` | Identifier (the licence URI). |
 | `dc:subject` | `{"@type": "@id"}` | Identifier (a perspective). |
 | `dcterms:temporal` | `{"@type": "@id"}` | Identifier (a TimeSpan: a time layer or a period). |
@@ -729,7 +730,7 @@ The names this document describes, checked against the code by `test/unit/schema
   ],
   "context": [
     "dc", "dcterms", "edm", "ore", "skos", "ebucore", "glossy",
-    "edm:aggregatedCHO", "edm:isShownBy", "edm:isShownAt", "edm:hasView", "edm:isRelatedTo", "edm:isNextInSequence", "edm:rights", "dc:subject",
+    "edm:aggregatedCHO", "edm:isShownBy", "edm:isShownAt", "edm:hasView", "edm:isRelatedTo", "edm:rights", "dc:subject",
     "dcterms:temporal", "dcterms:isPartOf", "dcterms:hasPart",
     "glossy:replyTo", "glossy:timeLayer", "glossy:perspective", "glossy:nativeRecord"
   ],
