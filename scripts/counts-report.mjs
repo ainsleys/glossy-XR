@@ -17,7 +17,8 @@
 // server (`received`). The date may be wrong, or be corrected while the page is open. The moment of arrival may be hours
 // late: a headset that falls asleep sends its last lines when it wakes. So the date is used, corrected by the event that
 // arrived fastest, and the correction is taken anew wherever the date and the running time part: there the headset slept or
-// its date was changed.
+// its date was changed. A headset that woke for a moment only sent those lines late as well, all in one post: they keep the
+// correction from before.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +35,8 @@ const LIMITS = [
   'Two headsets of one model look the same in the log. They count as two sittings only when both are in use at the same moment or the notes carry different names.',
   'Somebody who left no note has no name here. Their turn joins the sitting beside it when that is within the gap.',
   'Spoken messages to the laptop and the steps of a program are not contributions. Erased notes are not in the data, and a reply to an erased note counts as a note.',
-  'Lines of the log that reach the server late are put back in their place by the clock of the page. When every line since the page opened, or since its clock was changed, came late, they count at the time they came.',
+  'Lines of the log that reach the server late are put back in their place by the clock of the page. When every line since the page opened, since its clock was changed or since the headset woke came late, they may count at the time they came.',
+  'A page clock that is changed by a little under five seconds just before the page is loaded again may make one turn count as two sittings.',
 ];
 
 const fail = (message) => { console.error(message); process.exit(1); };
@@ -98,12 +100,14 @@ const { projects, notes, loads, saved } = stored;
 
 // Every event gets `at`, on the server's clock like the notes.
 for (const l of loads.values()) {
-  let run = null, last = null;                               // a run: the events between two breaks of the page's clock
+  const runs = []; let run = null, last = null;              // a run: the events between two breaks of the page's clock
   for (const e of l.events.sort((a, b) => a.t - b.t)) {
-    if (!last || Math.abs((e.date - last.date) - (e.t - last.t)) > CLOCK_MS) run = { behind: Infinity };
-    run.behind = Math.min(run.behind, e.received - e.date);
+    const ahead = last ? (e.date - last.date) - (e.t - last.t) : Infinity;
+    if (Math.abs(ahead) > CLOCK_MS) runs.push(run = { behind: Infinity, ahead, posts: new Set() });
+    run.behind = Math.min(run.behind, e.received - e.date); run.posts.add(e.received);
     e.run = run; last = e;
   }
+  runs.forEach((r, i) => { if (i && r.ahead > 0 && r.posts.size === 1 && r.behind - runs[i - 1].behind > CLOCK_MS) r.behind = runs[i - 1].behind; });
   for (const e of l.events) e.at = e.date + e.run.behind;
   l.use = l.events.filter((e) => e.used).sort((a, b) => a.at - b.at);
 }

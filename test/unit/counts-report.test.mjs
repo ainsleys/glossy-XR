@@ -26,16 +26,16 @@ function store() {
     /**
      * A page load in VR from `start` for `minutes`, with a reading each minute. `says` is [minute, name, more] for each
      * note. `ahead` is how far the page's clock is ahead of the server's: a number, or a function of the minute. `closed` is
-     * when the tab went away, in minutes. `asleep` is [from, to, held]: the headset slept between
-     * those minutes, the page's running time stood still, and what was logged from minute `held` on was sent when it woke. `more` is [minute, kind] for
+     * when the tab went away, in minutes. `asleep` is a list of [from, to, held]: the headset slept
+     * between those minutes, the page's running time stood still, and what was logged from minute `held` on was sent when it woke. `more` is [minute, kind] for
      * other events.
      */
-    load: (start, minutes, says = [], { ua = HEADSET, vr = true, ahead = 0, closed = minutes, session = `load${++n}`, into = project, asleep = null, more = [] } = {}) => {
+    load: (start, minutes, says = [], { ua = HEADSET, vr = true, ahead = 0, closed = minutes, session = `load${++n}`, into = project, asleep = [], more = [] } = {}) => {
       const from = ms(start), events = [];
       if (!opened.has(session)) opened.set(session, from);
       const off = (minute) => (typeof ahead === 'function' ? ahead(minute) : ahead);
-      const slept = (minute) => (asleep && minute >= asleep[1] ? asleep[1] - asleep[0] : 0);
-      const held = (minute) => (asleep && minute >= asleep[2] && minute < asleep[1] ? asleep[1] : minute);
+      const slept = (minute) => asleep.reduce((sum, [from, to]) => sum + (minute >= to ? to - from : 0), 0);
+      const held = (minute) => asleep.find(([, to, since]) => minute >= since && minute < to)?.[1] ?? minute;
       const ev = (minute, kind, data = {}) => events.push({ t: from - opened.get(session) + (minute - slept(minute)) * MIN, at: from + minute * MIN + off(minute), received: from + held(minute) * MIN + 1000, kind, data });
       if (ua) ev(0, 'session:start', { ua });
       if (vr) { ev(0, 'xr:start'); for (let m = 0; m <= minutes; m++) ev(m, 'stats', { presenting: true, fps: 72 }); }
@@ -177,7 +177,7 @@ test('a page whose clock is corrected in the middle of a turn is one sitting on 
 
 test('lines that reach the server late count when they were logged', () => {
   const asleep = store();                                     // the last two readings before the headset slept arrive when it wakes, three hours later
-  asleep.load('2026-01-05T10:00', 10, [[2, 'Ada']], { asleep: [10, 190, 9], closed: 191 });
+  asleep.load('2026-01-05T10:00', 10, [[2, 'Ada']], { asleep: [[10, 190, 9]], closed: 191 });
   assert.equal(asleep.json().total.sittings, 1);
   const lost = store();                                       // the connection came back after a day; what was logged from minute 5 on came then
   const day = 24 * 60 * MIN;
@@ -186,6 +186,20 @@ test('lines that reach the server late count when they were logged', () => {
   put.prepare('UPDATE events SET received = ? WHERE t >= ?').run(new Date(ms('2026-01-05T10:00') + day).toISOString(), 5 * MIN);
   put.close();
   assert.deepEqual(lost.json().days.map((d) => pick(d, 'day', 'sittings')), [['2026-01-05', 1]]);
+});
+
+test('a headset that wakes for a moment between two sleeps makes no sitting when it wakes for good', () => {
+  for (const wakes of [200, 20 * 60]) {                       // three hours later, and on the next day
+    const s = store();
+    s.load('2026-01-05T10:00', 10, [[2, 'Ada']], { asleep: [[10.1, 20, 10.1], [20.1, wakes, 20]], more: [[20, 'stats']], closed: wakes + 1 });
+    assert.deepEqual([wakes, s.json().days.map((d) => pick(d, 'day', 'sittings'))], [wakes, [['2026-01-05', 1]]]);
+  }
+});
+
+test('a clock that was set back while the headset slept is not taken for lines that came late', () => {
+  const s = store();                                          // an hour ahead until it sleeps at 22:40, right when it wakes at 00:40
+  s.load('2026-01-05T22:30', 10, [[2, 'Ada']], { ahead: (m) => (m < 130 ? 60 * MIN : 0), asleep: [[10.1, 130, 10.1]], more: [[130, 'stats'], [131, 'stats'], [132, 'stats']], closed: 133 });
+  assert.deepEqual(s.json().days.map((d) => pick(d, 'day', 'sittings')), [['2026-01-05', 1], ['2026-01-06', 1]]);
 });
 
 test('one name typed in two cases, or with spaces round it, counts once', () => {
