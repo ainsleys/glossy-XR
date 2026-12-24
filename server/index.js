@@ -254,6 +254,7 @@ server.headersTimeout = 66_000;
 const { origins: named, bad: badOrigins } = parseOrigins(process.env.GLOSSY_ORIGINS);
 for (const o of badOrigins) console.warn(`GLOSSY_ORIGINS: ${JSON.stringify(o)} is ignored; an origin looks like https://glossy.example.org`);
 const originCheck = createOriginCheck({ named });
+// A caller can still choose the words inside a host name, so a name in this log line is the caller's text and not the server's.
 const refusedBefore = new Set(), REFUSALS_LOGGED = 50;
 function refusal(req) {
   const why = originCheck.refusal(req);

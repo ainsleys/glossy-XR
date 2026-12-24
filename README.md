@@ -190,7 +190,7 @@ Language is decided per clip: the clip's own `language` if set, else the project
 | `GLOSSY_WHISPER_DTYPE` | `q8` | `fp32`, `fp16`, `q4` |
 | `GLOSSY_LANGUAGE` | unset | ISO code to force for every clip, e.g. `tr`; unset means per project, else detected |
 | `GLOSSY_MODEL_CACHE` | `~/.cache/glossy-xr/models` | |
-| `GLOSSY_BASE_URL` | the request's host | base of the identifiers in the EDM export, e.g. `https://glossy.example.org` behind a proxy; set it when the page is served over `https`, which the server cannot see |
+| `GLOSSY_BASE_URL` | the request's host | base of the identifiers in the EDM export, e.g. `https://glossy.example.org` behind a proxy. Set it whenever exports are kept or compared: without it the identifiers follow the address the page was opened under, so two exports of one note can differ, and they begin with `http://` even when the page is served over `https` |
 | `GLOSSY_PROVIDER` | `Glossy XR` | `edm:dataProvider` and `edm:provider` in the EDM export: the institution or project |
 | `GLOSSY_RIGHTS` | `http://creativecommons.org/licenses/by/4.0/` | `edm:rights` for every contribution and asset in the EDM export |
 
@@ -229,10 +229,10 @@ curl -X POST http://localhost:3000/api/projects/<project-id>/chat -H 'content-ty
 
 **Production:** `npm run build && npm start` serves client and API from one process on `:3000`. `GLOSSY_MAX_MODEL_MB` caps uploads (default 1024).
 
-**Which websites may use the server:** a page of another website, open in a browser that can reach the server, can read nothing of a project and change nothing in it. The server answers its own pages and the origins named in `GLOSSY_ORIGINS`, and refuses the rest on every route (with a 403) and on the live connection (with a 403, or a 400 for a WebSocket).
+**Which websites may use the server:** the API server judges where a request comes from, on the API's routes, on the sound and model files it serves, and on the live connection. It answers its own pages and the origins named in `GLOSSY_ORIGINS`. It refuses a page of any other website, for reading and for writing, with a 403 (a WebSocket gets a 400). Which of its own files the page server of `npm run dev` hands out, and to whom, is not part of this check: its own settings decide that (`server` in `vite.config.js`).
 
 - Its own pages are those whose address is the serving machine: `localhost`, one of the machine's network addresses, its host name, or the `.local` name it announces, on any port, with `http` or `https`. The commands above need no setting. The addresses are read for each request, so a new address of the machine counts at once. The names are read when the server starts, so restart it after you rename the machine.
-- Every other address under which people open the page has to be named: a domain name in front of the server, a name your router gives the machine, a tunnel, or the address of the host when the server runs in a container. A name that merely resolves to the machine is refused, also behind the page server.
+- Every other address under which people open the page has to be named: a domain name in front of the server, a name your router gives the machine, a tunnel, or the address of the host when the server runs in a container. The API server refuses a name that merely resolves to the machine, also when the page server passes the request on.
 - `GLOSSY_ORIGINS` is a list with commas, each entry a whole origin: `GLOSSY_ORIGINS=https://glossy.example.org,http://studio.example.org:3000 npm start`. The page server that `npm run dev` starts has a check of its own for names over plain `http` (`server.allowedHosts` in `vite.config.js`).
 - The setting is for the addresses under which this page itself is opened. A page of a named origin that is served from elsewhere can open the live connection and send to the routes, but its scripts cannot read what a route answers: the routes send no cross-origin header.
 - A website that is not named also cannot embed the page, a clip or a model, where the browser says that it is embedding. Browsers say so to `localhost` and over `https`. Over plain `http` to a network address they do not: there a foreign page that knows the address of a clip or a picture can still play or show it, and learn its length or size, but not read it. A link to the page works from anywhere.
