@@ -38,7 +38,7 @@ const OF_EVENT = {
 const OF_FRAME = { t: 'number', push: 'number', head: 7, rig: 4, l: 'numbers', r: 'numbers', lray: 6, rray: 6 };   // a frame of a trace
 const MOVES = /^(input:[a-z]+|move|pinch|record:start-unseen|setting|session:voice-sample)$/;   // the kinds the page writes besides those of OF_EVENT
 const STEP_KINDS = new Set(keys('add move hide show remove undo heard say ask confirm end'));
-const BY_ROOM = new Set(keys('add move hide show remove undo end'));           // steps in which the server tells an asset's state
+const BY_ROOM = new Set(keys('add move hide show remove undo'));               // steps that only the server writes, with an asset's state in `before` and `after`
 
 const SOUND = new Set(['audio', 'audiourl', 'audio_url', 'clip', 'levels', 'level', 'loudness', 'loudness_db', 'rms', 'peak', 'mean']);   // keys, in lower case
 const WORDS = new Set(['text', 'transcript', 'words', 'w', 'prompt']);        // what somebody said or asked: no name is looked for in it
@@ -88,10 +88,11 @@ export const namesInAddresses = (sessions) => sessions.flatMap((s) => (typeof s.
  * @param {object[]} o.assets every asset of the projects, also the removed ones that are kept
  * @param {{ id: string, project: string, session: string }[]} o.erased notes that the session log says were saved and that are gone
  * @param {string[]} o.recordings addresses or file names of recordings that the server knows
+ * @param {object[]} o.steps every step of the projects
  * @param {(note: object) => string | undefined} o.sessionOf the session in which a note was recorded, when the log tells
  * @param {boolean} o.still whether movement is left out too
  */
-export function createVoiceFree({ notes, others = [], assets = [], erased = [], recordings = [], sessionOf, still = false }) {
+export function createVoiceFree({ notes, others = [], assets = [], erased = [], recordings = [], steps = [], sessionOf, still = false }) {
   const withdrawn = notes.filter((n) => !n.consent), withdrawnIds = new Set(withdrawn.map((n) => n.id));
   const erasedIds = new Set(erased.map((n) => n.id));
   const codes = new Map(), known = new Map();                                 // folded name -> code; folded spelling -> { spelt, code, long, loose }
@@ -142,8 +143,17 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
   const byId = new Map(assets.map((a) => [a.id, a])), byUrl = new Map(assets.map((a) => [a.url, a]));
   const attached = (list) => new Map(list.flatMap((n) => (n.links || []).map((l) => [byUrl.get(l.url)?.id ?? l.asset, l])).filter(([id]) => id));
   const staying = attached(notes.filter((n) => n.consent));
-  const gonePhotos = new Map([...attached(withdrawn)].filter(([id, l]) => !staying.has(id) && (byId.has(id) ? byId.get(id).type === 'image' : l.kind === 'image')));
-  const photoNames = new Set([...gonePhotos].flatMap(([id, l]) => [byId.get(id)?.name, l.title, l.title && Buffer.from(l.title, 'utf8').toString('latin1')]).filter(Boolean));
+  // What the server's own steps say of each thing outlives its row: the names and the places it had.
+  const placeOf = (s) => (isObject(s) && s.pos ? JSON.stringify([s.pos, s.rot, s.scale]) : null);
+  const told = steps.filter((s) => BY_ROOM.has(s.kind) && s.item).flatMap((s) => [s.before, s.after].filter(isObject).map((x) => ({ item: s.item, name: x.name, place: placeOf(x) })));
+  const toldOf = Map.groupBy(told, (x) => x.item);
+  const gonePhotos = new Map([...attached(withdrawn)].filter(([id, l]) => !staying.has(id) && (byId.has(id) ? byId.get(id).type === 'image' : l.kind === 'image' || (toldOf.get(id) || []).some((x) => IMAGE.test(x.name)))));
+  const photoNames = new Set([...gonePhotos].flatMap(([id, l]) => [byId.get(id)?.name, l.title, l.title && Buffer.from(l.title, 'utf8').toString('latin1'), ...(toldOf.get(id) || []).map((x) => x.name)]).filter(Boolean));
+  const placeNow = ({ transform: t = {} }) => placeOf({ pos: [t.x, t.y, t.z], rot: [t.rotX, t.rotY, t.rotZ], scale: t.scale });
+  const placesOf = (isIt) => new Set([...told.filter((x) => isIt(x.item)).map((x) => x.place), ...assets.filter((a) => isIt(a.id)).map(placeNow)].filter(Boolean));
+  const roomPlaces = placesOf((id) => !gonePhotos.has(id)), photoPlaces = placesOf((id) => gonePhotos.has(id));
+  /** Whether an asset's state in a list, where no id stands, is of the photograph of a withdrawn note: by a name or by a place that only it had. */
+  const isGonePhoto = (s) => photoNames.has(s?.name) || (photoPlaces.has(placeOf(s)) && !roomPlaces.has(placeOf(s)));
   const goneIds = [...withdrawnIds, ...erasedIds, ...gonePhotos.keys()].filter((id) => typeof id === 'string' && id.length >= 6);
   const goneId = goneIds.length ? new RegExp(goneIds.map(quoted).join('|'), 'g') : null;
   const speaksOfGone = (v) => { const s = JSON.stringify(v) ?? ''; return goneIds.some((id) => s.includes(id)); };
@@ -244,9 +254,12 @@ export function createVoiceFree({ notes, others = [], assets = [], erased = [], 
     /** A step. One about the photograph of a withdrawn note keeps its number and its time, and tells nothing else. */
     step: (s) => {
       if (gonePhotos.has(s.item)) return { n: s.n, t: s.t, at: s.at, kind: s.kind, who: who(s.who), request: null, item: null, before: null, after: null, ...('undoes' in s ? { undoes: s.undoes } : {}), ...(still ? {} : { knew: {} }) };
-      const ofRoom = BY_ROOM.has(s.kind), told = (x) => (still && !ofRoom ? null : state(x, s.item, ofRoom));   // a place in a program's own step may be anybody's: without movement only the server's word on the room stays
-      const states = Array.isArray(s.state) ? { state: s.state.filter((x) => !photoNames.has(x?.name)).map((x) => state(x, undefined, false)) } : {};
-      return { ...walk(only(s, OF_STEP)), kind: STEP_KINDS.has(s.kind) ? s.kind : text(s.kind), who: who(s.who), before: told(s.before), after: told(s.after), ...states };
+      // A place that a program wrote may be anybody's. Without movement `before` and `after` are the server's own or null, and a
+      // state in a list keeps its place only where the server says that a thing of the room stood there.
+      const ofRoom = BY_ROOM.has(s.kind), one = (x) => (still && !ofRoom ? null : state(x, s.item, ofRoom));
+      const listed = (x) => state(still && isObject(x) && !roomPlaces.has(placeOf(x)) ? { name: x.name, on: x.on, relation: x.relation, visible: x.visible } : x, undefined, false);
+      const states = Array.isArray(s.state) ? { state: s.state.filter((x) => !isGonePhoto(x)).map(listed) } : {};
+      return { ...walk(only(s, OF_STEP)), kind: STEP_KINDS.has(s.kind) ? s.kind : text(s.kind), who: who(s.who), before: one(s.before), after: one(s.after), ...states };
     },
     /** The header of a session of steps. What it says of its own form goes: only the server says that. */
     header: ({ form, ...h }) => walk(only(h, ['session'])),

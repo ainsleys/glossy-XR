@@ -172,6 +172,33 @@ test('nothing goes out unread: options, lists where an object belongs, and value
   assert.equal(doc.contributions[0].id, note.id); assert.deepEqual(doc.project.script.questions, [{ id: 'q1', text: 'What was here?', askedBy: 'P1' }]);
 });
 
+test('without movement a place in a step is the room\'s own, whatever kind of step it stands in and wherever in it', async () => {
+  const r = await room(), M = [6.1237, 7.2348, 8.3459], chair = await r.asset('chair.obj');
+  await r.on('PATCH', `/assets/${chair.id}`, { transform: { x: 4, y: 5, z: 6, rotY: 30, scale: 2 } });
+  const marked = { name: 'chair.obj', pos: M, rot: M, scale: M[0], visible: true }, bare = { name: 'chair.obj', visible: true }, real = { name: 'chair.obj', on: null, relation: null, pos: [4, 5, 6], rot: [0, 30, 0], scale: 2, visible: true };
+  const kinds = ['heard', 'say', 'ask', 'confirm', 'end', 'a-kind-of-its-own'];
+  for (const kind of kinds) await r.on('POST', '/steps', { kind, before: marked, after: marked, state: [marked, { ...marked, pos: [4, 5, 6] }, real] });
+  await r.on('POST', '/steps', { kind: 'end' });
+  const steps = (await r.get('/steps', STILL)).steps, mine = steps.slice(2, -1);
+  assert.deepEqual(mine.map((s) => [s.kind, s.before, s.after, s.state]), kinds.map((kind) => [kind, null, null, [bare, bare, real]]));
+  assert.deepEqual(steps.at(-1).state, [real]); assert.deepEqual(steps[1].after, real);
+  assert.ok(!M.some((n) => JSON.stringify(steps).includes(String(n))));
+  assert.deepEqual((await r.get('/steps', FREE)).steps[2].before, marked);       // with movement a program's word stays
+});
+
+test('the place of a withdrawn note\'s photograph stays out after the photograph was deleted for good', async () => {
+  const r = await room(), note = await r.note('Wil Drawn');
+  const photo = await r.asset('attic.png', { mode: 'plane', transform: { x: 77.125, y: 1, z: 1 } }, 'x'), shelf = await r.asset('shelf.png', { mode: 'plane', transform: { x: 5, y: 1, z: 1 } }, 'x');
+  await r.on('PATCH', `/annotations/${note.id}`, { links: [{ kind: 'image', asset: photo.id, url: photo.url, title: 'attic.png' }] });
+  for (const name of ['attic.png (Wil Drawn)', 'a name in between', 'the last name']) { await r.on('PATCH', `/assets/${photo.id}`, { name }); await r.on('POST', '/steps', { kind: 'end' }); }
+  await r.on('PATCH', `/annotations/${note.id}`, { consent: false });
+  const clean = async (when) => { for (const query of [FREE, STILL]) {
+    const { steps } = await r.get('/steps', query); assert.ok(!/77\.125|attic|in between|last name/.test(JSON.stringify(steps)), `${when} ${query}`);
+    assert.deepEqual(steps.filter((s) => s.kind === 'end').map((s) => s.state.map((x) => [x.name, x.pos])), Array(3).fill([[`${shelf.id}.png`, [5, 1, 1]]]), `${when} ${query}`);
+  } };
+  await clean('before'); await r.on('DELETE', `/assets/${photo.id}?purge=1`); await clean('after');
+});
+
 test('a header cannot say which form a file is', async () => {
   const r = await room();
   for (const form of ['voice-free', 'everything']) await r.on('POST', '/steps/header', { form, session: 's', wearer: 'Real Person', n: 1, at: 'x', kind: 'end' });
