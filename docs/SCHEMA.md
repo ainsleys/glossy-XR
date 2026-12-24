@@ -167,6 +167,8 @@ The local transcriber also returns `retried` (it ran a second pass) and `fallbac
 | `assets` | array | empty array when none | The project's assets in display order, as below. |
 | `annotationCount` | integer | absent except in the list | Number of annotations. Only `GET /api/projects` (and so the all-projects export) carries it. |
 
+`DELETE /api/projects/:id` deletes a project for good: its rows in every table and its files under the data folder. The project is gone for every request at once; the answer comes when its files are deleted too. A file that another project names as well stays.
+
 ### Asset
 
 An asset is one file in the scene (`GET /api/projects/:id/assets`, or embedded in the project's `assets`):
