@@ -26,3 +26,10 @@ test('the length of a recording is a number of milliseconds, and an ISO duration
   const of = (id) => { const n = graph.find((x) => x['@id'] === `http://h/audio/${id}.webm`); return [n['ebucore:duration'], n['dcterms:extent']]; };
   assert.deepEqual([of('a'), of('b'), of('c')], [[1200, 'PT1.2S'], [61000, 'PT61S'], [undefined, undefined]]);
 });
+
+test('the kind of a model, a photograph or a linked picture is dc:type; edm:type is only on the things themselves', () => {
+  const file = (name, type) => ({ id: name, url: `/models/p1/${name}`, name, type, createdAt: '' });
+  const graph = graphOf([note('a', { links: [{ kind: 'image', url: '/models/p1/loom.png' }, { kind: 'url', url: 'http://x/' }] })], { ...project, assets: [file('room.glb', 'gltf'), file('wall.jpg', 'image'), file('film.mp4', 'video')] });
+  assert.deepEqual(graph.filter((n) => n['@type'] === 'edm:WebResource').map((n) => [n['@id'].split('/').pop(), n['dc:type']]), [['room.glb', '3D'], ['wall.jpg', 'IMAGE'], ['film.mp4', 'VIDEO'], ['a.webm', undefined], ['loom.png', 'IMAGE'], ['', undefined]]);
+  assert.deepEqual(graph.filter((n) => 'edm:type' in n).map((n) => [n['@type'], n['edm:type']]), [['edm:ProvidedCHO', '3D'], ['edm:ProvidedCHO', 'SOUND']]);
+});

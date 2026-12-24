@@ -141,7 +141,7 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
     'glossy:withheldForConsent': annotations.length - included.length,
     'glossy:nativeRecord': nativeRecord,
   });
-  for (const as of assets) graph.push({ '@id': abs(as.url), '@type': 'edm:WebResource', 'dc:title': as.name, 'dc:format': as.type, 'edm:type': assetKind(as.type), 'dcterms:created': as.createdAt, 'edm:rights': rights,
+  for (const as of assets) graph.push({ '@id': abs(as.url), '@type': 'edm:WebResource', 'dc:title': as.name, 'dc:format': as.type, 'dc:type': assetKind(as.type), 'dcterms:created': as.createdAt, 'edm:rights': rights,
     ...(as.timeLayers?.length ? { 'glossy:timeLayer': oneOrMany(as.timeLayers.map(layerAt)) } : {}), ...(as.perspectives?.length ? { 'glossy:perspective': oneOrMany(as.perspectives.map(perspectiveAt)) } : {}), ...always(as) });
   const scene = assets.find((as) => assetKind(as.type) === '3D') || assets[0];
   graph.push({
@@ -202,7 +202,7 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
       'edm:rights': rights,
       'dcterms:provenance': provenance,
     });
-    for (const l of photos) graph.push({ '@id': abs(l.url), '@type': 'edm:WebResource', 'dc:title': l.title || l.url, ...(l.kind === 'image' ? { 'edm:type': 'IMAGE' } : {}), 'edm:rights': rights });
+    for (const l of photos) graph.push({ '@id': abs(l.url), '@type': 'edm:WebResource', 'dc:title': l.title || l.url, ...(l.kind === 'image' ? { 'dc:type': 'IMAGE' } : {}), 'edm:rights': rights });
 
     graph.push({
       '@id': cho + '#aggregation', '@type': 'ore:Aggregation',
