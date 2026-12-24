@@ -119,7 +119,7 @@ On release of the button or trigger, a provisional marker is placed in the scene
 
 Every page keeps a log of what happened to it and posts it to the server in small batches: the session beginning and ending, the headset session, input sources connecting and disconnecting (controller or hand, which side), the microphone becoming ready or being refused, each recording from start to end to saved or discarded with its source (trigger, pinch, voice, mouse, key, reply), the reason it ended (release, a voice pause, the track dying, the project changing) and, for a gesture, how many frames each hand was lost or reconstructed; playback, questions asked, page errors; and once a second while presenting or recording a `stats` line with the frame rate, how many render frames each tracked hand was actually seen in, and the microphone level. No audio and no transcript text go into it. The log is for the people running sessions: a morning in a headset leaves a record that can be read at the desk instead of reconstructed from memory, and the hand-tracking coverage and voice-start numbers the gesture work needs come out of it directly.
 
-`GET /api/projects/:id/sessions` lists sessions (start, end, event count, client); `GET /api/projects/:id/events?session=…` returns the events, `&format=ndjson` one per line; `POST /api/projects/:id/events` is what the client calls. `node scripts/session-report.mjs --project <id>` prints a summary per session (recordings by source and outcome, clip lengths, placement times, false voice starts, hand loss per hand, frame rate, microphone level), `--events` the full trail. The vocabulary is listed at the top of `client/src/session-log.js`.
+`GET /api/projects/:id/sessions` lists sessions (start, end, event count, client); `GET /api/projects/:id/events?session=…` returns the events, `&format=ndjson` one per line; `POST /api/projects/:id/events` is what the client calls. `node scripts/session-report.mjs --project <id>` prints a summary per session (recordings by source and outcome, clip lengths, placement times, false voice starts, hand loss per hand, frame rate, microphone level), `--events` the full trail. `npm run report:counts` counts sittings, names and notes by day (below). The vocabulary is listed at the top of `client/src/session-log.js`.
 
 For each model that the page loads the log has one `model:load` line, written a second after the first frame that drew the model. It says how long each stage took, in milliseconds on the page's clock. A load runs on the thread that draws, so a long stage is a picture that stands still.
 
@@ -163,6 +163,34 @@ The earlier ways remain as settings. *Wrist microphone*: a small microphone sits
 
 **Driving a page from the laptop.** `POST /api/projects/:id/control` with `{action, args, session?}` reaches every page open on that project (or one page, by the `session` id the session log gives it): `say {text, holdMs}` puts a line on the status bar and so on the headset panel, `play {id}` / `stop`, `ghost {style, trail}`, `voiceStart {on}`, `interview {on}`, `ask`, `step {by}`, `project {id}`, `reload`, `exitVR`, `fog`. `fog` covers what is about to change: `{id, at: [x, y, z], size: [w, h, d]}` puts a grey see-through shell around that box (its middle and its sides, metres), `{id, whole: true}` fogs the whole room, `{id, lift: true}` takes it away, and `{id, liftWhenDrawn: <asset id>}` takes it away once the page draws that asset. Each fog goes by itself after 20 s, or after `holdMs` (at most 60 s), unless it is raised again. To cover a move, raise the fog, send the `PATCH`, and then send `liftWhenDrawn`: an asset that is drawn already lifts the fog at once. An asset outside the view is not drawn, so its fog stays until the person looks that way or its time is over. The room's fog does not cover Gaussian splats. Nothing that needs a user gesture (entering VR, the microphone) can be done this way. It is for a headset nobody can type into, and for an operator steering a visitor's headset in an exhibition; the page logs each message as a `control` event.
 
+
+### Counts by day
+
+`npm run report:counts` prints, for each day and in total, how many sittings there were, how many distinct names, and how many contributions. It reads the database itself, read-only, so it needs no running server and may run beside one.
+
+```sh
+npm run report:counts -- --project <id> --from 2026-01-01 --to 2026-01-31
+```
+
+Without `--project` it counts all projects together. `--from` and `--to` are both counted in. `--gap-minutes <n>` sets the silence that ends a sitting (30). `--utc` takes days in UTC; without it a day is a day in the local time of the computer that runs the script, and the output names the time zone. `--names` also prints the names. `--json` prints the same for a program. `--data <folder>` reads another data folder than the server's (`GLOSSY_DATA`, or `data/`). The script does not upgrade a database from an older version of the server; it says so and stops.
+
+A sitting is meant to be one person's turn, but the log knows only page loads. The script takes the times at which a page was in VR, recorded or sent a spoken message, and joins them into one sitting while the silence between them is no longer than the gap. So a reload makes no second sitting, and a tab left open all day is not one long sitting. Two things split a sitting: another name on a note, and signs of another device, which are another browser string or use at the same moment. A page that somebody only opened, or in which they only listened outside VR, is no sitting.
+
+| Field | |
+|---|---|
+| `sittings` | sittings that began on this day; one that crosses midnight counts on the day it began |
+| `names` | distinct names on the notes of this day, withdrawn notes included, compared without spaces at the ends and without upper or lower case; in the total, a name counts once |
+| `contributions` | notes with consent that are not replies |
+| `replies` | replies with consent |
+| `withdrawn` | notes and replies whose consent was withdrawn; they are in neither of the two columns before |
+| `unnamedSittings` | sittings to which no stored note belongs |
+| `unloggedNotes` | notes that no page load in the log claims, such as those a program posted; no sitting is counted for them |
+| `unusedPageLoads` | page loads left out of the sittings, by the day they began |
+| `nameList` | with `--names`: the names as first typed, without those that are on withdrawn notes only |
+
+The JSON holds these fields for each of `days` (with `day`; a day on which nothing happened is absent) and for `total`, beside `schema`, `project` (`null` for all), `projects` (how many), `from`, `to`, `clock` (`local` or `utc`), `timeZone`, `gapMinutes` and `limits`.
+
+What the counts cannot tell, which the output also says (`limits`): two people who typed one name count as one name, and as one sitting when they follow each other within the gap on the same kind of device. One person who typed two names counts as two names and two sittings. Two headsets of one model look the same in the log, so they are told apart only when both are in use at the same moment or their notes carry different names. Somebody who left no note has no name, and their turn joins the sitting beside it when that is within the gap. Spoken messages to the laptop and a program's steps are not contributions, and erased notes are not in the data.
 
 ## Steps and undo
 
