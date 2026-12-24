@@ -322,7 +322,7 @@ async function endRecording(reason = 'release', { detach = false } = {}) {
     const q = currentQuestion();
     try {
       const rec = await annotationsApi.create({
-        project: project.id, ...clip, anchor: at, objectId, assetId, assetTransforms, nearObjects: nearList, author: opts.author || hud.author.value.trim(), layer: hud.layer.value, consent: true,
+        project: project.id, ...clip, anchor: at, objectId, assetId, assetTransforms, nearObjects: nearList, author: opts.author || hud.author.value.trim(), stage: hud.layer.value, consent: true,
         about: headNote(opts.via) && !parentRec && objectId ? { by, size, background } : null,   // how the head note's object was chosen, and its size
         parent: parentRec?.id, pose: samples, poseSource: pose.source, hands,
         levels: levels && { mean: levels.mean, peak: levels.peak, floor: levels.floor },   // how loud the voiced part was, and the room under it

@@ -3,7 +3,7 @@
 
 // ---- config ----------------------------------------------------------------
 
-const LAYERS = ['default', 'draft', 'review', 'final'];
+const LAYERS = ['default', 'draft', 'review', 'final'];   // the values of a note's `stage` that the menu offers; the menu still says "Layer"
 const MARKER_RADIUS = 0.06;
 const PLAY_DISTANCE = 1.2;                        // metres; within this a marker is "near": previewed and lit, played on click (or on approach with autoplay on)
 const NEAR_VIEW_DEG = 60;                         // a marker within PLAY_DISTANCE is "near" only within this angle of the head's forward direction

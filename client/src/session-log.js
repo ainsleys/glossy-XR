@@ -20,7 +20,7 @@
 //   mic:ready          { via?: 'first clip' | 'reacquired' }   mic:error { error }   mic:ended { recording }
 //   mic:settings       { echoCancellation, noiseSuppression, autoGainControl, channelCount, sampleRate, labelKind, agc }   at each new microphone stream: what track.getSettings() reports (no deviceId), labelKind ('builtin' | 'bluetooth' | 'usb' | 'other', read from the track's label, which is not kept because it may name the owner), and agc, the gain setting asked for (default | on | off)
 //   consent:reset      { project }   the box unticked because the project's label now names the cloud transcriber
-//   record:start       { source: 'trigger' | 'pinch' | 'voice' | 'mic' | 'mouse' | 'key' | 'reply', question, layer }   mic = the wrist microphone
+//   record:start       { source: 'trigger' | 'pinch' | 'voice' | 'mic' | 'mouse' | 'key' | 'reply', question, layer }   layer = the note's stage, under its older name; mic = the wrist microphone
 //   record:blocked     { reason: 'no name' | 'no consent' | 'mic' | 'no project' }
 //   record:end         { reason: 'release' | 'voice-pause' | 'project-changed' | 'track-ended', durationMs, hands }
 //   fog:timeout        { id }                          a fog nobody lifted went by itself

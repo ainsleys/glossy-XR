@@ -29,7 +29,7 @@ const markerGroup = new THREE.Group();
 const audioLoader = new THREE.AudioLoader();
 // Colour says when. A period's midpoint maps from amber (the project's earliest
 // year) to blue (its latest); timeless clips are grey; clips older than
-// OLD_AFTER_DAYS are desaturated. Layer is text in the operator's list, not a
+// OLD_AFTER_DAYS are desaturated. The stage is text in the operator's list, not a
 // colour, because a visitor cannot read it.
 const TIMELESS = new THREE.Color(0xb6bcc4);
 let yearBounds = { min: NaN, max: NaN };
@@ -157,7 +157,7 @@ function updateCount() {
 
 function applyLayerFilter() {
   for (const { mesh, record } of markers.values()) {
-    const active = VISITOR || record.layer === hud.layer.value;   // layers are an operator's working view; a visitor sees every clip alike
+    const active = VISITOR || record.stage === hud.layer.value;   // layers are an operator's working view; a visitor sees every clip alike
     mesh.material.opacity = active ? 1 : 0.25;
     mesh.material.transparent = true;
     mesh.userData.baseScale = active ? 1 : 0.7;
@@ -592,7 +592,7 @@ function renderList() {
   for (const r of roots) { items.push(r); for (const c of (byParent.get(r.id) || []).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))) items.push(c); }
   for (const record of items) {
     const li = document.createElement('li');
-    li.className = (record.id === playingId ? 'playing ' : '') + (VISITOR || record.layer === hud.layer.value ? '' : 'dim ') + (record.id === hotId ? 'hot ' : '') + (record.parent && markers.has(record.parent) ? 'reply' : '');
+    li.className = (record.id === playingId ? 'playing ' : '') + (VISITOR || record.stage === hud.layer.value ? '' : 'dim ') + (record.id === hotId ? 'hot ' : '') + (record.parent && markers.has(record.parent) ? 'reply' : '');
     li.dataset.id = record.id;
     const tr = record.transcription || {};
     const unclear = tr.unclear || unclearReason(record.transcript);         // stored as unclear, or an older transcript the guard now catches
@@ -613,7 +613,7 @@ function renderList() {
     const when = whenOf(record);
     const sw = markers.get(record.id)?.mesh.material.color.getStyle() || '#888';
     const photos = linksOf(record);
-    li.innerHTML = `<button class="play" title="${esc(T('list.play'))}">${record.id === playingId ? '■' : '▶'}</button><span class="sw" style="background:${sw}" title="${esc(when)}"></span><span class="who" title="${esc(T('list.turnTo'))}">${esc(record.author)}</span><span class="meta" title="${esc([when, record.anchor.objectId ? T('list.onObject', { object: record.anchor.objectId }) : ''].filter(Boolean).join(' · '))}">${record.layer !== 'default' ? esc(record.layer) + ' · ' : ''}${record.period ? '' : esc(when) + ' · '}${fmtDur(record.durationMs)}${photos ? ' · ' + photos : ''}</span>${badges}<button class="del${armed ? ' armed' : ''}" title="${armed ? 'click again to erase' : 'erase (asks twice)'}">${armed ? 'erase?' : '✕'}</button>${prompt}${text}${note}`;
+    li.innerHTML = `<button class="play" title="${esc(T('list.play'))}">${record.id === playingId ? '■' : '▶'}</button><span class="sw" style="background:${sw}" title="${esc(when)}"></span><span class="who" title="${esc(T('list.turnTo'))}">${esc(record.author)}</span><span class="meta" title="${esc([when, record.anchor.objectId ? T('list.onObject', { object: record.anchor.objectId }) : ''].filter(Boolean).join(' · '))}">${record.stage !== 'default' ? esc(record.stage) + ' · ' : ''}${record.period ? '' : esc(when) + ' · '}${fmtDur(record.durationMs)}${photos ? ' · ' + photos : ''}</span>${badges}<button class="del${armed ? ' armed' : ''}" title="${armed ? 'click again to erase' : 'erase (asks twice)'}">${armed ? 'erase?' : '✕'}</button>${prompt}${text}${note}`;
     li.querySelector('.play').addEventListener('click', () => play(record.id));
     li.querySelector('.who').addEventListener('click', () => focusMarker(record.id));
     li.querySelector('.del').addEventListener('click', () => armDelete(record.id, 'click ✕ again to erase this clip'));

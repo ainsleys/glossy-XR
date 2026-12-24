@@ -1,6 +1,6 @@
 # Record, export and EDM reference
 
-This document describes the data Glossy XR stores and hands out: the annotation record as the API returns it, the project and asset records, the native export (`glossy-xr/project/0.4`), and the Europeana Data Model (EDM) serialisation. It is written from `server/db.js`, `server/index.js` and `server/edm.js`. The field list at the end is checked against a running server by `test/unit/schema.test.mjs`, so a field added, renamed or removed in the code without a change here fails the unit tests.
+This document describes the data Glossy XR stores and hands out: the annotation record as the API returns it, the project and asset records, the native export (`glossy-xr/project/0.5`), and the Europeana Data Model (EDM) serialisation. It is written from `server/db.js`, `server/index.js` and `server/edm.js`. The field list at the end is checked against a running server by `test/unit/schema.test.mjs`, so a field added, renamed or removed in the code without a change here fails the unit tests.
 
 Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` object, and `pose[].t` is the `t` key of each element of the `pose` array.
 
@@ -27,7 +27,7 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 | `author` | string | never | client | Who spoke: the name the contributor gave, up to 120 characters. Required. |
 | `createdAt` | string | never | server | When the clip was saved, ISO 8601. |
 | `updatedAt` | string | null when the record has not changed since it was saved, and on records from before this field until they change | server | When the record last changed, ISO 8601: a field that a reviewer changed, consent, the words when they arrive, the place when the note moves, the end of a reply's parent. A request that changes nothing does not move it. |
-| `layer` | string | never | client, reviewer | A free label (draft, review, a period name), up to 120 characters; `default` when none is given. |
+| `stage` | string | never | client, reviewer | How far the note has come: a free label (draft, review, final), up to 120 characters; `default` when none is given. Called `layer` before version 0.5. |
 | `consent` | boolean | never | client, reviewer | The contributor's consent. A clip can only be created with `true`; a reviewer sets `false` when consent is withdrawn. |
 | `cloudConsent` | boolean | never | client, server | The contributor also agreed to cloud transcription. Set at creation only: `true` when the client sent `cloudConsent: true` and the project's `cloudFallback` was on at that moment, otherwise `false`. The annotation `PATCH` cannot change it. |
 
@@ -274,12 +274,12 @@ One message between the laptop and the headset (`GET /api/projects/:id/chat`, an
 | Key | Meaning |
 |---|---|
 | `exportedAt` | When the document was made, ISO 8601. |
-| `schema` | `glossy-xr/project/0.4`. |
+| `schema` | `glossy-xr/project/0.5`. |
 | `project` | The project record as `GET /api/projects/:id` returns it, assets included. |
 | `contributions` | One entry per annotation, oldest first, as below. |
 | `proposals` | The project's proposals with their reviews, as `GET /api/projects/:id/proposals` returns them ("Proposals", below). Empty for a project that has none. |
 
-`GET /api/export` returns every project in one document: `{exportedAt, schema: "glossy-xr/all/0.4", projects: [{project, contributions, proposals}]}`, where each `project` is in its list form and so carries `annotationCount`. The EDM serialisation exists only per project.
+`GET /api/export` returns every project in one document: `{exportedAt, schema: "glossy-xr/all/0.5", projects: [{project, contributions, proposals}]}`, where each `project` is in its list form and so carries `annotationCount`. The EDM serialisation exists only per project.
 
 A contribution is the annotation record with some fields renamed and the job details left out. Renamed: `author` is `attribution`, `createdAt` is `timestamp`, `audioUrl` is `audio`, and `transcription.words` is `words`. Left out: `project` (the document says which), `replies` (count the `parent` references), `nearObjects` (the measurement the server matches the transcript against; the result is in `anchor`), and the whole `transcription` object, so `status`, `detected`, `heard`, `backend`, `model`, `ms`, `cloud`, `unclear`, `raw` and `error` are not exported; the EDM serialisation's provenance sentence says which backend transcribed a clip and whether the cloud fallback ran. `language` is the language the clip was transcribed in when there is one, otherwise the requested language.
 
@@ -291,7 +291,7 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 | `attribution` | string | never | The record's `author`. |
 | `timestamp` | string | never | The record's `createdAt`. |
 | `updatedAt` | string | null as in the record | As in the record. |
-| `layer` | string | never | As in the record. |
+| `stage` | string | never | As in the record. |
 | `consent` | boolean | never | As in the record; `false` for a withdrawn clip. |
 | `cloudConsent` | boolean | never | As in the record. |
 | `audio` | string | never | The record's `audioUrl`, a path on the exporting server. |
@@ -375,7 +375,7 @@ The samples of a head and of hands can point to a person, as a voice can. `movem
 
 **What is left out everywhere.** The address and the file name of every recording: of a note, a reply, a whole session, a remark's clip, a spoken message and a spoken answer. A link to a sound file goes too. In a text that is not somebody's words, such as an error message, `(recording)` stands in the place of an address. The loudness: `levels`, and any key named `audio`, `audioUrl`, `clip`, `level`, `loudness` or `rms` in what a page or a program sent.
 
-**Names.** `P1`, `P2` and so on stand for the people, in the order of their first contribution. The authors of withdrawn notes come after the others, then the reviewers, then names that occur only in a page's address in the session log. Spellings that differ only in letter case are one person. All files of one project have the same codes as long as the project does not change; the file of all projects counts through all of them and has its own. A known name is also replaced in the other fields: the project's name, a layer, a period's label, an asset's name and address, a link, an object's name, the session log, a step. There the whole name as it was given is looked for, in any letter case; a part of it, such as a first name alone, stays. In a page's address `name=` becomes `who=` with the code. `P?` is a name that belongs to nobody the server knows. 
+**Names.** `P1`, `P2` and so on stand for the people, in the order of their first contribution. The authors of withdrawn notes come after the others, then the reviewers, then names that occur only in a page's address in the session log. Spellings that differ only in letter case are one person. All files of one project have the same codes as long as the project does not change; the file of all projects counts through all of them and has its own. A known name is also replaced in the other fields: the project's name, a note's stage, a period's label, an asset's name and address, a link, an object's name, the session log, a step. There the whole name as it was given is looked for, in any letter case; a part of it, such as a first name alone, stays. In a page's address `name=` becomes `who=` with the code. `P?` is a name that belongs to nobody the server knows. 
 
 An image goes by its id. The review page names a photograph that is attached to a note after its file and the note's author, `<file> (<author>)`, and once the note is erased the server no longer knows that this is a name. So the name of every image asset, the title of a link to an asset that is an image, and an image's name in a step are `<asset id>.<ending>`; `(image)` stands where a step's list gives no id for one that is gone. Any other asset keeps its name. The address of an asset or a link stays as it is unless it holds a known name; then it is `/models/<project>/<asset id>.<ending>`, the same in the asset, in the links and in EDM. That address opens nothing: the asset's `id` finds the file in the full export. An address may still hold a file name that somebody chose, so read those too before publishing.
 
@@ -499,7 +499,7 @@ Three environment variables configure it:
 
 ### The glossy: namespace
 
-EDM has no place for the scene coordinates, the layer, the recording mode, the interview question, or the traces and word timings, so they are kept under `glossy:` rather than dropped or forced into a property that means something else. On a contribution: `glossy:anchor` (`{x, y, z, objectId?}`, scene metres), `glossy:mode`, `glossy:layer`, `glossy:prompt` (when set), `glossy:gesture` `true` (when a hand trace exists), `glossy:replyTo`, and `glossy:nativeRecord`. On the project: `glossy:contributions`, `glossy:withheldForConsent` and `glossy:nativeRecord`. The pose and hand traces and the word timings are not in the EDM document at all; `glossy:nativeRecord` points at the native export that has them.
+EDM has no place for the scene coordinates, the stage, the recording mode, the interview question, or the traces and word timings, so they are kept under `glossy:` rather than dropped or forced into a property that means something else. On a contribution: `glossy:anchor` (`{x, y, z, objectId?}`, scene metres), `glossy:mode`, `glossy:stage`, `glossy:prompt` (when set), `glossy:gesture` `true` (when a hand trace exists), `glossy:replyTo`, and `glossy:nativeRecord`. On the project: `glossy:contributions`, `glossy:withheldForConsent` and `glossy:nativeRecord`. The pose and hand traces and the word timings are not in the EDM document at all; `glossy:nativeRecord` points at the native export that has them.
 
 ### @context
 
@@ -619,7 +619,7 @@ The names this document describes, checked against the code by `test/unit/schema
 ```json
 {
   "record": [
-    "id", "project", "author", "createdAt", "updatedAt", "layer", "consent", "cloudConsent",
+    "id", "project", "author", "createdAt", "updatedAt", "stage", "consent", "cloudConsent",
     "audioUrl", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
     "anchor.by", "anchor.size", "anchor.background", "anchor.assetId", "anchor.itemGone",
@@ -641,7 +641,7 @@ The names this document describes, checked against the code by `test/unit/schema
     "transcription.unclear", "transcription.raw", "transcription.error"
   ],
   "contribution": [
-    "id", "attribution", "timestamp", "updatedAt", "timeLayers", "perspectives", "layer", "consent", "cloudConsent", "audio", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
+    "id", "attribution", "timestamp", "updatedAt", "timeLayers", "perspectives", "stage", "consent", "cloudConsent", "audio", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
     "anchor.by", "anchor.size", "anchor.background", "anchor.assetId", "anchor.itemGone",
     "anchor.original", "anchor.original.x", "anchor.original.y", "anchor.original.z", "anchor.original.objectId",

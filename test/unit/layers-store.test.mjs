@@ -68,7 +68,7 @@ test('a project holds so many layers and no more', () => {
 
 test('a database from before layers opens with every row of every table as it was, through two starts', () => {
   const s = { who: 'agent', request: null, knew: {} }, a = db.steps.add(p, { url: `/models/${p}/u/a.obj`, type: 'obj', name: 'a.obj', transform: { x: 1 } }, s).asset;
-  const n = note({ assetId: a.id, layer: 'a word of my own', period: { from: '1950' }, transcript: 'hello' }); note({ parent: n });
+  const n = note({ assetId: a.id, stage: 'a word of my own', period: { from: '1950' }, transcript: 'hello' }); note({ parent: n });
   db.steps.change(p, a.id, { transform: { x: 2 } }, s); db.chat.add(p, { role: 'visitor', text: 'hi' }); db.events.add(p, 's1', [{ t: 1, at: '2030-01-01T00:00:00.000Z', kind: 'stats', data: { fps: 72 } }]);
   db.steps.remove(p, asset(), s); db.close();
   raw((d) => d.exec(`DROP TABLE time_layers; DROP TABLE perspectives; ${['annotations', 'assets'].flatMap((t) => ['time_layers', 'perspectives'].map((c) => `ALTER TABLE ${t} DROP COLUMN ${c};`)).join(' ')} ALTER TABLE annotations DROP COLUMN updated_at; ALTER TABLE assets DROP COLUMN note_id;`));
@@ -82,6 +82,7 @@ test('a database from before layers opens with every row of every table as it wa
   for (let i = 0; i < 2; i++) { openDb(dir).close(); assert.deepEqual(raw(rows), was); }
   db = openDb(dir);
   assert.deepEqual([...db.annotations.list(p), ...db.assets.list(p)].map((r) => [r.timeLayers, r.perspectives]), [[null, null], [null, null], [null, null]]); assert.equal(db.assets.list(p)[0].noteId, null);
+  assert.equal(db.annotations.get(p, n).stage, 'a word of my own');
   assert.deepEqual(db.timeLayers.list(p), []); assert.deepEqual(db.annotations.list(p).map((r) => r.updatedAt), [null, null]);
 });
 

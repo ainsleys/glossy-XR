@@ -35,7 +35,7 @@
 // a web resource.
 //
 // What EDM has no place for stays under the `glossy:` namespace (the scene
-// anchor, the layer, the mode, the question, a pointer to the full native
+// anchor, the stage, the mode, the question, a pointer to the full native
 // record with pose trace and word timings). Clips whose author withdrew
 // consent are left out; the project node says how many.
 //
@@ -173,7 +173,7 @@ export function toEdm(project, annotations, { base, provider, rights, form = nul
       'dcterms:spatial': [project.name, a.anchor?.objectId ? `on ${a.anchor.objectId}` : ''].filter(Boolean).join(', '),
       'glossy:anchor': { x: a.anchor?.x, y: a.anchor?.y, z: a.anchor?.z, ...(a.anchor?.objectId ? { objectId: a.anchor.objectId } : {}), ...(a.anchor?.assetId ? { assetId: a.anchor.assetId } : {}), ...(a.anchor?.itemGone ? { itemGone: true } : {}) },
       'glossy:mode': a.mode || 'walk',
-      'glossy:layer': a.layer,
+      'glossy:stage': a.stage,
       ...(a.hands ? { 'glossy:gesture': true } : {}),
       'glossy:nativeRecord': nativeRecord,
     };

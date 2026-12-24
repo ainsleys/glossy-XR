@@ -40,7 +40,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
       created_at  TEXT NOT NULL,
       x REAL NOT NULL, y REAL NOT NULL, z REAL NOT NULL,
       object_id   TEXT,
-      layer       TEXT NOT NULL DEFAULT 'default',
+      layer       TEXT NOT NULL DEFAULT 'default',   -- the record's stage; the column has the field's older name
       audio_url   TEXT NOT NULL,
       duration_ms INTEGER,
       transcript  TEXT,
@@ -304,7 +304,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     replies: Number(r.reply_count || 0),
     mode: r.mode || 'walk', prompt: r.prompt || null, language: r.language || null,
     pose: safeJson(r.pose, []), poseSource: r.pose_source || null, hands: safeJson(r.hands, null), levels: safeJson(r.levels, null), links: safeJson(r.links, []),
-    layer: r.layer, audioUrl: r.audio_url, durationMs: r.duration_ms, transcript: r.transcript, consent: !!r.consent, cloudConsent: !!r.cloud_consent,
+    stage: r.layer, audioUrl: r.audio_url, durationMs: r.duration_ms, transcript: r.transcript, consent: !!r.consent, cloudConsent: !!r.cloud_consent,
     timeLayers: parsed(r.time_layers), perspectives: parsed(r.perspectives),
     transcription: { status: r.transcript_status || (r.transcript ? 'done' : 'none'), ...safeJson(r.transcript_meta) },
   });
@@ -418,7 +418,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
       create: (projectId, a) => {
         const id = a.id || randomUUID();
         const t = a.createdAt || now();
-        q.insertAnnotation.run(id, projectId, a.author, t, a.x, a.y, a.z, a.objectId ?? null, a.layer || 'default',
+        q.insertAnnotation.run(id, projectId, a.author, t, a.x, a.y, a.z, a.objectId ?? null, a.stage || 'default',
           a.audioUrl, a.durationMs ?? null, a.transcript ?? null, a.transcriptStatus ?? (a.transcript ? 'done' : 'pending'), a.consent ? 1 : 0,
           a.parent ?? null, a.period ? JSON.stringify(a.period) : null, a.pose?.length ? JSON.stringify(a.pose) : null,
           a.pose?.length ? (a.poseSource || null) : null, a.prompt ?? null, a.mode ?? null, a.language ?? null, a.hands ? JSON.stringify(a.hands) : null, a.cloudConsent ? 1 : 0, a.levels ? JSON.stringify(a.levels) : null,
@@ -426,7 +426,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
         q.touchProject.run(t, projectId);
         return api.annotations.get(projectId, id);
       },
-      /** patch: { layer?, period? (object or null), consent?, links? (array), language? (code or null), timeLayers?, perspectives? (list of ids or null) } */
+      /** patch: { stage?, period? (object or null), consent?, links? (array), language? (code or null), timeLayers?, perspectives? (list of ids or null) } */
       update: (projectId, id, patch) => {
         const cur = api.annotations.get(projectId, id);
         if (!cur) return null;
@@ -434,7 +434,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
         const links = patch.links === undefined ? cur.links : patch.links;
         const language = patch.language === undefined ? cur.language : patch.language;
         const next = {
-          layer: patch.layer ?? cur.layer, period: period ? JSON.stringify(period) : null, consent: (patch.consent ?? cur.consent) ? 1 : 0, links: links?.length ? JSON.stringify(links) : null, language,
+          layer: patch.stage ?? cur.stage, period: period ? JSON.stringify(period) : null, consent: (patch.consent ?? cur.consent) ? 1 : 0, links: links?.length ? JSON.stringify(links) : null, language,
           time_layers: json(listFor(patch.timeLayers, cur.timeLayers)), perspectives: json(listFor(patch.perspectives, cur.perspectives)),
         };
         const row = q.getAnnotation.get(id, projectId), changed = Object.keys(next).some((k) => next[k] !== row[k]);
@@ -565,7 +565,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
         api.annotations.create(project.id, {
           id: r.id, author: r.author, createdAt: r.createdAt,
           x: r.anchor?.x, y: r.anchor?.y, z: r.anchor?.z, objectId: r.anchor?.objectId,
-          layer: r.layer || r.timeLayer || 'default', audioUrl: r.audioUrl, durationMs: r.durationMs,
+          stage: r.layer || r.timeLayer || 'default', audioUrl: r.audioUrl, durationMs: r.durationMs,
           transcript: r.transcript, consent: r.consent !== false,
         });
       }

@@ -136,7 +136,7 @@ export function createVoiceFree({ notes, others = [], assets = [], sessionOf, st
       // With `still` the place stays without `original`, which is where the head pointed before the words moved the note.
       if (still) for (const k of OF_NOTE) delete rest[k];
       return {
-        ...rest, author: code(n.author), layer: walk(n.layer), anchor: walk(still ? place : n.anchor), period: walk(n.period),
+        ...rest, author: code(n.author), stage: walk(n.stage), anchor: walk(still ? place : n.anchor), period: walk(n.period),
         parent: withdrawnIds.has(n.parent) ? null : n.parent,
         links: (n.links || []).filter((l) => !isRecording(l.url || '')).map(link(n.project)),
       };

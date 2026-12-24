@@ -42,10 +42,10 @@ before(async () => {
   otherPid = db.projects.create({ name: 'annex' }).id;
   db.projects.update(pid, { script: { questions: [{ id: 'q1', text: 'What was here?', audio: '/audio/zqquestion.webm' }], askedBy: REVIEWER } });
   const note = (project, id, author, min, more = {}) => db.annotations.create(project, {
-    id, author, createdAt: at(min), x: 1.5, y: 0.9, z: -1.25, objectId: 'stove', layer: 'draft', audioUrl: `/audio/${id}.webm`, durationMs: 1200, consent: true, levels: LEVELS,
+    id, author, createdAt: at(min), x: 1.5, y: 0.9, z: -1.25, objectId: 'stove', stage: 'draft', audioUrl: `/audio/${id}.webm`, durationMs: 1200, consent: true, levels: LEVELS,
     pose: [{ t: 0, p: [HEAD, 1.6, 0.6], q: [0, 0, 0, 1] }], poseSource: 'xr', transcriptStatus: 'done', ...more });
   // the second author speaks first, so the codes cannot follow the alphabet or the order of the rows
-  const root = note(pid, 'zqnote-root', FIRST, 5, { period: { from: '1950', to: '1965', label: `years of ${SECOND}` }, layer: `${FIRST} draft`, prompt: 'What was here?', mode: 'interview' });
+  const root = note(pid, 'zqnote-root', FIRST, 5, { period: { from: '1950', to: '1965', label: `years of ${SECOND}` }, stage: `${FIRST} draft`, prompt: 'What was here?', mode: 'interview' });
   const early = note(pid, 'zqnote-early', SECOND, 1, { x: AIMED, objectId: 'wall', hands: { joints: ['wrist'], rate: 20, frames: [{ t: 0, l: [HAND, 1, 1], r: null }], filled: { l: 0, r: 0, gaps: 0, maxGapMs: 1000 } } });
   db.annotations.moveAnchor(pid, early.id, { x: 1.5, y: 0.9, z: -1.25, objectId: 'window' });
   const reply = note(pid, 'zqnote-reply', SECOND, 7, { parent: root.id });
@@ -180,7 +180,7 @@ test('no file without movement holds a sample of a head or a hand, nor anything 
 
 test('without movement a note still has its place, its words, who and when', () => {
   const doc = still('project');
-  assert.equal(doc.schema, 'glossy-xr/project/voice-and-movement-free/0.1'); assert.match(files.project.still.disposition, /voice-and-movement-free\.json"/);
+  assert.equal(doc.schema, 'glossy-xr/project/voice-and-movement-free/0.2'); assert.match(files.project.still.disposition, /voice-and-movement-free\.json"/);
   const less = free('project').contributions.map(({ pose, poseSource, hands, anchor: { original, by, ...place }, ...c }) => ({ ...c, anchor: { ...place, ...(by ? { by } : {}) } }));
   assert.deepEqual(doc.contributions, less); assert.equal(doc.contributions.length, 4);
   assert.deepEqual(doc.contributions[0].anchor, { x: 1.5, y: 0.9, z: -1.25, objectId: 'window', by: 'words' }); assert.equal(doc.contributions[1].transcript, 'the iron stove stood here');
@@ -231,7 +231,7 @@ test('the search finds the voice in the full form of each file that has one, so 
 
 test('the project export keeps who (as a code), when, where, the period and the words', () => {
   const doc = free('project');
-  assert.equal(doc.form, 'voice-free'); assert.equal(doc.schema, 'glossy-xr/project/voice-free/0.1'); assert.equal(Object.keys(doc)[0], 'form');
+  assert.equal(doc.form, 'voice-free'); assert.equal(doc.schema, 'glossy-xr/project/voice-free/0.2'); assert.equal(Object.keys(doc)[0], 'form');
   assert.match(files.project.free.disposition, /voice-free\.json"/);
   assert.equal(doc.withheldForConsent, 1); assert.equal(doc.proposalsWithheld, 2);
   assert.deepEqual(doc.contributions.map((c) => [c.id, c.attribution, c.timestamp, c.parent, c.transcript]), [
@@ -242,7 +242,7 @@ test('the project export keeps who (as a code), when, where, the period and the 
   ]);
   const c = doc.contributions[1], was = full('project').contributions.find((x) => x.id === notes.root.id);
   assert.deepEqual(c, { ...Object.fromEntries(Object.entries(was).filter(([k]) => !['audio', 'levels'].includes(k))),
-    attribution: 'P2', layer: 'P2 draft', period: { from: '1950', to: '1965', label: 'years of P1' }, links: [{ kind: 'image', url: 'https://example.org/stove.png', title: 'photo by P1' }] });
+    attribution: 'P2', stage: 'P2 draft', period: { from: '1950', to: '1965', label: 'years of P1' }, links: [{ kind: 'image', url: 'https://example.org/stove.png', title: 'photo by P1' }] });
   assert.deepEqual(c.anchor, { x: 1.5, y: 0.9, z: -1.25, objectId: 'stove' }); assert.equal(c.words.length, 5); assert.equal(c.pose.length, 1);
   assert.equal(doc.project.name, 'The house of P2'); assert.deepEqual(doc.project.script.questions, [{ id: 'q1', text: 'What was here?' }]);
   assert.deepEqual(doc.proposals.map((p) => [p.id, p.text, p.words, p.speaker, p.review?.by ?? null, p.review?.text ?? null]), [
@@ -271,7 +271,7 @@ test('a photograph attached to a note goes by its id, and so does an address tha
 
 test('one person has one code in the whole file of all projects', () => {
   const doc = free('all');
-  assert.equal(doc.form, 'voice-free'); assert.equal(doc.schema, 'glossy-xr/all/voice-free/0.1');
+  assert.equal(doc.form, 'voice-free'); assert.equal(doc.schema, 'glossy-xr/all/voice-free/0.2');
   const of = (id) => doc.projects.find((p) => p.project.id === id);
   assert.deepEqual(of(otherPid).contributions.map((c) => c.attribution), ['P1', 'P3']);           // the first contribution of all is in this project
   assert.deepEqual(of(pid).contributions.map((c) => c.attribution), ['P2', 'P3', 'P2', 'P3']);
@@ -331,9 +331,9 @@ test('the traces hold nothing of a voice, and the option changes nothing there',
 
 test('without the option every file has all of it, as the database holds it', async () => {
   const doc = full('project'), list = JSON.parse((await get(`/api/projects/${pid}/annotations`)).text), proposals = JSON.parse((await get(`/api/projects/${pid}/proposals`)).text);
-  assert.deepEqual(Object.keys(doc), ['exportedAt', 'schema', 'project', 'contributions', 'proposals']); assert.equal(doc.schema, 'glossy-xr/project/0.4');
+  assert.deepEqual(Object.keys(doc), ['exportedAt', 'schema', 'project', 'contributions', 'proposals']); assert.equal(doc.schema, 'glossy-xr/project/0.5');
   assert.deepEqual(doc.project, JSON.parse((await get(`/api/projects/${pid}`)).text)); assert.deepEqual(doc.proposals, proposals);
-  assert.deepEqual(doc.contributions, list.map((a) => ({ id: a.id, attribution: a.author, timestamp: a.createdAt, updatedAt: a.updatedAt, anchor: a.anchor, period: a.period, timeLayers: a.timeLayers, perspectives: a.perspectives, parent: a.parent, mode: a.mode, prompt: a.prompt, layer: a.layer,
+  assert.deepEqual(doc.contributions, list.map((a) => ({ id: a.id, attribution: a.author, timestamp: a.createdAt, updatedAt: a.updatedAt, anchor: a.anchor, period: a.period, timeLayers: a.timeLayers, perspectives: a.perspectives, parent: a.parent, mode: a.mode, prompt: a.prompt, stage: a.stage,
     consent: a.consent, cloudConsent: a.cloudConsent, audio: a.audioUrl, durationMs: a.durationMs, language: a.transcription.language ?? null, transcript: a.transcript, words: a.transcription.words, pose: a.pose, poseSource: a.poseSource, hands: a.hands, levels: a.levels, links: a.links })));
   assert.equal(doc.contributions.length, 5);
   assert.deepEqual(Object.keys(full('all')), ['exportedAt', 'schema', 'projects']); assert.deepEqual(Object.keys(full('all').projects[0]), ['project', 'contributions', 'proposals']);

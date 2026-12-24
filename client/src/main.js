@@ -1101,7 +1101,7 @@ renderer.setAnimationLoop(() => {
     if (!mesh.visible) continue;
     const d = mesh.position.distanceTo(near);
     if (d < bestD && inView(mesh.position, near, record.id === nearId)) { bestD = d; bestId = record.id; }
-    if (hud.autoplay.checked && record.layer === hud.layer.value && sound.buffer) {
+    if (hud.autoplay.checked && record.stage === hud.layer.value && sound.buffer) {
       if (d < PLAY_DISTANCE && !sound.isPlaying && !mesh.userData.played) { mesh.userData.played = true; play(record.id); }
       if (d > PLAY_DISTANCE * 1.5) mesh.userData.played = false;
     }

@@ -455,7 +455,7 @@ test('the labels route gives one line for each reviewed remark, and the export c
   expect(exported.proposals).toHaveLength(6);
   expect(exported.proposals).toEqual(await list(request, project));
   expect(Object.keys(exported).sort()).toEqual(['contributions', 'exportedAt', 'project', 'proposals', 'schema']);
-  expect(exported.schema).toBe('glossy-xr/project/0.4');
+  expect(exported.schema).toBe('glossy-xr/project/0.5');
 });
 
 test('the audio of a proposal is its stretch of the session recording, and goes with the project', async ({ request }, testInfo) => {

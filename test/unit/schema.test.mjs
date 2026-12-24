@@ -81,7 +81,7 @@ before(async () => {
   const frames = [0, 50, 100, 150, 200].map((t, i) => ({ t, l: i === 2 ? null : hand(0.1 * i), r: i === 1 ? null : hand(-0.1 * i) }));
   const hands = fillGaps({ joints: Array.from({ length: J }, (_, i) => `j${i}`), rate: 20, frames });
   const full = db.annotations.create(projectId, {
-    author: 'Ayşe', x: 0.1, y: 0.9, z: -1.2, objectId: 'pot', layer: 'review', audioUrl: '/audio/a.webm', durationMs: 1200, consent: true,
+    author: 'Ayşe', x: 0.1, y: 0.9, z: -1.2, objectId: 'pot', stage: 'review', audioUrl: '/audio/a.webm', durationMs: 1200, consent: true,
     transcriptStatus: 'pending', period: { from: '1950', to: '1965', label: 'orchard years' },
     pose: [{ t: 0, p: [0.4, 1.6, 0.6], q: [0, 0.38, 0, 0.92] }, { t: 100, p: [0.4, 1.6, 0.6], q: [0.01, 0.4, 0, 0.92] }], poseSource: 'xr',
     hands, levels: { mean: 0.31, peak: 0.82, floor: 0.02 }, prompt: 'What was here?', mode: 'interview', language: 'en',
@@ -169,7 +169,7 @@ test('the record fields match GET /api/projects/:id/annotations', () => {
 });
 
 test('the contribution fields match GET /api/projects/:id/export', () => {
-  assert.equal(exported.schema, 'glossy-xr/project/0.4');
+  assert.equal(exported.schema, 'glossy-xr/project/0.5');
   compare('contribution', union(exported.contributions), LISTED.contribution);
 });
 
