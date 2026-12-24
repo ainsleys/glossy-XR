@@ -8,6 +8,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer } from 'vite';
+import { copyPage } from '../fixtures/page-copy.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const MARK = 'PRIVATE-MARKER-0123456789-ABCDEFGHIJ';
@@ -21,7 +22,7 @@ const PRIVATE = {
   'package.json': JSON.stringify({ type: 'module', description: MARK }), 'package-lock.json': JSON.stringify({ name: MARK }),
   '.env': `KEY=${MARK}`, '.env.local': `KEY=${MARK}`, 'client/.env': `KEY=${MARK}`,
 };
-let dir, server, port;
+let dir, server, port, forbidden;
 const envBefore = process.env.GLOSSY_DATA, folderBefore = process.cwd();
 
 const start = () => createServer({
@@ -39,12 +40,16 @@ const holdsMark = (body) => body.includes(MARK) || MARK_BASE64.some((s) => body.
 
 before(async () => {
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-page-server-')));
-  for (const part of ['client', 'shared', 'vite.config.js']) fs.cpSync(path.join(ROOT, part), path.join(dir, part), { recursive: true });
-  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'), 'junction');
+  const config = await copyPage(dir);
   for (const [file, content] of Object.entries(PRIVATE)) {
+    if (config.includes(file)) continue;
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     fs.writeFileSync(path.join(dir, file), content);
   }
+  // the page server runs the config and what it imports, and must not hand them out either
+  const own = config.filter((file) => /\.[cm]?[jt]s$/.test(file) && !/^(client|shared)\//.test(file));
+  for (const file of own) fs.appendFileSync(path.join(dir, file), `\n// ${MARK}\n`);
+  forbidden = [...new Set([...Object.keys(PRIVATE), ...own])];
   process.env.GLOSSY_DATA = path.join(dir, 'recordings');
   process.chdir(dir);   // as npm does: the page server is started from the checkout's folder
   server = await start();
@@ -52,8 +57,11 @@ before(async () => {
   port = server.httpServer.address().port;
 });
 after(async () => {
-  await server?.close();
   process.chdir(folderBefore);
+  // Closing waits for every request that Vite still works on, so one that hangs would keep it, and the folder, for ever.
+  let timer;
+  await Promise.race([server?.close(), new Promise((resolve) => { timer = setTimeout(resolve, 5000); })]);
+  clearTimeout(timer);
   if (envBefore === undefined) delete process.env.GLOSSY_DATA; else process.env.GLOSSY_DATA = envBefore;
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -91,7 +99,7 @@ test('the page, its modules, the shared code and the installed packages answer',
 });
 
 test('a file outside those folders is refused by its full address', async () => {
-  for (const file of Object.keys(PRIVATE)) {
+  for (const file of forbidden) {
     for (const query of ['', '?raw', '?import&raw', '?url', '?inline']) {
       const res = await get(`/@fs${dir}/${file}${query}`);
       assert.equal(res.status, 403, file + query);
@@ -105,7 +113,7 @@ test('no other spelling of the address gets the file', async () => {
   const slashes = (s) => s.replaceAll('/', '%2f');
   const client = `/@fs${dir}/client`;
   const leaks = [];
-  for (const file of Object.keys(PRIVATE)) {
+  for (const file of forbidden) {
     const full = `${dir}/${file}`;
     const spellings = [
       `/@fs/${full}`, `/@id/${full}`, `/@id/@fs${full}`, `/@id/file://${full}`, `/@id/__x00__${full}`, full, `/${file}`,

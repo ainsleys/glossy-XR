@@ -11,15 +11,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { copyPage } from '../fixtures/page-copy.mjs';
 
-const ROOT = path.resolve(import.meta.dirname, '../..');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let dir, marker, editor, server, port, output = '';
 
 before(async () => {
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'glossy-page-control-')));
-  for (const part of ['client', 'shared', 'vite.config.js']) fs.cpSync(path.join(ROOT, part), path.join(dir, part), { recursive: true });
-  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'), 'junction');
+  await copyPage(dir);
   fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}');
   marker = path.join(dir, 'editor-was-started.txt');
   editor = path.join(dir, 'editor.sh');
