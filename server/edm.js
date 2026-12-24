@@ -45,6 +45,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
+const GLOSSY = 'https://github.com/ainsleys/glossy-XR#glossy-';
 const CONTEXT = {
   dc: 'http://purl.org/dc/elements/1.1/',
   dcterms: 'http://purl.org/dc/terms/',
@@ -52,7 +53,9 @@ const CONTEXT = {
   ore: 'http://www.openarchives.org/ore/terms/',
   skos: 'http://www.w3.org/2004/02/skos/core#',
   ebucore: 'http://www.ebu.ch/metadata/ontologies/ebucore/ebucore#',
-  glossy: 'https://github.com/ainsleys/glossy-XR#glossy-',
+  // JSON-LD 1.1 takes a plain term for a prefix only when its address ends in one of : / ? # [ ] @, so this one says that it is one
+  glossy: { '@id': GLOSSY, '@prefix': true },
+  'glossy:anchor': { '@context': { '@vocab': GLOSSY } },   // its keys (x, y, z, objectId …) stand under glossy: as well
   'edm:aggregatedCHO': { '@type': '@id' },
   'edm:isShownBy': { '@type': '@id' },
   'edm:isShownAt': { '@type': '@id' },

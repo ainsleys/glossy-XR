@@ -536,7 +536,7 @@ A contribution in the form without movement has every field that the voice-free 
 
 ## EDM serialisation
 
-`GET /api/projects/:id/export?format=edm` returns the project's contributions as Europeana Data Model records in JSON-LD (`application/ld+json`, attachment `glossy-<id>.edm.jsonld`), made by `toEdm()` in `server/edm.js`. An agent checked the terms for time layers, perspectives, durations, kinds and periods against the published definition (the EDM Definition v5.2.8 and the class pages of the Europeana Knowledge Base). No person who knows EDM has checked them. The document is `{"@context": …, "@graph": [...]}`. Every node's `@id` is a URL on this server.
+`GET /api/projects/:id/export?format=edm` returns the project's contributions as Europeana Data Model records in JSON-LD (`application/ld+json`, attachment `glossy-<id>.edm.jsonld`), made by `toEdm()` in `server/edm.js`. An agent checked the terms for time layers, perspectives, durations, kinds and periods against the published definition (the EDM Definition v5.2.8 and the class pages of the Europeana Knowledge Base). No person who knows EDM has checked them. The document is `{"@context": …, "@graph": [...]}`. Every node's `@id` is a URL on this server. The context needs a reader of JSON-LD 1.1.
 
 Three environment variables configure it:
 
@@ -583,7 +583,8 @@ EDM has no place for the scene coordinates, the stage, the recording mode, the i
 | `ore` | `http://www.openarchives.org/ore/terms/` | `ore:Aggregation`. |
 | `skos` | `http://www.w3.org/2004/02/skos/core#` | `skos:prefLabel` and `skos:note` on a TimeSpan, and `skos:Concept`. |
 | `ebucore` | `http://www.ebu.ch/metadata/ontologies/ebucore/ebucore#` | `ebucore:duration` on a recording. |
-| `glossy` | `https://github.com/ainsleys/glossy-XR#glossy-` | The properties EDM has no place for, above. |
+| `glossy` | `{"@id": "https://github.com/ainsleys/glossy-XR#glossy-", "@prefix": true}` | The properties EDM has no place for, above. `@prefix` is needed because the address ends in `-`: without it a JSON-LD 1.1 reader leaves `glossy:stage` as a bare text. |
+| `glossy:anchor` | `{"@context": {"@vocab": "https://github.com/ainsleys/glossy-XR#glossy-"}}` | The keys inside an anchor (`x`, `y`, `z`, `objectId`, `assetId`, `itemGone`) stand under `glossy:` too. |
 | `edm:aggregatedCHO` | `{"@type": "@id"}` | Value is an identifier, not a string. |
 | `edm:isShownBy` | `{"@type": "@id"}` | Identifier. |
 | `edm:isShownAt` | `{"@type": "@id"}` | Identifier. |
@@ -729,7 +730,7 @@ The names this document describes, checked against the code by `test/unit/schema
     "links", "links[].kind", "links[].asset", "links[].url", "links[].title"
   ],
   "context": [
-    "dc", "dcterms", "edm", "ore", "skos", "ebucore", "glossy",
+    "dc", "dcterms", "edm", "ore", "skos", "ebucore", "glossy", "glossy:anchor",
     "edm:aggregatedCHO", "edm:isShownBy", "edm:isShownAt", "edm:hasView", "edm:isRelatedTo", "edm:rights", "dc:subject",
     "dcterms:temporal", "dcterms:isPartOf", "dcterms:hasPart",
     "glossy:replyTo", "glossy:timeLayer", "glossy:perspective", "glossy:nativeRecord"

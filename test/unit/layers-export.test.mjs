@@ -113,3 +113,36 @@ test('EDM: begin and end are a year or a date with the year first, and any other
   }
   assert.deepEqual(of({ from: 'spring', to: 'autumn' })['skos:note'], ['from: spring', 'to: autumn']);
 });
+
+// How a JSON-LD 1.1 reader turns a key into an address, written here from the W3C text because no processor is in this
+// repository: JSON-LD 1.1 Processing Algorithms and API, "Create Term Definition" (when a term gets its prefix flag, and the
+// address of a term with a colon) and "IRI Expansion". A key that is no address afterwards is dropped or stays bare.
+function expand(key, contexts) {
+  const at = (term) => contexts.findLast((c) => Object.hasOwn(c, term))?.[term], address = (d) => (typeof d === 'string' ? d : d?.['@id']);
+  const own = at(key), [prefix, suffix] = key.split(/:(.*)/s);
+  if (own !== undefined && address(own)) return address(own);
+  if (suffix === undefined) { const vocab = contexts.findLast((c) => c['@vocab'])?.['@vocab']; return vocab ? vocab + key : null; }
+  const p = at(prefix), flag = typeof p === 'string' ? /[:/?#[\]@]$/.test(p) : p?.['@prefix'] === true;
+  return p !== undefined && (own !== undefined || flag) ? address(p) + suffix : key;       // a term with an entry of its own takes the prefix's address without the flag
+}
+function bareKeys(v, contexts, out = new Set()) {
+  if (Array.isArray(v)) { for (const x of v) bareKeys(x, contexts, out); return out; }
+  if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) {
+    if (k.startsWith('@')) continue;
+    if (!/^https?:\/\//.test(expand(k, contexts) ?? '')) out.add(k);
+    const scoped = contexts.findLast((c) => Object.hasOwn(c, k))?.[k]?.['@context'];
+    bareKeys(x, scoped ? [...contexts, scoped] : contexts, out);
+  }
+  return out;
+}
+
+test('EDM: every key of the file expands to an address by the rule of JSON-LD 1.1, the keys of an anchor too', () => {
+  for (const edm of edms) {
+    const used = new Set(edm['@graph'].flatMap(Object.keys).filter((k) => k.startsWith('glossy:')));
+    for (const k of ['glossy:anchor', 'glossy:stage', 'glossy:mode', 'glossy:everyTimeLayer', 'glossy:everyPerspective', 'glossy:timeLayer', 'glossy:perspective', 'glossy:sort', 'glossy:nativeRecord']) assert.ok(used.has(k), k);
+    assert.deepEqual([...bareKeys(edm['@graph'], [edm['@context']])], []);
+    for (const k of used) assert.equal(expand(k, [edm['@context']]), `https://github.com/ainsleys/glossy-XR#glossy-${k.slice(7)}`);
+  }
+  const plain = { ...edms[0]['@context'], glossy: 'https://github.com/ainsleys/glossy-XR#glossy-' };        // the check sees the fault it is for
+  assert.ok(bareKeys(edms[0]['@graph'], [plain]).has('glossy:stage')); assert.ok(!bareKeys(edms[0]['@graph'], [plain]).has('glossy:timeLayer'));
+});
