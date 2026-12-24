@@ -3,8 +3,8 @@
 //   { "slides":   { "file": "<name>.ndjson.gz", "blocks": { "tip": [from, to], "knuckle": …, "acrossAway": …, "acrossToward": … },
 //                   "strokes": { "tip": [least, most], "knuckle": [least, most] } },
 //     "joystick": { "file": "<name>.ndjson.gz", "blocks": { "forward": [from, to], "flick": …, "left": …, "right": … } } }
-// with the blocks in seconds. With the variable set and no such index, or a file it names missing, the recorded tests fail
-// and name the path; they are skipped only when the variable is not set. A recording of a hand belongs to the person who made it, so none is stored here.
+// with the blocks in seconds. With the variable set and no such index, or a file it names missing, each test that needs it fails
+// and names the path; they are skipped only when the variable is not set. A recording of a hand belongs to the person who made it, so none is stored here.
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';

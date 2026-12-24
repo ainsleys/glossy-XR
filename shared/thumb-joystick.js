@@ -2,8 +2,8 @@
 //
 // Per frame the caller gives the thumb tip in the index finger's frame: `along`
 // metres from the finger's proximal joint toward the tip, `across` metres in the
-// palm plane perpendicular to the finger (positive = away from the palm's middle
-// finger side), `off` metres from the finger's axis. A rest point follows the
+// palm plane perpendicular to the finger (positive = toward the middle finger on
+// the left hand, away from it on the right), `off` metres from the finger's axis. A rest point follows the
 // thumb slowly while it is still; an excursion of EXC_M from rest fires once,
 // in one of four directions, and nothing else fires until the thumb is back
 // within HOME_M of rest. The way back therefore never counts (the problem the
