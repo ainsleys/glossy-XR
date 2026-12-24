@@ -219,6 +219,8 @@ None of these files is in the repository.
 
 **Services and programs the user supplies.** With `GLOSSY_TRANSCRIBE=openai` or the cloud fallback, clips go to OpenAI's service under the terms of the user's own account. Both are off by default. `ffmpeg` and Node are installed by the user. [FFmpeg](https://ffmpeg.org/legal.html) is LGPL-2.1-or-later, or GPL-2.0-or-later when it is built with certain parts.
 
+**How a new address is noticed.** `test/unit/third-party.test.mjs` reads the strings in the code, the scripts and the tests, and fails when one holds the address of a host that is not listed there. Comments do not count. It passes hosts that can never be a third party: this machine's own addresses, loopback, link-local and private ranges, the address ranges reserved for documentation (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32 and 3fff::/20), and the reserved names (`.example`, `.test`, `.invalid`, `.localhost`, and `example.com`, `example.net` and `example.org` with their subdomains). It counts a host only when the string holds all of it. An address whose host is built from parts, or is followed directly by a variable, is listed in the test's output and does not fail, so such a line needs a reader.
+
 ## Fetched for the tests
 
 | Item | Fetched by | From | Licence stated there | State |

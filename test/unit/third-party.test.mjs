@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,33 +63,59 @@ test('the decoder files and their licence texts are the ones whose checksums are
   assert.deepEqual(now, sums);
 });
 
-// Addresses that the code can fetch: those in its strings. Comments do not count, nor do this machine and the names that
-// are reserved for examples. It does not see an address that is put together from parts.
+// Addresses that the code can fetch: those in its strings. Comments do not count, nor does a host that can never be a
+// third party: this machine, a private network, and the names and address ranges reserved for examples. A host counts
+// only when the string holds all of it. One that a placeholder or a variable cuts off or goes on with is reported in the
+// test's output as built from parts, and does not fail.
 const FETCHED = ['api.openai.com', 'api.polyhaven.com', 'cdn.jsdelivr.net'];               // in the register, under what is fetched
 const NAMES = ['creativecommons.org', 'github.com', 'polyhaven.com', 'purl.org', 'www.ebu.ch', 'www.europeana.eu', 'www.openarchives.org', 'www.w3.org'];   // names in a data format, or links that are only written out
-const LOCAL = /^(localhost|127\.0\.0\.1|(.+\.)?(example\.(org|com|net)|example|test|localhost|invalid))$/i;
+const RESERVED = /^(.+\.)?(example\.(org|com|net)|example|test|localhost|invalid)$/;
+const RANGES = new net.BlockList();
+for (const [at, bits] of [['0.0.0.0', 32], ['127.0.0.0', 8], ['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['169.254.0.0', 16], ['192.0.2.0', 24], ['198.51.100.0', 24], ['203.0.113.0', 24]]) RANGES.addSubnet(at, bits, 'ipv4');
+for (const [at, bits] of [['::', 128], ['::1', 128], ['fe80::', 10], ['fc00::', 7], ['2001:db8::', 32], ['3fff::', 20]]) RANGES.addSubnet(at, bits, 'ipv6');
+for (const { address, family } of Object.values(os.networkInterfaces()).flat()) RANGES.addAddress(address.split('%')[0], family.toLowerCase());
+const never = (host) => { const kind = net.isIP(host); return kind ? RANGES.check(host, `ipv${kind}`) : RESERVED.test(host); };
 const vite = fs.existsSync(new URL('../../node_modules/vite', import.meta.url)) ? await import('vite') : null, skip = vite ? false : 'the packages are not installed';
 
-/** The hosts in the strings of a script, or in a page outside its comments, that are neither local nor listed. */
-function newHosts(file, code) {
-  const texts = [];
-  const walk = (n) => {
-    if (!n || typeof n !== 'object') return;
-    if (n.type === 'Literal' && typeof n.value === 'string') texts.push(n.value);
-    if (n.type === 'TemplateElement') texts.push(n.value.cooked ?? n.value.raw);
-    for (const v of Object.values(n)) walk(v);
-  };
-  if (/\.m?js$/.test(file)) walk(vite.parseAst(code)); else texts.push(code.replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, ''));
-  const hosts = texts.flatMap((t) => [...t.matchAll(/(?:https?|wss?):\/\/([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)/gi)].map((m) => m[1].toLowerCase()));
-  return [...new Set(hosts)].filter((h) => !LOCAL.test(h) && ![...FETCHED, ...NAMES].includes(h));
+const PART = '\0';                                                        // stands for a part of a string that only a run can tell
+/** The text of a string expression, with its unknown parts as PART; null for any other expression. */
+function textOf(n) {
+  if (n.type === 'ParenthesizedExpression') return textOf(n.expression);
+  if (n.type === 'Literal') return typeof n.value === 'string' ? n.value : null;
+  if (n.type === 'TemplateLiteral') return n.quasis.map((q, i) => (i ? textOf(n.expressions[i - 1]) ?? PART : '') + (q.value.cooked ?? q.value.raw)).join('');
+  if (n.type !== 'BinaryExpression' || n.operator !== '+') return null;
+  const sides = [textOf(n.left), textOf(n.right)];
+  return sides.every((t) => t === null) ? null : sides.map((t) => t ?? PART).join('');
 }
 
-test('the code fetches from no address that is not in the register', { skip }, () => {
+/** Of a script's strings, or a page outside its comments: `hosts`, whole, neither listed nor of no concern; `parts`, the addresses whose host is not whole. */
+function addresses(file, code) {
+  const texts = [], hosts = new Set(), parts = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object') return;
+    const text = n.type ? textOf(n) : null;
+    if (text !== null) texts.push(text);
+    // the pieces of a string that was read as one are not read again alone; what stands in its placeholders is
+    const inner = (m) => (m.type === 'ParenthesizedExpression' ? inner(m.expression) : m.type === 'TemplateLiteral' ? m.expressions.forEach(inner) : m.type === 'BinaryExpression' && m.operator === '+' ? [m.left, m.right].forEach(inner) : m.type === 'Literal' ? null : walk(m));
+    if (text !== null) inner(n); else for (const v of Object.values(n)) walk(v);
+  };
+  if (/\.m?js$/.test(file)) walk(vite.parseAst(code)); else texts.push(code.replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, ''));
+  for (const text of texts) for (const [whole, authority] of text.matchAll(/(?:https?|wss?):\/\/([^\s/?#"'`<>\\(),;|]*)/gi)) {
+    // the host, then the end, a port (which may be a part), or the full stop of a sentence
+    const host = /^(?:[^@]*@)?(?:\[([0-9a-f:.]+)\]|([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?))(?::[\d\0]+|\.)?$/i.exec(authority);
+    const name = (host?.[1] ?? host?.[2])?.toLowerCase();
+    if (name) { if (!never(name) && ![...FETCHED, ...NAMES].includes(name)) hosts.add(name); } else if (authority.includes(PART)) parts.add(whole.replaceAll(PART, '…'));
+  }
+  return { hosts: [...hosts], parts: [...parts] };
+}
+
+test('the code fetches from no address that is not in the register', { skip }, (t) => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const files = [...fs.readdirSync(root).filter((f) => /\.config\.m?js$/.test(f)), ...['client', 'server', 'shared', 'scripts', 'test'].flatMap((d) => fs.readdirSync(path.join(root, d), { recursive: true }).map((f) => path.join(d, f)))]
     .filter((f) => /\.(m?js|html|css)$/.test(f) && !f.startsWith(path.join('client', 'public')));
   assert.ok(files.length > 50, 'the files were not found');
-  const found = files.flatMap((f) => newHosts(f, read(f)).map((h) => `${f}: ${h}`));
+  const all = files.map((f) => [f, addresses(f, read(f))]), found = all.flatMap(([f, { hosts }]) => hosts.map((h) => `${f}: ${h}`));
+  for (const [f, { parts }] of all) for (const p of parts) if (p !== 'http://…' && p !== 'https://…') t.diagnostic(`built from parts, not checked: ${f}: ${p}`);
   assert.deepEqual(found, [], 'a new address: put what is fetched from it in THIRD-PARTY.md and its host in FETCHED, or in NAMES if nothing is fetched');
   const register = read('THIRD-PARTY.md');
   for (const word of ['OpenAI', 'Poly Haven', 'cdn.jsdelivr.net']) assert.ok(register.includes(word), word);
@@ -96,14 +123,27 @@ test('the code fetches from no address that is not in the register', { skip }, (
   assert.ok(model && register.includes(model), `the default speech model ${model} is not in the register`);
 });
 
-test('a new address in a string is found; one in a comment, on this machine or reserved for examples is not', { skip }, () => {
-  const other = 'https:' + '//cdn.new-host.io/a.js';                       // in two parts, so that the test above does not find it here
+test('a new address in a string is found; one in a comment, on a private network, reserved for examples or built from parts is not', { skip }, () => {
+  const other = ['https:', '//cdn.new-host.io/a.js'].join('');              // joined at run time, so that the test above does not find it here
+  const newHosts = (file, code) => addresses(file, code).hosts;
   assert.deepEqual(newHosts('a.js', `fetch('${other}')`), ['cdn.new-host.io']);
   assert.deepEqual(newHosts('a.mjs', `const u = \`${other}?v=\${1}\`;`), ['cdn.new-host.io']);
   assert.deepEqual(newHosts('a.html', `<script src="${other}"></script>`), ['cdn.new-host.io']);
   assert.deepEqual(newHosts('a.js', `// see ${other}\n/* and ${other} */ const quote = /["'\`]/;`), []);
   assert.deepEqual(newHosts('a.html', `<!-- ${other} -->`), []);
   assert.deepEqual(newHosts('a.js', "fetch('http://127.0.0.1:3000'); fetch('http://localhost:1'); fetch('https://example.org/a'); fetch('https://cdn.jsdelivr.net/a')"), []);
+  const at = (host) => newHosts('a.js', `fetch('https://${host}/a')`);
+  for (const host of ['192.0.2.7:5173', '198.51.100.1', '203.0.113.9', '10.1.2.3', '172.16.0.1', '192.168.1.5', '127.0.0.2', '[::1]:3000', '[fe80::1]', '[2001:db8::1]', 'a.example', 'b.test', 'c.invalid', 'd.localhost:80', 'www.example.com', 'example.net']) assert.deepEqual(at(host), [], host);
+  for (const host of ['192.0.3.7', '172.32.0.1', '8.8.8.8', '2606:4700::1111', 'example.org.new-host.io', 'notexample.com', 'user@cdn.new-host.io:8443']) assert.equal(at(host.includes('::') ? `[${host}]` : host).length, 1, host);
+  // a host that the string does not hold whole is a part, never a new host by the piece that is there
+  const start = other.replace('/a.js', '');
+  for (const code of [`\`https:${'//'}n\${i}.example\``, `\`${start}\${path}\``, `'${start}' + path`, `'${start.replace('cdn.new-host.io', 'n')}' + i + '.io/a'`, `\`https:${'//'}\${host}/a\``]) {
+    const got = addresses('a.js', `f(${code})`);
+    assert.deepEqual([got.hosts, got.parts.length], [[], 1], code);
+  }
+  assert.deepEqual(addresses('a.js', `f(\`https:${'//'}AGENT: \${words}\`)`), { hosts: [], parts: [] });   // no address: a colon and no port
+  // whole hosts beside parts are still found
+  for (const code of [`\`${start}:\${port}/a\``, `'${start}/' + path`, `'https:' + '//cdn.new-host.io/a'`, `\`\${f('${other}')}\``, `'x' + (y ? '${other}' : '')`]) assert.deepEqual(newHosts('a.js', `f(${code})`), ['cdn.new-host.io'], code);
 });
 
 test('client/public holds the decoders and nothing else', () => {
