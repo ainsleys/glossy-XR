@@ -74,7 +74,7 @@ const time = (iso) => { const at = Date.parse(iso); if (Number.isNaN(at)) throw 
 function read() {
   const all = db.projects.list(), projects = args.project ? all.filter((p) => p.id === args.project) : all;
   if (args.project && !projects.length) fail(`no project ${args.project}`);
-  const notes = projects.flatMap((p) => db.annotations.list(p.id)).map((a) => ({ id: a.id, at: time(a.createdAt), name: a.author.trim(), key: nameKey(a.author), consent: a.consent, reply: !!a.parent })).sort((a, b) => a.at - b.at);
+  const notes = projects.flatMap((p) => db.annotations.facts(p.id)).map((a) => ({ id: a.id, at: time(a.createdAt), name: a.author.trim(), key: nameKey(a.author), consent: a.consent, reply: !!a.parent })).sort((a, b) => a.at - b.at);
   const keyOf = new Map(notes.map((n) => [n.id, n.key]));
   // Page loads, each once: a page that changes project logs into both under one session id, and only the first has its `session:start`.
   const loads = new Map(), saved = new Set();

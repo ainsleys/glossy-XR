@@ -50,7 +50,7 @@ function store() {
       put.exec('COMMIT'); put.close();
       return made;
     },
-    run: (...args) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', SCRIPT, '--data', dir, ...args], { encoding: 'utf8', env: { ...process.env, TZ: ZONE } }),
+    run: (...args) => { const env = typeof args[0] === 'object' ? args.shift() : {}; return spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', SCRIPT, '--data', dir, ...args], { encoding: 'utf8', env: { ...process.env, TZ: ZONE, ...env } }); },
     json: (...args) => { const r = s.run('--json', ...args); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); },
   };
   return s;
@@ -300,6 +300,17 @@ test('the JSON is clean when npm is told to be silent, as the README says', () =
   assert.match(fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8'), /`npm run --silent report:counts -- --json`/);
   const r = spawnSync('npm', ['run', '--silent', 'report:counts', '--', '--json', '--data', s.dir], { cwd: ROOT, encoding: 'utf8' });
   assert.equal(JSON.parse(r.stdout).total.sittings, 0);
+});
+
+test('the recorded movements are not read: a store far larger than the memory of the script is counted', () => {
+  const s = store();
+  for (let i = 0; i < 40; i++) s.note('Ada', ms('2026-01-05T10:00') + i * MIN);
+  const put = new DatabaseSync(path.join(s.dir, 'glossy.db'));
+  put.exec(`UPDATE annotations SET hands = '[' || replace(hex(zeroblob(2000000)), '00', '0,') || '0]'`);   // 4 MB for each note, 160 MB in all
+  put.close();
+  const r = s.run({ NODE_OPTIONS: '--max-old-space-size=64' }, '--json');
+  assert.equal(r.status, 0, r.stderr.slice(0, 300));
+  assert.equal(JSON.parse(r.stdout).total.contributions, 40);
 });
 
 test('a log longer than one read of the store is read to its end', () => {

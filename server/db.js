@@ -188,6 +188,7 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     setModel: db.prepare(`UPDATE projects SET model_url = ?, model_type = ?, model_name = ?, updated_at = ? WHERE id = ?`),
     deleteProject: db.prepare(`DELETE FROM projects WHERE id = ?`),
     listAnnotations: db.prepare(`${ANN} WHERE a.project_id = ? ORDER BY a.created_at`),
+    listNoteFacts: db.prepare(`SELECT id, author, created_at, consent, parent_id FROM annotations WHERE project_id = ? ORDER BY created_at`),
     listAllAnnotations: db.prepare(`${ANN} ORDER BY a.project_id, a.created_at`),
     getAnnotation: db.prepare(`${ANN} WHERE a.id = ? AND a.project_id = ?`),
     listChildren: db.prepare(`SELECT id FROM annotations WHERE parent_id = ? AND project_id = ?`),
@@ -374,6 +375,8 @@ export function openDb(dataDir, { readOnly = false } = {}) {
     },
     annotations: {
       list: (projectId) => q.listAnnotations.all(projectId).map(annotationRow),
+      /** Who left each note, when, with what consent and in reply to what: without the transcripts and the recorded movements, which are large. */
+      facts: (projectId) => q.listNoteFacts.all(projectId).map((r) => ({ id: r.id, author: r.author, createdAt: r.created_at, consent: !!r.consent, parent: r.parent_id || null })),
       listAll: () => q.listAllAnnotations.all().map(annotationRow),
       get: (projectId, id) => annotationRow(q.getAnnotation.get(id, projectId)),
       /** The ids of the notes on an asset, also after it was removed. */
