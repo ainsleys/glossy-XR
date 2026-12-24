@@ -1,0 +1,138 @@
+#!/usr/bin/env node
+// Counts sittings, names and contributions by day, from the stored data of one project or of all. Reads the database
+// itself through server/db.js, read-only, so it needs no running server and may run beside one.
+//
+//   npm run report:counts -- [--project <id>] [--from 2026-01-31] [--to 2026-02-28] [--gap-minutes 30] [--utc] [--names] [--json] [--data <folder>]
+//
+// What each number means, and what the data cannot tell, is in the README under "Counts by day".
+//
+// How sittings are found. The log knows page loads, not people. A page load counts from what somebody did in it: it was
+// in VR, it recorded, or it sent a spoken message. Its last event is of no use, because a tab left open logs its closing
+// hours later. Each page load is cut into stretches, at a silence longer than the gap and where a note carries another
+// name (`record:saved` holds the note's id, and the note holds the name). Stretches are then joined into one sitting when
+// they follow each other within the gap and the data does not show two devices or two names: the browser strings do not
+// differ, the names do not differ, and they do not overlap.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { openDb } from '../server/db.js';
+
+const IN_USE = new Set(['xr:start', 'stats', 'record:start', 'record:start-unseen', 'record:saved', 'chat:sent']);   // the page logs `stats` only in VR or while it records
+const OVERLAP_MS = 5000;                                     // two page loads of one device may seem to overlap by this much: their clocks are matched to the server's through a batched post
+const COLUMNS = ['sittings', 'names', 'contributions', 'replies', 'withdrawn'];
+const LIMITS = [
+  'Two people who typed one name count as one name, and as one sitting when they follow each other within the gap on the same kind of device.',
+  'One person who typed two names counts as two names and as two sittings.',
+  'Two headsets of one model look the same in the log. They count as two sittings only when both are in use at the same moment or the notes carry different names.',
+  'Somebody who left no note has no name here. Their turn joins the sitting beside it when that is within the gap.',
+  'Spoken messages to the laptop and the steps of a program are not contributions. Erased notes are not in the data.',
+];
+
+const fail = (message) => { console.error(message); process.exit(1); };
+let args;
+try {
+  args = parseArgs({ options: {
+    project: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, 'gap-minutes': { type: 'string', default: '30' }, data: { type: 'string' },
+    utc: { type: 'boolean', default: false }, names: { type: 'boolean', default: false }, json: { type: 'boolean', default: false },
+  } }).values;
+} catch (err) { fail(err.message); }
+for (const k of ['from', 'to']) {
+  const d = args[k];
+  if (d !== undefined && !(/^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().startsWith(d))) fail(`--${k} must be a day such as 2026-01-31`);
+}
+if (args.from && args.to && args.from > args.to) fail('--from is after --to');
+if (!/^\d+(\.\d+)?$/.test(args['gap-minutes'])) fail('--gap-minutes must be a number of minutes');
+const gapMinutes = Number(args['gap-minutes']), GAP_MS = gapMinutes * 60000;
+
+const dataDir = path.resolve(args.data || process.env.GLOSSY_DATA || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data'));
+if (!fs.existsSync(path.join(dataDir, 'glossy.db'))) fail(`no database in ${dataDir}`);
+let db;
+try { db = openDb(dataDir, { readOnly: true }); } catch (err) {
+  fail(/no such (table|column)/.test(err.message) ? `this database is from an older version of the server (${err.message}). Start this version of the server on it once, or on a copy, and ask again` : `cannot read the database: ${err.message}`);
+}
+
+const two = (n) => String(n).padStart(2, '0');
+const dayOf = (ms) => { const d = new Date(ms); return args.utc ? d.toISOString().slice(0, 10) : `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`; };
+const inRange = (day) => (!args.from || day >= args.from) && (!args.to || day <= args.to);
+const nameKey = (name) => name.trim().normalize('NFC').toUpperCase().replace(/İ/g, 'I');   // upper case also joins ı with i and ß with ss
+
+const allProjects = db.projects.list();
+const projects = args.project ? allProjects.filter((p) => p.id === args.project) : allProjects;
+if (args.project && !projects.length) fail(`no project ${args.project}`);
+
+const notes = projects.flatMap((p) => db.annotations.list(p.id)).map((a) => ({ id: a.id, at: Date.parse(a.createdAt), name: a.author.trim(), key: nameKey(a.author), consent: a.consent, reply: !!a.parent }));
+const keyOf = new Map(notes.map((n) => [n.id, n.key]));
+
+// Page loads, each once: a page that changes project logs into both under one session id, and only the first has its `session:start`.
+const loads = new Map(), saved = new Set();
+for (const p of projects) {
+  for (let after = 0, page; (page = db.events.list(p.id, { after })).length; after = page.at(-1).id) {
+    for (const e of page) {
+      if (e.session === 'server') continue;                  // the server's own events
+      if (!loads.has(e.session)) loads.set(e.session, { session: e.session, late: Infinity, first: Infinity, use: [] });
+      const l = loads.get(e.session), at = Date.parse(e.at);
+      l.late = Math.min(l.late, Date.parse(e.received) - at);   // how far the page's clock is behind the server's: the event that arrived fastest says it best
+      l.first = Math.min(l.first, at);
+      if (IN_USE.has(e.kind)) l.use.push({ at, key: (e.kind === 'record:saved' && keyOf.get(e.data?.id)) || null });
+      if (e.kind === 'record:saved') saved.add(e.data?.id);
+    }
+  }
+}
+for (const p of allProjects) for (const s of db.events.sessions(p.id)) if (s.ua && loads.has(s.session)) loads.get(s.session).ua = s.ua;
+db.close();
+
+const stretches = [];
+for (const l of loads.values()) {
+  let cur = null;
+  for (const e of l.use.sort((a, b) => a.at - b.at)) {
+    const at = e.at + l.late;                                // on the server's clock, like the notes
+    if (!cur || at - cur.end > GAP_MS || (e.key && cur.key && e.key !== cur.key)) stretches.push(cur = { start: at, end: at, key: null, ua: l.ua });
+    cur.end = at; cur.key ||= e.key;
+  }
+}
+const sittings = [], differ = (a, b) => a && b && a !== b;
+for (const s of stretches.sort((a, b) => a.start - b.start)) {
+  const on = sittings.filter((x) => s.start - x.end <= GAP_MS && s.start - x.end >= -OVERLAP_MS && !differ(x.ua, s.ua) && !differ(x.key, s.key))
+    .sort((a, b) => (b.key === s.key) - (a.key === s.key) || b.end - a.end)[0];   // the same name first, then the latest
+  if (on) { on.end = Math.max(on.end, s.end); on.key ||= s.key; on.ua ||= s.ua; } else sittings.push(s);
+}
+
+const blank = () => ({ sittings: 0, names: 0, contributions: 0, replies: 0, withdrawn: 0, unnamedSittings: 0, unloggedNotes: 0, unusedPageLoads: 0 });
+const days = new Map(), total = { counts: blank(), notes: [] };
+/** Runs fn on the day of this moment and on the total, when the day is in the range. */
+const count = (ms, fn) => {
+  const day = dayOf(ms);
+  if (!inRange(day)) return;
+  if (!days.has(day)) days.set(day, { counts: blank(), notes: [] });
+  fn(days.get(day)); fn(total);
+};
+for (const s of sittings) count(s.start, ({ counts }) => { counts.sittings++; if (!s.key) counts.unnamedSittings++; });   // on the day it began
+for (const l of loads.values()) if (!l.use.length) count(l.first + l.late, ({ counts }) => { counts.unusedPageLoads++; });
+for (const n of notes) count(n.at, (d) => { d.counts[!n.consent ? 'withdrawn' : n.reply ? 'replies' : 'contributions']++; if (!saved.has(n.id)) d.counts.unloggedNotes++; d.notes.push(n); });
+const row = ({ counts, notes: of }) => {
+  const typed = new Map();                                   // key → the name as first typed, of notes that may be shown
+  for (const n of of) if (n.consent && !typed.has(n.key)) typed.set(n.key, n.name);
+  return { ...counts, names: new Set(of.map((n) => n.key)).size, ...(args.names ? { nameList: [...typed.values()] } : {}) };
+};
+
+const report = {
+  schema: 'glossy-xr/counts/0.1', project: args.project ? { id: projects[0].id, name: projects[0].name } : null, projects: projects.length,
+  from: args.from ?? null, to: args.to ?? null, clock: args.utc ? 'utc' : 'local', timeZone: args.utc ? 'UTC' : Intl.DateTimeFormat().resolvedOptions().timeZone, gapMinutes,
+  days: [...days].sort(([a], [b]) => (a < b ? -1 : 1)).map(([day, d]) => ({ day, ...row(d) })), total: row(total), limits: LIMITS,
+};
+if (args.json) console.log(JSON.stringify(report, null, 2));
+else {
+  const t = report.total, line = (first, r) => first.padEnd(12) + COLUMNS.map((c) => String(r[c] ?? c).padStart(c.length + 3)).join('');
+  console.log(`${report.project ? `${report.project.name} (${report.project.id})` : `All projects (${report.projects})`}, ${report.from ?? 'the first day'} to ${report.to ?? 'the last day'}`);
+  console.log(`Days in ${args.utc ? 'UTC' : `the local time of this computer (${report.timeZone})`}. A silence of more than ${gapMinutes} minutes ends a sitting.\n`);
+  console.log(line('day', {}));
+  for (const d of report.days) console.log(line(d.day, d));
+  console.log(line('total', t));
+  console.log('\nA name that comes on several days counts once in the total. A sitting counts on the day it began.');
+  if (t.unnamedSittings) console.log(`Sittings without a name, because no stored note belongs to them: ${t.unnamedSittings}.`);
+  if (t.unloggedNotes) console.log(`Notes that no page load in the log claims, so that no sitting was counted for them: ${t.unloggedNotes}.`);
+  if (t.unusedPageLoads) console.log(`Page loads left out of the sittings, because nobody entered VR, recorded or sent a message in them: ${t.unusedPageLoads}.`);
+  if (args.names) console.log(`\nNames: ${t.nameList.join(', ') || 'none'}${t.names > t.nameList.length ? `; and ${t.names - t.nameList.length} left out, on withdrawn notes only` : ''}`);
+  console.log(`\nWhat these counts cannot tell:\n${LIMITS.map((l) => `- ${l}`).join('\n')}`);
+}
