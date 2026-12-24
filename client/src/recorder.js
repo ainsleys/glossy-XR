@@ -63,9 +63,10 @@ export class VoiceRecorder {
     }
   }
 
+  /** Resolves false, and starts nothing, while another clip records or is still stopping: its sound is in `chunks` until the stop event. */
   async start() {
     await this.init();
-    if (this.isRecording) return;
+    if (this.isRecording || this.stopping) return false;
     this.chunks = [];
     const rec = new MediaRecorder(this.stream, this.mimeType ? { mimeType: this.mimeType } : undefined);
     rec.ondataavailable = (e) => e.data.size && this.chunks.push(e.data);
@@ -74,6 +75,7 @@ export class VoiceRecorder {
     this.rec = rec;
     this.startedAt = performance.now();
     this.onstart?.(this.stream);
+    return true;
   }
 
   /** @returns {Promise<{blob: Blob, durationMs: number} | null>} */

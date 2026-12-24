@@ -220,6 +220,10 @@ function poseStop() { clearInterval(pose.timer); pose.timer = null; poseSample()
 
 async function beginRecording(source, opts = {}) {
   if (recorder.isRecording || starting || messaging) return;
+  // The clip before is still stopping: its stop event comes a little after stop(). A press in that gap starts nothing, and
+  // nothing starts later for it: the person presses again. Starting here gave the first clip's end a second recorder to
+  // clear away (resetRecordingUi), which then ran on with no owner, and it emptied the first clip.
+  if (recorder.stopping) { log('record:blocked', { reason: 'still stopping' }); return; }
   const via = opts.voice ? 'voice' : opts.parent ? 'reply' : source === camera ? (opts.via || 'key') : handsPresent() ? 'pinch' : 'trigger';
   if (!project) { log('record:blocked', { reason: 'no project', via }); return say('status.noProject'); }
   if (!hud.author.value.trim()) { log('record:blocked', { reason: 'no name', via }); return say('status.noName'); }
@@ -456,7 +460,9 @@ async function beginMessage() {
   if (messaging || recorder.isRecording || starting) return;
   messaging = { startedAt: performance.now() }; msgQuiet = 0;
   chatPanel.unread = 0;                                         // the panel shows while the message records: what was there is seen
-  try { await recorder.start(); } catch (e) { messaging = null; say('status.micBlockedShort', { error: e.message }, { hold: 3000 }); return; }
+  let started;
+  try { started = await recorder.start(); } catch (e) { messaging = null; say('status.micBlockedShort', { error: e.message }, { hold: 3000 }); return; }
+  if (!started) { messaging = null; return; }
   if (!messaging) { recorder.stop(); return; }                 // ended before the mic was ready
   messaging.startedAt = performance.now();
   recStatusBase = T('status.listening'); recSecs = -1;
@@ -562,7 +568,7 @@ function updateWristMic(now) {
     // A hand goes to the face for other reasons too (to push the headset up, to touch glasses), so the hand must
     // have been at face height when last seen, and a recording begun this way waits only MIC_UNSEEN_WAIT_MS for a
     // first word, not MIC_LOST_WAIT_MS. If nobody speaks it is thrown away as silent.
-    if (renderer.xr.isPresenting && recordMode() === 'mic' && !recorder.isRecording && !starting && !saving && !messaging && wristMic.armed && wristMic.seen
+    if (renderer.xr.isPresenting && recordMode() === 'mic' && !recorder.isRecording && !recorder.stopping && !starting && !saving && !messaging && wristMic.armed && wristMic.seen
       && wristMic.lastD < MIC_LOST_START_M && wristMic.lastAtFace && wristMic.rising && wristMic.seen - wristMic.rising < 600) {
       if (now - wristMic.seen < MIC_LOST_START_MS) return;
       wristMic.near = wristMic.rising = wristMic.seen = 0; wristMic.ref = null; wristMic.unseenStart = true;
@@ -594,7 +600,7 @@ function updateWristMic(now) {
   const ahead = _probe.dot(_from.copy(_palmPos).sub(_mouth)) + 0.06;   // metres in front of the head (the mouth is 6 cm in front)
   wristMic.lastD = d; wristMic.seen = now; wristMic.lastAtFace = _palmPos.y > _mouth.y - MIC_FACE_DROP_M && ahead > MIC_AHEAD_M;
   if (d > MIC_OFF_M) wristMic.armed = true;
-  if (!recorder.isRecording && !starting) {
+  if (!recorder.isRecording && !recorder.stopping && !starting) {
     wristMic.far = wristMic.farFrames = 0;
     // "closer" is for a microphone that stopped short of the mouth. A left hand held in view for a thumb slide, or
     // seen from above with the head down, is also within NEAR of the mouth, and the line stayed up at rest (14 Dec
@@ -630,7 +636,7 @@ function voiceStart(now) {
     else voiceQuiet = 0;
     return;
   }
-  if (starting || saving) return;
+  if (starting || saving || recorder.stopping) return;
   if (lvl < VOICE_STOP) voiceArmed = true;                    // speech that simply continues after a clip ended does not start the next one
   if (!voiceArmed) { voiceAbove = 0; return; }
   if (lvl > VOICE_START) { if (!voiceAbove) voiceAbove = now; else if (now - voiceAbove > VOICE_START_MS) { voiceAbove = 0; voiceQuiet = 0; voiceArmed = false; beginRecording(camera, { voice: true }); } }

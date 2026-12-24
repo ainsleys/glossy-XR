@@ -2653,3 +2653,52 @@ test('in the headset, talk mode: a reply whose sound never ends is stopped 2 s p
   await mic(true);
   await expect.poll(() => listeningToMessage(page), { timeout: 10_000 }).toBe(true);   // heard again
 });
+
+// A recorder's stop event comes a little after stop(). Until 24 Dec 2026 a pinch in that gap began a second recorder, which
+// the end of the first note left running with no owner, and the first note lost its sound.
+test('in the headset with hands: a pinch while the note before is still stopping starts nothing; that note keeps its sound, and the next pinch works', async ({ page, request }) => {
+  await page.addInitScript(() => {                             // the recorder's stop event comes 400 ms late
+    const d = Object.getOwnPropertyDescriptor(MediaRecorder.prototype, 'onstop');
+    Object.defineProperty(MediaRecorder.prototype, 'onstop', { ...d, set(f) { d.set.call(this, f && ((e) => setTimeout(() => f.call(this, e), 400))); } });
+  });
+  const project = await openProject(page, request, 'xr-stop-gap');
+  try {
+    await prepareRecording(page, 'Speaker');
+    await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; document.querySelector('#recordMode').value = 'pinch'; });
+    await page.locator('#VRButton').click();
+    await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
+    await expect.poll(() => page.evaluate(() => window.__glossy.handsPresent), { timeout: 10_000 }).toBe(true);
+    const aimDown = (yaw) => page.evaluate((yaw) => { const h = window.__xr.hands.right, y = yaw / 2, p = -Math.PI / 8; h.position.set(0.2, 1.3, 0.3); h.quaternion.set(Math.cos(y) * Math.sin(p), Math.sin(y) * Math.cos(p), -Math.sin(y) * Math.sin(p), Math.cos(y) * Math.cos(p)); }, yaw);
+    const hold = (on) => page.evaluate((on) => window.__xr.hands.right.updatePinchValue(on ? 1 : 0), on);
+    const recording = () => page.evaluate(() => window.__glossy.recorder.isRecording);
+    await aimDown(0); await frames(page, 5);
+    await hold(true);
+    await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^recording/);
+    await page.waitForTimeout(1500);
+    await page.evaluate(() => new Promise((done) => {          // let go, and pinch again as soon as the recorder has been told to stop
+      const g = window.__glossy, h = window.__xr.hands.right, s = g.renderer.xr.getSession();
+      h.updatePinchValue(0);
+      const look = () => { if (g.recorder.isRecording) return s.requestAnimationFrame(look); h.updatePinchValue(1); done(); };
+      s.requestAnimationFrame(look);
+    }));
+    await expect.poll(async () => (await listAnnotations(request, project.id)).length, { timeout: 10_000 }).toBe(1);
+    await page.waitForTimeout(1000);
+    expect(await recording()).toBe(false);                     // the second pinch is still held
+    await page.evaluate(() => window.__glossy.log.flush());
+    const ev = await (await request.get(`${API}/api/projects/${project.id}/events`)).json();
+    expect(ev.filter((e) => e.kind === 'record:blocked').map((e) => e.data.reason)).toEqual(['still stopping']);
+    const [note] = await listAnnotations(request, project.id);
+    const heard = await page.evaluate(async (url) => (await new AudioContext().decodeAudioData(await (await fetch(url)).arrayBuffer())).duration, note.audioUrl);
+    expect(heard).toBeGreaterThan(1.2);                        // the stored sound, decoded
+    await hold(false);
+    await aimDown(-Math.PI / 7); await frames(page, 5);        // beside the new mark, which a pinch would play
+    await hold(true);
+    await expect.poll(() => status(page), { timeout: 10_000 }).toMatch(/^recording/);
+    await page.waitForTimeout(800);
+    await hold(false);
+    await expect.poll(async () => (await listAnnotations(request, project.id)).length, { timeout: 10_000 }).toBe(2);
+  } finally {
+    await page.goto('about:blank');
+    await request.delete(`${API}/api/projects/${project.id}`);
+  }
+});

@@ -28,6 +28,7 @@
 //   fog:splats         { covered }                     fog raised over a scene with a Gaussian splat, which it does not cover (once)
 //   record:saved       { id, durationMs, placementMs, quiet, objectId, hands }
 //   record:discarded   { reason: 'too short' | 'silent' | 'save failed' | 'project changed' }
+//   record:blocked also has the reason 'still stopping': the clip before had not ended yet, and the press started nothing
 //   session:voice-sample { t0, t1, mean, peak, floor }   the first voiced stretch of a headset session in the always-on recording (the panel asks for the wearer's name first, unless a question is waiting). t0 and t1 are page-clock ms (the clock of `t`, the trace and the session audio); mean, peak and floor are the client's level meter (0 to 1) over the voiced frames, and floor is the room's level when the voice began
 //   play:start / play:stop  { id, reason? }
 //   question:ask       { index, result }   question:step { index }
