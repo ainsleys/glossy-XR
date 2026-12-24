@@ -50,16 +50,18 @@ exit 0
 `;
 
 let base, server, stub, port;
+const sockets = [];           // closed at the end also when a test fails: an open one tries to connect again for ever
+const connect = () => { const s = io(base, { transports: ['websocket'] }); sockets.push(s); return s; };
 const heard = [];             // what the transcriber was sent
 let answer = Promise.resolve();   // it answers when this is done
 async function start() {
   server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'server/index.js')], {
-    env: { ...process.env, PORT: String(port), GLOSSY_DATA: dir, NODE_ENV: 'test', PATH: `${bin}:${process.env.PATH}`, FFMPEG: path.join(bin, 'ffmpeg'), GLOSSY_TTS_VOICE: '',
+    env: { ...process.env, TMPDIR: top, PORT: String(port), GLOSSY_DATA: dir, NODE_ENV: 'test', PATH: `${bin}:${process.env.PATH}`, FFMPEG: path.join(bin, 'ffmpeg'), GLOSSY_TTS_VOICE: '',
       GLOSSY_TRANSCRIBE: 'openai', GLOSSY_TRANSCRIBE_FALLBACK: '', OPENAI_API_KEY: 'made-up', OPENAI_BASE_URL: `http://127.0.0.1:${stub.address().port}` }, stdio: 'ignore',
   });
   await until('the server answers', () => fetch(`${base}/api/health`).then((r) => r.ok, () => false));
 }
-async function stop() { const gone = once(server, 'exit'); server.kill(); await gone; }
+async function stop(signal) { if (!server || server.exitCode !== null || server.signalCode) return; const gone = once(server, 'exit'); server.kill(signal); await gone; }
 before(async () => {
   fs.mkdirSync(bin); fs.mkdirSync(dir);
   fs.writeFileSync(path.join(bin, 'say'), SAY, { mode: 0o755 }); fs.writeFileSync(path.join(bin, 'ffmpeg'), FFMPEG, { mode: 0o755 });
@@ -73,7 +75,10 @@ before(async () => {
   base = `http://127.0.0.1:${port}`;
   await start();
 });
-after(() => { server?.kill('SIGKILL'); stub?.closeAllConnections(); stub?.close(); fs.rmSync(top, { recursive: true, force: true }); });
+after(async () => {
+  try { for (const s of sockets) s.close(); await stop('SIGKILL'); stub?.closeAllConnections(); stub?.close(); }
+  finally { fs.rmSync(top, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }   // a script that was held back may still write its last file
+});
 
 // ---- helpers -------------------------------------------------------------------------------------------------------
 
@@ -87,12 +92,13 @@ const sound = (text) => [['audio', text, 'clip', 'audio/webm']];
 const NOTE = { x: 1, y: 1, z: 1, author: 'Tester', consent: 'true' };
 const newProject = async (name) => (await send('POST', '/api/projects', { name })).id;
 const status = async (url) => { const r = await fetch(base + url); await r.arrayBuffer(); return r.status; };
+const read = (file) => { try { return fs.readFileSync(file, 'latin1'); } catch (e) { if (e.code === 'ENOENT') return ''; throw e; } };   // the server may delete it just now
 /** Every file and folder under the data folder but the database, as path from there -> content (null for a folder). */
 const tree = () => Object.fromEntries(fs.readdirSync(dir, { recursive: true, withFileTypes: true })
-  .map((e) => { const file = path.join(e.parentPath, e.name); return [path.relative(dir, file), e.isFile() ? fs.readFileSync(file, 'latin1') : null]; }).filter(([p]) => !p.startsWith('glossy.db')));
+  .map((e) => { const file = path.join(e.parentPath, e.name); return [path.relative(dir, file), e.isFile() ? read(file) : null]; }).filter(([p]) => !p.startsWith('glossy.db')));
 /** Every row of every table, by the database's own list of tables. */
 function tables() {
-  const db = new DatabaseSync(path.join(dir, 'glossy.db'), { readOnly: true });
+  const db = new DatabaseSync(path.join(dir, 'glossy.db'), { readOnly: true, timeout: 5000 });
   try { return Object.fromEntries(db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name <> 'sqlite_sequence'`).all().map(({ name }) => [name, db.prepare(`SELECT * FROM "${name}"`).all()])); } finally { db.close(); }
 }
 const rowsWith = (text) => Object.entries(tables()).flatMap(([name, rows]) => rows.filter((r) => JSON.stringify(r).includes(text)).map((r) => `${name} ${JSON.stringify(r).slice(0, 120)}`));
@@ -113,7 +119,7 @@ async function fill(mark) {
   await send('DELETE', `${p}/assets/${removed.id}`);
   // from before uploads had folders, and one whose clearing was interrupted: no route makes these any more
   fs.writeFileSync(path.join(dir, 'models', id, 'old.obj'), `# ${mark} old\n`); fs.writeFileSync(path.join(dir, 'models', id, 'old.png'), `${mark} old texture`);
-  const db = new DatabaseSync(path.join(dir, 'glossy.db'));
+  const db = new DatabaseSync(path.join(dir, 'glossy.db'), { timeout: 5000 });
   db.prepare(`INSERT INTO assets (id, project_id, url, type, name, transform, created_at) VALUES (?, ?, ?, 'obj', ?, '{}', '2026-01-01')`).run(`old-${mark}`, id, `/models/${id}/old.obj`, mark);
   db.prepare(`UPDATE assets SET removed_at = '2026-01-01', clearing_at = '2026-01-01' WHERE id = ?`).run(marked.id);
   db.close();
@@ -166,7 +172,7 @@ test('a deleted project leaves no row, no file and no address, and another proje
   for (const f of files) assert.equal(fs.existsSync(path.join(dir, f)), false, f);
   for (const u of a.urls) assert.equal(await status(u), 404, u);
   assert.ok(!(await send('GET', '/api/projects')).some((p) => p.id === a.id)); assert.doesNotMatch(JSON.stringify(await send('GET', '/api/export')), /zebrafirst/);
-  const socket = io(base, { transports: ['websocket'] }), refused = once(socket, 'error:project');
+  const socket = connect(), refused = once(socket, 'error:project');
   socket.emit('join', { project: a.id }); assert.deepEqual(await refused, [{ project: a.id }]); socket.close();
   assert.equal((await fetch(`${base}/api/projects/${a.id}`, { method: 'DELETE' })).status, 404);
 
@@ -219,7 +225,7 @@ test('a sound that is being cut, spoken or transcribed when the project is delet
     assert.equal(await asked, 404, stage); assert.deepEqual(tree(), before, stage);
   }
 
-  const id = await newProject(mark), p = `/api/projects/${id}`, socket = io(base, { transports: ['websocket'] }), chat = [];
+  const id = await newProject(mark), p = `/api/projects/${id}`, socket = connect(), chat = [];
   const joined = once(socket, 'annotation:all'); socket.on('chat', (m) => chat.push(m)); socket.emit('join', { project: id }); await joined;
   hold('say'); await send('POST', `${p}/chat`, { text: `${mark} operator`, speak: true }); await reached('say');
   let go; answer = new Promise((r) => { go = r; }); const n = heard.length;
@@ -240,6 +246,9 @@ test('when some files cannot be deleted the answer says so, nothing of the proje
   const mark = 'zebrastuck', id = await newProject(mark), p = `/api/projects/${id}`;
   const asset = await send('POST', `${p}/assets`, form({}, [['model', `# ${mark}\n`, 'a.obj']]));
   await send('POST', `${p}/traces`, { session: 's1', frames: [{ mark }] });
+  // the whole file of this upload is there before the deletion, and a last field comes after it, while the project's rows still stand
+  const late = await slowly(`${p}/assets`, { 'content-type': 'multipart/form-data; boundary=cut' }, multipart([[file('model', 'late.obj', 'text/plain'), 'v 0 0 0\n'], ['name="mode"', 'pl']]), 'ane\r\n--cut--\r\n');
+  await until('the late model is stored', () => Object.keys(tree()).some((f) => f.endsWith('late.obj')));
   const stuck = path.join(dir, 'traces', id); fs.chmodSync(stuck, 0o500);
   try {
     const res = await fetch(base + p, { method: 'DELETE' });
@@ -247,6 +256,7 @@ test('when some files cannot be deleted the answer says so, nothing of the proje
     assert.ok(fs.existsSync(path.join(dir, asset.url)));             // still on the disk, so the 404 is the server's word
     for (const u of [p, asset.url, asset.url.toUpperCase().replace('/MODELS', '/models'), `${p}/traces/s1`]) assert.equal(await status(u), 404, u);
     assert.ok(!(await send('GET', '/api/projects')).some((x) => x.id === id));
+    assert.equal(await late.finish(), 404); assert.equal(rowsOf(id).assets.length, 1, 'a row was added to a deleted project');
     assert.equal((await fetch(`${base}${p}/traces`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"session":"s2","frames":[{}]}' })).status, 404);
   } finally { fs.chmodSync(stuck, 0o700); }
   await stop(); await start();
