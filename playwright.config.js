@@ -59,6 +59,9 @@ const launchArgs = (mic) => [
 
 export default defineConfig({
   testDir: './test',
+  // Only the browser tests. Without this the runner also loads test/unit/*.test.mjs, and node:test then runs those tests
+  // inside the runner's own process. A project's own testMatch, as chromium-tr has, replaces this one.
+  testMatch: /\.spec\.js$/,
   timeout: 60_000,
   expect: { timeout: 15_000 },
   fullyParallel: false,

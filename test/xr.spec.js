@@ -289,6 +289,21 @@ const REST_R = { along: 0.05, across: 0.02, off: 0.04 }, REST_L = { along: 0.04,
 const thumb = (page, side, s) => page.evaluate(([side, s]) => window.__glossy.thumbHold(side, s), [side, s]);
 const rigPose = (page) => page.evaluate(() => { const r = window.__glossy.rig; return { x: r.position.x, z: r.position.z, rot: (r.rotation.y * 180) / Math.PI }; });
 const gaze = (page) => page.evaluate(() => { const c = window.__glossy.renderer.xr.getCamera(); const d = new (c.position.constructor)(); c.getWorldDirection(d); const l = Math.hypot(d.x, d.z); return { dx: d.x / l, dz: d.z / l }; });
+// How far the rig turned in each frame of the headset session, in degrees (right is negative), for `ms` and at least ten
+// frames. Read inside the page once a frame, so the size of a step does not depend on how fast the test asks. A smooth
+// turn runs at up to 45 degrees a second, and the page counts at most 0.1 s for a frame: never more than 4.5 degrees a
+// frame, however slow the machine. A snap covers 30 degrees in 220 ms, fastest at its start, and then stands still.
+const turnSteps = (page, ms) => page.evaluate((ms) => new Promise((done) => {
+  const { rig, renderer } = window.__glossy, session = renderer.xr.getSession(), t0 = performance.now(), steps = [];
+  let last = null;
+  const read = () => {
+    const rot = (rig.rotation.y * 180) / Math.PI;
+    if (last !== null) steps.push(rot - last);
+    last = rot;
+    if (performance.now() - t0 >= ms && steps.length >= 10) done(steps); else session.requestAnimationFrame(read);
+  };
+  session.requestAnimationFrame(read);
+}), ms);
 async function holdEvents(page, request, name) {
   await page.evaluate(() => window.__glossy.log.flush());
   const project = (await (await request.get(`${API}/api/projects`)).json()).find((p) => p.name === name);
@@ -501,10 +516,12 @@ test('hold mode settings: the onsets (700 ms turn, 150 ms move) and smooth, repe
   const waited = Date.now() - t0;
   console.log(`turn began ${waited} ms into the hold with the onset at 2000 ms`);
   expect(waited).toBeGreaterThan(1900);
-  await page.waitForTimeout(1000);
+  const steps = await turnSteps(page, 1000);
   const r1 = (await rigPose(page)).rot;
-  expect(r1 - r0).toBeLessThan(-10);                                                  // smooth: turning right, not in 30 degree steps
-  expect(Math.abs(Math.round(r1 - r0) % 30)).not.toBe(0);
+  expect(r1 - r0).toBeLessThan(-10);                                                  // turning right
+  // smooth, not in 30 degree snaps: a snap is a quick glide and then a rest until the next one
+  expect(steps.filter((d) => d >= 0), `frames without a turn to the right, of ${steps.length}`).toEqual([]);
+  expect(Math.max(...steps.map((d) => -d)), 'the largest turn in one frame, degrees').toBeLessThan(4.6);
   await thumb(page, 'left', REST_L);
   const events = await holdEvents(page, request, 'xr-hold-settings');
   expect(events.find((e) => e.kind === 'setting' && e.data.holdOnsetMs)?.data.holdOnsetMs).toEqual({ turn: 2000, move: 150 });
