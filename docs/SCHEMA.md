@@ -175,7 +175,7 @@ An asset is one file in the scene (`GET /api/projects/:id/assets`, or embedded i
 |---|---|---|---|
 | `id` | string | never | Eight hex characters. |
 | `project` | string | never | The project's id. |
-| `url` | string | never | Path on this server, `/models/<project>/<file>`. |
+| `url` | string | never | Path on this server, `/models/<project>/<upload>/<file>`: each upload has a folder of its own, so two files of one name do not meet. An asset from before that has `/models/<project>/<file>`. |
 | `type` | string | never | How the client loads it: `gltf`, `ply`, `pcd`, `obj`, `splat`, `image` or `video`. |
 | `name` | string | never | The uploaded file name, or a name given later, up to 120 characters. |
 | `sort` | integer | never | Display order. |
@@ -190,8 +190,72 @@ An asset is one file in the scene (`GET /api/projects/:id/assets`, or embedded i
 | `transform.z` | number | absent while `{}` | Offset, scene metres. |
 | `transform.pointSize` | number | absent while `{}` | Point size for point clouds, metres (0.01 when unset). |
 | `visible` | boolean | never | Whether the asset is shown. |
+| `on` | string | null when nothing was said | What the asset goes with, as the program that placed it says in a step: an id or a name of that program's, up to 200 characters. |
+| `relation` | string | null when nothing was said | How it goes with it, such as `on` or `beside`, up to 200 characters. |
 | `options` | object | never | Per-asset options; `{}` for anything but an image. |
 | `options.mode` | string | absent except on an image | `plane`, or `sphere` for a 360 panorama. |
+
+A removed asset is in no list, and its file does not answer. Its row and its file are kept, so that the removal can be taken back, until any `end` step in the project or for 24 hours, whichever comes first, or until `DELETE …?purge=1`. Notes on it stay, with `anchor.itemGone`.
+
+## Steps
+
+What happened to a project's room, in order (`GET /api/projects/:id/steps`, `GET …/steps.jsonl`). The server writes a step for each change, in the same transaction as the change. A program writes steps of its own between them. `n` counts for the project, from 1, with no gap. A database from before steps gets an empty list; no step is made up for what is already in the room.
+
+### Step
+
+| Field | Type | Null or absent | Source | Meaning |
+|---|---|---|---|---|
+| `n` | integer | never | server | The step's number. |
+| `t` | number | null until a page reports it, and when no page drew it | client, program | Page time in milliseconds, the clock of the session log. Of a change: the first frame in which the page drew it. While a header is the newest one, only the page whose session id is its `session` is heard, because each page has a clock of its own. A change that was replaced before a frame showed it stays null, and so does a change of an asset that is hidden; the step that hides an asset has the first frame without it. A Gaussian splat counts as drawn once it is loaded, also when it is out of view. On a program's own step: as sent. |
+| `at` | string | never | server | The server's clock, ISO 8601, UTC. |
+| `kind` | string | never | server, program | `add`, `move` (also a turn, a size, or another `on` or `relation`), `hide`, `show`, `remove` and `undo` are the server's. Any other, up to 40 characters, is a program's: `heard`, `say`, `end`. |
+| `who` | string | never | program, client | `agent` when nothing was said, `page` for a page's first fit of an asset, `person` for what the person did or said. Any lowercase word of up to 20 characters is kept as sent. |
+| `request` | string | null when none | program | The program's id of the request the step belongs to, up to 40 characters. |
+| `item` | string | null when none | server, program | The asset's id. |
+| `before` | object | null on an `add`, and when the asset was not in the room | server, program | The asset's state before, as below. |
+| `after` | object | null on a `remove`, and when the asset is no longer in the room | server, program | Its state after. |
+| `undoes` | integer | absent except on an `undo` | server | The step that was taken back. |
+| `closes` | integer | absent when not sent | program | The step that this change carries out, as sent. |
+| `state` | array | absent except on an `end` | server, program | The state of every asset in the room, unless the program sent its own. |
+| `cleared` | integer | absent except on an `end` | server | How many removed assets of the project the server deleted for good at this step. |
+| `knew` | object | `{}` when none | program | What the program knew, up to 8 KB, as sent. |
+
+Any other key that a program sends is kept as sent, up to 16 KB for the whole step, nested at most 64 deep.
+
+### State
+
+An asset as a step tells it.
+
+| Field | Type | Null or absent | Meaning |
+|---|---|---|---|
+| `name` | string | never | The asset's name. An undo does not bring back an older name. |
+| `on` | string | null when nothing was said | As in the asset. |
+| `relation` | string | null when nothing was said | As in the asset. |
+| `pos` | array | null while the asset has no place | `[x, y, z]`: where the file's own origin is, scene metres, Y up. |
+| `rot` | array | null while the asset has no place | `[rotX, rotY, rotZ]`, degrees. |
+| `scale` | number | null while the asset has no place | Uniform scale. |
+| `visible` | boolean | never | Whether the asset is shown. |
+
+### Header
+
+A program that runs a session posts a header (`POST …/steps/header`), any JSON object. It is given back as sent, as a line of its own in `steps.jsonl`. The server reads one key, `session`: the session id of the page that the times are to come from, and the name by which `GET …/steps.jsonl?session=` finds the session. The file runs from the session's first header to its last `end` step, or to the next header of another session. Later headers of the same session are lines at their places.
+
+## Chat message
+
+One message between the laptop and the headset (`GET /api/projects/:id/chat`, and the `chat` socket message).
+
+| Field | Type | Null or absent | Meaning |
+|---|---|---|---|
+| `id` | integer | never | Rising. |
+| `project` | string | never | The project's id. |
+| `session` | string | null for everybody | The page it is for or from. |
+| `role` | string | never | `operator` (the laptop) or `visitor` (the headset). |
+| `text` | string | never | The message, or its transcript once there is one. |
+| `audioUrl` | string | null when there is none | The recording, or the spoken form of an operator's message. |
+| `status` | string | never | `done`, `pending` or `failed`. |
+| `created` | string | never | ISO 8601, the server's clock. |
+| `t0` | number | null when the page did not send it | Where the voice began, page time in milliseconds. |
+| `t1` | number | null when the page did not send it | Its last sound. The pause that ends a message in talk mode comes after it. |
 
 ## Native export
 
@@ -422,7 +486,7 @@ No versioning rule has been written down before; this section records the practi
 
 ## Field list
 
-The names this document describes, checked against the code by `test/unit/schema.test.mjs`: `record` against the records `GET /api/projects/:id/annotations` returns, `contribution` against the contributions in `GET /api/projects/:id/export`, `context` against the `@context` keys of `toEdm()`, `project` against `GET /api/projects/:id` and `GET /api/projects` together (without the embedded assets, and only the top level of `script`), and `asset` against `GET /api/projects/:id/assets`. Every name here is a row in a table headed `Field` in its section, and every row of those tables is a name here.
+The names this document describes, checked against the code by `test/unit/schema.test.mjs`: `record` against the records `GET /api/projects/:id/annotations` returns, `contribution` against the contributions in `GET /api/projects/:id/export`, `context` against the `@context` keys of `toEdm()`, `project` against `GET /api/projects/:id` and `GET /api/projects` together (without the embedded assets, and only the top level of `script`), `asset` against `GET /api/projects/:id/assets`, `step` and `state` against the steps of a short session, and `chat` against `GET /api/projects/:id/chat`. Every name here is a row in a table headed `Field` in its section, and every row of those tables is a name here.
 
 ```json
 {
@@ -476,7 +540,16 @@ The names this document describes, checked against the code by `test/unit/schema
     "id", "project", "url", "type", "name", "sort", "createdAt",
     "transform", "transform.scale", "transform.rotX", "transform.rotY", "transform.rotZ",
     "transform.x", "transform.y", "transform.z", "transform.pointSize",
-    "visible", "options", "options.mode"
+    "visible", "options", "options.mode", "on", "relation"
+  ],
+  "step": [
+    "n", "t", "at", "kind", "who", "request", "item", "before", "after", "undoes", "closes", "state", "cleared", "knew"
+  ],
+  "state": [
+    "name", "on", "relation", "pos", "rot", "scale", "visible"
+  ],
+  "chat": [
+    "id", "project", "session", "role", "text", "audioUrl", "status", "created", "t0", "t1"
   ]
 }
 ```
