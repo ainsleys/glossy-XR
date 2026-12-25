@@ -106,7 +106,7 @@ The repository holds no package files. `package.json` and `package-lock.json` na
 | @playwright/test | 1.64.0 | dev dependency | Apache-2.0 | `package.json`, `LICENSE` | confirmed |
 | @vitejs/plugin-basic-ssl | 2.3.0 | dev dependency | MIT | `package.json`, `LICENSE` | confirmed |
 | concurrently | 9.2.5 | dev dependency | MIT | `package.json`, `LICENSE` | confirmed |
-| iwer | 2.6.0 | dev dependency | MIT | `package.json`, `LICENSE` | confirmed |
+| iwer | 2.10.0 | dev dependency | MIT | `package.json`, `LICENSE` | confirmed |
 | sharp | 0.35.5 | dev dependency | Apache-2.0 | `package.json`, `LICENSE` | confirmed |
 | socket.io-client | 4.8.4 | dev dependency | MIT | `package.json`, `LICENSE` | confirmed |
 | three | 0.186.1 | dev dependency | MIT | `package.json`, `LICENSE` | confirmed |
