@@ -6,9 +6,9 @@
 // scripts/session-report.mjs turns them into a readable summary.
 //
 // Vocabulary (kind → data):
-//   session:start      { ua, visitor, viewport, href }
+//   session:start      { ua, visitor, viewport, href }   href: the page's address without its `name` parameter
 //   project:open       { id, name, assets }
-//   model:load         { asset, type, fetch?, parse?, index?, draw?, total?, gap?, bytes?, vertices, triangles, meshes, textures, texture_max? }   one line for each model the page loads, a second after the first frame that drew it; the stages in ms (README, Session log)
+//   model:load         { asset, type, fetch?, parse?, index?, prepare?, draw?, total?, gap?, bytes?, vertices, triangles, meshes, textures, texture_max? }   one line for each model the page loads, a second after the first frame that drew it; the stages in ms (README, Session log)
 //   xr:start / xr:end  {}
 //   input:connected    { kind: 'controller' | 'hand', handedness, profiles }
 //   input:disconnected { kind, handedness }
@@ -20,14 +20,15 @@
 //   mic:ready          { via?: 'first clip' | 'reacquired' }   mic:error { error }   mic:ended { recording }
 //   mic:settings       { echoCancellation, noiseSuppression, autoGainControl, channelCount, sampleRate, labelKind, agc }   at each new microphone stream: what track.getSettings() reports (no deviceId), labelKind ('builtin' | 'bluetooth' | 'usb' | 'other', read from the track's label, which is not kept because it may name the owner), and agc, the gain setting asked for (default | on | off)
 //   consent:reset      { project }   the box unticked because the project's label now names the cloud transcriber
-//   record:start       { source: 'trigger' | 'pinch' | 'voice' | 'mic' | 'mouse' | 'key' | 'reply', question, layer }   mic = the wrist microphone
-//   record:blocked     { reason: 'no name' | 'no consent' | 'mic' | 'no project' }
+//   record:start       { source: 'trigger' | 'pinch' | 'voice' | 'mic' | 'mouse' | 'key' | 'reply', question, layer }   layer = the note's stage, under its older name; mic = the wrist microphone
+//   record:blocked     { reason: 'no name' | 'no consent' | 'mic' | 'no project' | 'still stopping', via?, error?, held? }   held: whether this way of recording lasts as long as a press
 //   record:end         { reason: 'release' | 'voice-pause' | 'project-changed' | 'track-ended', durationMs, hands }
 //   fog:timeout        { id }                          a fog nobody lifted went by itself
 //   fog:refused        { id, why }                     a fog message with arguments the page cannot use
 //   fog:splats         { covered }                     fog raised over a scene with a Gaussian splat, which it does not cover (once)
 //   record:saved       { id, durationMs, placementMs, quiet, objectId, hands }
 //   record:discarded   { reason: 'too short' | 'silent' | 'save failed' | 'project changed' }
+//   record:late-start  { source, waitedMs }          a press came while the clip before was still stopping (record:blocked { reason: 'still stopping', held }) and was still held when that was done: its note begins now. A press that is no hold, or was let go, begins nothing
 //   session:voice-sample { t0, t1, mean, peak, floor }   the first voiced stretch of a headset session in the always-on recording (the panel asks for the wearer's name first, unless a question is waiting). t0 and t1 are page-clock ms (the clock of `t`, the trace and the session audio); mean, peak and floor are the client's level meter (0 to 1) over the voiced frames, and floor is the room's level when the voice began
 //   play:start / play:stop  { id, reason? }
 //   question:ask       { index, result }   question:step { index }
@@ -35,7 +36,13 @@
 //   error              { message, source? }
 //   control            { action, args }      an operator message received (POST /api/projects/:id/control)
 // `t` is ms since the page loaded, `at` the client clock; the server adds `received`.
-// Nothing here carries audio or transcript text.
+// Nothing here carries audio or transcript text, or the wearer's name. Texts that somebody typed are in it in five places:
+// the project's name (project:open); the layer (record:start); the args of a control message (the text of a `say`); the
+// name of an object inside a model file (GLB, glTF, OBJ) that was aimed at or walked into; and, where that object has no
+// name, the name of the asset or of its file, for aiming also where the name is an exporter's, such as mesh_0. The last two
+// are in record:end (about), record:saved (objectId) and move (blockedBy). A photo's object is always called `image`.
+
+import { withoutName } from '../../shared/page-address.js';
 
 const FLUSH_MS = 2000, FLUSH_AT = 50;
 
@@ -71,6 +78,8 @@ export function createSessionLog({ fetchImpl = fetch } = {}) {
   }
   /** Events logged before a project is open wait for it. */
   log.setProject = (id) => { projectId = id; if (queue.length) flush(); };
+  /** The first line of the log. */
+  log.begin = ({ visitor }) => log('session:start', { ua: navigator.userAgent.slice(0, 200), visitor, viewport: [innerWidth, innerHeight], href: withoutName(location.pathname + location.search) });
   log.flush = flush;
   log.session = session;
   Object.defineProperty(log, 'pending', { get: () => queue.length });
@@ -78,7 +87,8 @@ export function createSessionLog({ fetchImpl = fetch } = {}) {
 
   // a page going away sends what it has
   addEventListener('pagehide', () => { log('session:end'); flush({ beacon: true }); });
-  addEventListener('error', (e) => log('error', { message: String(e.message || e.error || 'error').slice(0, 300), source: e.filename ? `${e.filename.split('/').pop()}:${e.lineno}` : undefined }));
+  // the source of an error in the page itself is the page's address
+  addEventListener('error', (e) => log('error', { message: String(e.message || e.error || 'error').slice(0, 300), source: e.filename ? `${withoutName(e.filename).split('/').pop()}:${e.lineno}` : undefined }));
   addEventListener('unhandledrejection', (e) => log('error', { message: String(e.reason?.message || e.reason || 'rejection').slice(0, 300) }));
   return log;
 }

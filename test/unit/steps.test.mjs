@@ -59,7 +59,7 @@ async function room() {
 }
 const numbers = (steps) => steps.map((s) => s.n);
 const upTo = (n) => Array.from({ length: n }, (_, i) => i + 1);
-const state = (o) => ({ name: 'a.obj', on: null, relation: null, pos: [1, 0, 0], rot: [0, 0, 0], scale: 1, visible: true, ...o });
+const state = (o) => ({ name: 'a.obj', on: null, relation: null, pos: [1, 0, 0], rot: [0, 0, 0], scale: 1, visible: true, timeLayers: null, perspectives: null, ...o });
 
 test('each change of the room is one numbered step with the state before and after, and its answer names the step', async () => {
   const r = await room();

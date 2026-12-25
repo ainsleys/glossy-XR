@@ -5,7 +5,7 @@
 // client when it connects. Since then:
 //   - audio and models live on disk as files, metadata in SQLite (node:sqlite)
 //   - a project owns one model (GLB/glTF, PLY, PCD, OBJ, splat) and its annotations
-//   - every annotation carries author, timestamp, spatial anchor, layer and an
+//   - every annotation carries author, timestamp, spatial anchor, stage and an
 //     optional temporal reference (period), so a set can be filtered, reviewed
 //     and exported without the viewer; a reply carries its parent; a clip made
 //     in interview mode carries the question it answers; the author's head pose
@@ -30,10 +30,13 @@ import { parseNearObjects } from '../shared/name-words.js';
 import { carry, isPlaced } from '../shared/transform.js';
 import { applyWords } from './words.js';
 import { parseMeta, StepError } from './steps.js';
+import { LayerError, parseGroup, parsePeriod } from './layers.js';
 import { createModelFiles, gatherGltf } from './models.js';
+import { createProjectFiles } from './project-files.js';
 import { unclearReason } from '../shared/text.js';
 import { toEdm } from './edm.js';
 import { createOriginCheck, parseOrigins } from './origin.js';
+import { createVoiceFree, namesInAddresses, FORMS } from './voice-free.js';
 import { checkProposals, reviewOf, statsOf, labelOf, createCutter } from './proposals.js';
 import { fillGaps } from '../shared/hands-fill.js';
 
@@ -67,6 +70,7 @@ function queueTranscription(record) {
   if (!transcriber.enabled) return;
   const file = path.join(AUDIO_DIR, path.basename(record.audioUrl));
   const project = db.projects.get(record.project);
+  if (!project) return;                                      // deleted, and its files are not all deleted yet
   // language: the clip's own setting, else the project's, else the backend detects
   const language = record.language || project?.language || undefined;
   const allowCloud = () => {
@@ -77,7 +81,7 @@ function queueTranscription(record) {
   const names = (record.nearObjects || []).map((o) => o?.objectId).filter(Boolean);
   transcriber.enqueue(record.id, file, { language, allowCloud, names }, (err, result) => {
     const cur = db.annotations.get(record.project, record.id);
-    if (!cur) return;                                        // deleted while queued
+    if (!cur || !db.projects.get(record.project)) return;    // deleted while queued, the note or its project
     const unclear = err ? null : unclearReason(result.text);      // the model looped, or transcribed silence as a subtitle credit: keep the raw text in meta, store no transcript
     const cloud = result?.cloud ? { cloud: result.cloud } : {};      // the local text was rejected and the clip was sent to the cloud backend (with `error` if that failed)
     const updated = err
@@ -118,18 +122,6 @@ const LANG_RE = /^[a-z]{2,3}$/;             // Whisper takes bare ISO codes (tr,
 const MAX_POSE_SAMPLES = 6000;                  // 10 Hz for ten minutes
 const MAX_HAND_FRAMES = 2400;                   // 20 Hz for two minutes
 const MAX_HAND_JOINTS = 25;                     // WebXR hand joints
-
-/** Temporal reference: { from, to, label } with free-form strings (years, dates, "always"); null clears it. */
-function parsePeriod(v) {
-  if (v === undefined) return undefined;
-  if (v === null || v === '' || v === 'null') return null;
-  const o = typeof v === 'string' ? JSON.parse(v) : v;
-  if (!o || typeof o !== 'object') throw new Error('period must be an object');
-  const str = (k) => (o[k] === undefined || o[k] === null ? undefined : String(o[k]).trim().slice(0, 60) || undefined);
-  const out = { from: str('from'), to: str('to'), label: str('label') };
-  if (!out.from && !out.to && !out.label) return null;
-  return out;
-}
 
 /** Links: up to 20 attachments, each { kind: image|document|url, asset?: project asset id, url?, title? }. */
 function parseLinks(v) {
@@ -191,6 +183,28 @@ function parseLevels(v) {
   return { mean: r3(o.mean), peak: r3(o.peak), floor: o.floor === null || o.floor === undefined ? null : r3(o.floor) };
 }
 
+/** The length of a clip as whole milliseconds; null when none was sent that makes sense. */
+const wholeMs = (v) => { const ms = typeof v === 'string' ? Math.round(Number(v)) : 0; return Number.isSafeInteger(ms) && ms > 0 ? ms : null; };
+/**
+ * A note's stage: a free label (draft, review), `default` when it is empty. It was called `layer` before, and a request may
+ * still say that. undefined when a change has neither; one that says two different things is refused.
+ */
+function stageOf(body) {
+  const [stage, layer] = [body?.stage, body?.layer].map((v) => (v === undefined ? undefined : String(v ?? '').trim().slice(0, 120) || 'default'));
+  if (stage !== undefined && layer !== undefined && stage !== layer) throw new Error('stage and layer are two names of one field: send one of them');
+  return stage ?? layer;
+}
+
+/** The stage of a note that arrives. A recording is not lost for a label: what cannot be read counts as empty, and of two different words `stage` is taken. `say` is told about both. */
+function stageOfNew(body, say) {
+  const [stage, layer] = ['stage', 'layer'].map((k) => {
+    if (body[k] !== undefined && typeof body[k] !== 'string') say(`${k}: it is no text`);
+    return typeof body[k] === 'string' ? body[k].trim().slice(0, 120) : '';
+  });
+  if (stage && layer && stage !== layer) say(`stage and layer differ: ${JSON.stringify(stage)} is taken, ${JSON.stringify(layer)} is not`);
+  return stage || layer || 'default';
+}
+
 function validateAnnotation(body, projectId) {
   const errors = [];
   const num = (v) => (v === undefined || v === null || v === '' ? NaN : Number(v));
@@ -198,7 +212,8 @@ function validateAnnotation(body, projectId) {
   if ([x, y, z].some(Number.isNaN)) errors.push('anchor x/y/z must be numbers');
   const author = String(body.author || '').trim().slice(0, 120);
   if (!author) errors.push('author is required');
-  const layer = String(body.layer || '').trim().slice(0, 120) || 'default';
+  const say = (why) => console.warn(`annotation in project ${projectId}: ${why}`);   // a part that cannot be used is left out and told here: it must not cost the recording
+  const stage = stageOfNew(body, say);
   const objectId = body.objectId ? String(body.objectId).slice(0, 200) : undefined;
   const onAsset = (id) => (typeof id === 'string' && id && db.assets.getKept(projectId, id) ? id : null);   // the asset a point lies on, when the project has it; also a removed one, which may come back with its notes
   const assetId = onAsset(body.assetId);
@@ -209,14 +224,14 @@ function validateAnnotation(body, projectId) {
   let parent = body.parent ? String(body.parent).slice(0, 80) : null;
   if (parent) {
     const p = db.annotations.get(projectId, parent);
-    if (!p) { errors.push('parent annotation not found'); parent = null; }
+    if (!p) { say(`parent: there is no note ${JSON.stringify(parent)}, and the reply is saved as a note of its own`); parent = null; }   // erased while the reply was made
     else if (p.parent) parent = p.parent;
   }
   let period = null, pose = [];
-  try { period = parsePeriod(body.period) ?? null; } catch (e) { errors.push('period: ' + e.message); }
-  try { pose = parsePose(body.pose); } catch (e) { errors.push('pose: ' + e.message); }
+  try { period = parsePeriod(body.period) ?? null; } catch { say('period: it cannot be read, and the note is saved without one'); }
+  try { pose = parsePose(body.pose); } catch { say('pose: it cannot be read, and the note is saved without one'); }
   let hands = null;
-  try { hands = parseHands(body.hands); } catch (e) { errors.push('hands: ' + e.message); }
+  try { hands = parseHands(body.hands); } catch { say('hands: they cannot be read, and the note is saved without them'); }
   let levels = null;
   try { levels = parseLevels(body.levels); } catch (e) { console.warn(`annotation in project ${projectId}: levels ignored (${e.message})`); }   // a measurement, not the note: a bad value must not cost the recording
   // how a head note's object was chosen (cone: by the cone around the head ray), its size and whether it is background
@@ -238,7 +253,8 @@ function validateAnnotation(body, projectId) {
   const mode = body.mode === 'interview' ? 'interview' : 'walk';
   const language = body.language && LANG_RE.test(String(body.language)) ? String(body.language) : null;
   const poseSource = body.poseSource === 'xr' ? 'xr' : 'desktop';
-  return { errors, ...at, author, layer, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, levels, nearObjects, anchorBy, objectSize, objectBackground, assetId, prompt, mode, language };
+  const [timeLayers, perspectives] = [db.timeLayers, db.perspectives].map((g) => g.arriving(projectId, body[g.field], (why) => console.warn(`annotation in project ${projectId}: ${g.field}: ${why}`)));
+  return { errors, ...at, author, timeLayers, perspectives, stage, objectId, consent, cloudConsent, parent, period, pose, poseSource, hands, levels, nearObjects, anchorBy, objectSize, objectBackground, assetId, prompt, mode, language };
 }
 
 // ---- http ------------------------------------------------------------------
@@ -285,14 +301,17 @@ io.engine.use((req, res, next) => {
 });
 app.use((req, res, next) => { const why = refusal(req); if (why) res.status(403).json({ error: why }); else next(); });
 
-app.use('/audio', express.static(AUDIO_DIR, { maxAge: '1h' }));
-// max-age 0: a re-uploaded file keeps its name, so browsers must revalidate (the ETag changes) instead of showing yesterday's model for a day
 const modelFiles = createModelFiles({ dir: MODEL_DIR, assets: db.assets });
-app.use('/models', (req, res, next) => {
+const projectFiles = createProjectFiles({ dataDir: DATA_DIR, projects: db.projects, modelFiles });
+const unlessHeldBack = (held) => (req, res, next) => {
   let at; try { at = decodeURIComponent(req.path); } catch { return next(); }   // express.static answers a malformed address
-  if (modelFiles.heldBack(at)) return res.status(404).end();
+  if (held(at)) return res.status(404).end();
   next();
-});
+};
+app.use('/audio', unlessHeldBack((at) => projectFiles.heldBack('audio', at)));
+app.use('/audio', express.static(AUDIO_DIR, { maxAge: '1h' }));
+app.use('/models', unlessHeldBack((at) => modelFiles.heldBack(at) || projectFiles.heldBack('models', at)));
+// max-age 0: a re-uploaded file keeps its name, so browsers must revalidate (the ETag changes) instead of showing yesterday's model for a day
 app.use('/models', express.static(MODEL_DIR, { maxAge: 0, setHeaders: (res, p) => {
   if (p.endsWith('.gltf')) res.setHeader('Content-Type', 'model/gltf+json');
   if (p.endsWith('.glb')) res.setHeader('Content-Type', 'model/gltf-binary');
@@ -322,6 +341,7 @@ const modelUpload = multer({
     // A folder for each upload, so that two uploads with one file name do not share a file. The names inside stay as they
     // were, because a model names its sidecars by them.
     destination: (req, _file, cb) => {
+      if (!db.projects.get(req.params.id)) return cb(new Error('project not found'));   // deleted since the upload began: its folder is not made again
       req.uploadId ||= randomUUID().slice(0, 8);
       const dir = path.join(MODEL_DIR, req.params.id, req.uploadId);
       fs.mkdirSync(dir, { recursive: true });
@@ -339,6 +359,47 @@ const projectOr404 = (req, res, next) => {
   if (!req.project) return res.status(404).json({ error: 'project not found' });
   next();
 };
+// For the routes that receive a body in pieces: the project may have been deleted while it came. The sound that was stored
+// meanwhile is deleted again. Between this check and the end of the route nothing may wait before the row is written.
+const stillThere = async (req, res, next) => {
+  if (db.projects.get(req.params.id)) return next();
+  if (req.file) await fsp.rm(req.file.path, { force: true }).catch((e) => console.warn(`audio: ${req.file.filename} is not deleted (${e.message})`));
+  res.status(404).json({ error: 'project not found' });
+};
+
+// `?voice=0` asks for the voice-free form, `?voice=0&movement=0` for the one that also has no movement of a body
+// (server/voice-free.js). An address without that form refuses, so that nobody takes a fuller form for it.
+const VOICE_FREE_AT = /^\/(export|projects\/[^/]+\/(export|events|sessions|chat|steps|steps\.jsonl|traces(\/[^/]+)?|proposals\/labels))\/?$/i;
+const TRACES_AT = /\/traces(\/|$)/i;                                            // nothing but movement
+app.use('/api', (req, res, next) => {
+  const { voice, movement } = req.query, no = (error) => res.status(400).json({ error });
+  const near = Object.keys(req.query).find((k) => !['voice', 'movement'].includes(k) && ['voice', 'movement'].includes(k.toLowerCase().replace(/[^a-z]/g, '')));
+  if (near) return no(`${near} is not understood: write voice=0 or voice=0&movement=0`);   // else the full form would go out without a word
+  if (voice === undefined && movement === undefined) return next();
+  if (movement !== undefined && movement !== '0') return no('movement must be 0, for the form without the movement of head and hands, or be left out');
+  if (voice === undefined) return no('movement=0 needs voice=0 beside it: there is no form with the voice and without the movement');
+  if (voice !== '0') return no('voice must be 0, for the form without the voice, or be left out');
+  if (req.method !== 'GET' || !VOICE_FREE_AT.test(req.path)) return no('this address has no voice-free form');
+  if (movement === '0' && TRACES_AT.test(req.path)) return no('a trace is the movement of a body: there is no form without it');
+  next();
+});
+/** The form a request asks for, and the query that asks for it; null when it asks for all. */
+const formOf = (req) => (req.query.voice !== '0' ? null : req.query.movement === '0' ? { name: FORMS.movement, query: '?voice=0&movement=0' } : { name: FORMS.voice, query: '?voice=0' });
+/** The voice-free form for one project or for several in one file; null when the request does not ask for it. */
+function voiceFreeOf(req, ...projectIds) {
+  if (!formOf(req)) return null;
+  const notes = projectIds.flatMap((id) => db.annotations.list(id));
+  const reviewers = projectIds.flatMap((id) => db.proposals.list(id).flatMap((p) => [p.blindReview?.by, p.review?.by]));
+  const inAddresses = projectIds.flatMap((id) => namesInAddresses(db.events.sessions(id)));
+  const recordings = [...notes.map((n) => n.audioUrl), ...projectIds.flatMap((id) => [...db.chat.list(id, { limit: -1 }).map((m) => m.audioUrl), ...db.proposals.files(id).flatMap((f) => [f.audio].flat().map((a) => a.file))])];
+  return createVoiceFree({ notes, recordings, steps: projectIds.flatMap((id) => db.steps.list(id).steps), erased: projectIds.flatMap((id) => db.events.erasedNotes(id)), others: [...reviewers, ...inAddresses], assets: projectIds.flatMap((id) => db.assets.all(id)), pastTies: projectIds.flatMap((id) => db.assets.pastTies(id)), sessionOf: (n) => db.events.sessionOfNote(n.project, n.id), still: req.query.movement === '0' });
+}
+/** What a voice-free file says at its head: the first keys of a JSON file, the first line of JSON lines. */
+const voiceFreeHead = (req, what, projectId) => ({ form: formOf(req).name, schema: `glossy-xr/${what}/${formOf(req).name}/${['project', 'all'].includes(what) ? '0.2' : '0.1'}`, exportedAt: new Date().toISOString(), ...(projectId ? { project: projectId } : {}) });
+const jsonLines = (list) => list.map((l) => JSON.stringify(l) + '\n').join('');
+
+/** After a wait: whether the project was deleted meanwhile. The answer is then 404, given here, and whatever was read before the wait is not sent. */
+const goneMeanwhile = (req, res) => !db.projects.get(req.params.id) && !!res.status(404).json({ error: 'project not found' });
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, projects: db.projects.list().length, transcription: transcriber.info() }));
 app.get('/api/model-types', (_req, res) => res.json(MODEL_TYPES));
@@ -391,18 +452,15 @@ function sanitizeScript(sc) {
   return { ...sc, questions };
 }
 app.delete('/api/projects/:id', projectOr404, async (req, res) => {
-  for (const a of db.annotations.list(req.params.id)) await fsp.unlink(path.join(AUDIO_DIR, path.basename(a.audioUrl))).catch(() => {});
-  await fsp.rm(path.join(MODEL_DIR, req.params.id), { recursive: true, force: true });
-  await fsp.rm(path.join(DATA_DIR, 'session-audio', req.params.id), { recursive: true, force: true });   // the session recordings are the visitor's voice, like the clips
-  await cutter.remove(req.params.id);
-  db.projects.remove(req.params.id);
+  db.projects.markDeleted(req.params.id);                          // first, so that nothing new is stored while the files go
   io.emit('project:deleted', { id: req.params.id });
-  res.status(204).end();
+  if (await projectFiles.finish([req.params.id])) return res.status(204).end();
+  res.status(500).json({ error: 'the project is deleted, but not yet all of its files: the server tries again within the hour' });
 });
 
 // assets: a project holds any number (meshes, clouds, splats, images, video), each with its own transform
 // upload: field "model" (the main file) plus optional sidecar files in "files" and an optional "transform" (JSON text)
-app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: 'model', maxCount: 1 }, { name: 'files', maxCount: 50 }]), (req, res) => {
+app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: 'model', maxCount: 1 }, { name: 'files', maxCount: 50 }]), stillThere, (req, res) => {
   const main = req.files?.model?.[0];
   const refuse = (error) => {                                      // a refused upload leaves no file
     if (req.uploadId) modelFiles.dropUpload(req.params.id, req.uploadId);
@@ -420,7 +478,8 @@ app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: '
     transform = sanitizeTransform(transform);
   }
   let meta;
-  try { meta = parseMeta(req.body?.step); } catch (e) { return refuse(e.message); }
+  let lists, noteId;
+  try { meta = parseMeta(req.body?.step); lists = listsOf(req); noteId = noteIdOf(req); } catch (e) { return refuse(e.message); }
   const name = (typeof req.body?.name === 'string' && req.body.name.trim().slice(0, 120)) || main.originalname;
   const sent = [main, ...(req.files?.files || [])], names = sent.map((f) => f.filename);
   const twice = names.find((n, i) => names.findIndex((m) => m.toLowerCase() === n.toLowerCase()) !== i);   // the second took the place of the first
@@ -440,7 +499,7 @@ app.post('/api/projects/:id/assets', projectOr404, modelUpload.fields([{ name: '
       (_m, key, opts, file) => `${key}${opts || ' '}${safeName(file.trim().split(/[\\/]/).pop())}`);
     fs.writeFileSync(f.path, mtl);
   }
-  const { asset, step } = db.steps.add(req.params.id, { url: `/models/${req.params.id}/${req.uploadId}/${main.filename}`, type, name, transform, options }, meta);
+  const { asset, step } = db.steps.add(req.params.id, { url: `/models/${req.params.id}/${req.uploadId}/${main.filename}`, type, name, transform, options, ...lists, noteId }, meta);
   sendChange(req.params.id, step);
   res.status(201).json({ ...asset, step: brief(step), ...(files ? { files } : {}) });
 });
@@ -455,6 +514,8 @@ app.patch('/api/projects/:id/assets/:aid', projectOr404, (req, res) => {
   }
   if (req.body?.options !== undefined && typeof req.body.options === 'object') patch.options = req.body.options;
   if (req.body?.visible !== undefined) patch.visible = !!req.body.visible;
+  Object.assign(patch, listsOf(req));
+  if (req.body?.noteId !== undefined) patch.noteId = noteIdOf(req);
   if (req.body?.sort !== undefined) patch.sort = Number(req.body.sort) || 0;
   if (req.body?.ifUnplaced === true && !Object.keys(patch).length) {     // nothing to change, so nobody is told and no step is written
     const cur = db.assets.get(req.params.id, req.params.aid);
@@ -473,9 +534,10 @@ app.delete('/api/projects/:id/assets/:aid', projectOr404, async (req, res) => {
   if (purge) await modelFiles.finish([done.asset]);
   res.json({ step: brief(done.step) });
 });
-/** What was removed is kept for a day (server/steps.js). Looked at now, and then every hour. */
+/** What was removed is kept for a day (server/steps.js), and a deletion may be unfinished. Looked at now, and then every hour. */
 async function clearOld() {
   try { db.steps.clearOld(); } catch (e) { console.warn(`models: ${e.message}`); }
+  await projectFiles.finish();
   await modelFiles.finish();                                       // also what an earlier run, or a server that was stopped, did not finish
 }
 clearOld();
@@ -496,7 +558,8 @@ function sendChange(projectId, step, notes = []) {
 app.get('/api/projects/:id/steps', projectOr404, (req, res) => {
   const given = req.query.after ?? '0', after = Number(given);
   if (typeof given !== 'string' || !/^\d{1,15}$/.test(given)) return res.status(400).json({ error: 'after must be the number of a step' });
-  res.json(db.steps.list(req.params.id, after));
+  const { steps, last } = db.steps.list(req.params.id, after), vf = voiceFreeOf(req, req.params.id);
+  res.json(vf ? { ...voiceFreeHead(req, 'steps', req.params.id), steps: steps.map(vf.step), last } : { steps, last });
 });
 app.post('/api/projects/:id/steps', projectOr404, async (req, res) => {
   const { step, cleared } = db.steps.post(req.params.id, req.body);
@@ -518,8 +581,48 @@ app.post('/api/projects/:id/steps/:n/drawn', projectOr404, (req, res) => {   // 
 app.get('/api/projects/:id/steps.jsonl', projectOr404, (req, res) => {
   const lines = db.steps.session(req.params.id, req.query.session ? String(req.query.session) : undefined);
   if (!lines) return res.status(404).json({ error: req.query.session ? 'no header names this session' : 'no header was posted' });
-  res.type('application/x-ndjson').send(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  // The first line is the session's header. `form` is the server's word: one that a program put into a header is not given out as if it were.
+  const vf = voiceFreeOf(req, req.params.id), own = ({ form, ...h }) => (form === undefined ? h : { ...h, form_as_sent: form });
+  res.type('application/x-ndjson').send(jsonLines(lines.map(({ header, line }, i) => (!header ? (vf ? vf.step(line) : line) : vf ? { ...(i ? {} : { form: formOf(req).name }), ...vf.header(line) } : own(line)))));
 });
+
+/** The note that an asset is tied to, as a request says it, checked: undefined when nothing was sent, null for none. A form has only texts, so there an empty one and `null` are none. */
+function noteIdOf(req) {
+  const sent = req.body?.noteId, v = req.is('multipart/form-data') && ['', 'null'].includes(sent) ? null : sent;
+  if (v === undefined || v === null) return v;
+  if (typeof v !== 'string' || !db.annotations.get(req.params.id, v)) throw new LayerError('noteId must be the id of a note of this project, or null');
+  return v;
+}
+// time layers and perspectives (server/layers.js). The address of a single one is lasting: the EDM file names it by that.
+function groupRoutes(at, groups) {
+  const key = groups.field;
+  const tell = (projectId) => io.to(projectId).emit(`${key}:updated`, { project: projectId, [key]: groups.list(projectId) });   // the whole list, in its order
+  const missing = (res) => res.status(404).json({ error: `${groups.word} not found` });
+  app.get(at, projectOr404, (req, res) => res.json(groups.list(req.params.id)));
+  app.post(at, projectOr404, (req, res) => {
+    const g = groups.create(req.params.id, parseGroup(key, req.body, { whole: true }));
+    tell(req.params.id);
+    res.status(201).json(g);
+  });
+  app.get(`${at}/:gid`, projectOr404, (req, res) => { const g = groups.get(req.params.id, req.params.gid); if (g) res.json(g); else missing(res); });
+  app.patch(`${at}/:gid`, projectOr404, (req, res) => {
+    const g = groups.update(req.params.id, req.params.gid, parseGroup(key, req.body));
+    if (!g) return missing(res);
+    tell(req.params.id);
+    res.json(g);
+  });
+  app.delete(`${at}/:gid`, projectOr404, (req, res) => {
+    const done = groups.remove(req.params.id, req.params.gid);
+    if (!done) return missing(res);
+    if (!done.deleted) return res.status(409).json({ error: `this ${groups.word} is in use: take it off the notes and assets that belong to it first (removedAssets are out of the room and kept for a while)`, ...done.uses });
+    tell(req.params.id);
+    res.status(204).end();
+  });
+}
+/** The lists of time layers and perspectives that a request sent for a note or an asset, checked. A list that was not sent has no key. */
+const listsOf = (req) => Object.fromEntries([db.timeLayers, db.perspectives].map((g) => [g.field, g.asked(req.params.id, req.body?.[g.field])]).filter(([, ids]) => ids !== undefined));
+groupRoutes('/api/projects/:id/time-layers', db.timeLayers);
+groupRoutes('/api/projects/:id/perspectives', db.perspectives);
 
 function sanitizeTransform(t) {
   if (!t || typeof t !== 'object' || Object.keys(t).length === 0) return {};   // {} means "not set yet": client auto-fits on first load
@@ -535,7 +638,7 @@ function sanitizeTransform(t) {
 // annotations (scoped to a project)
 app.get('/api/projects/:id/annotations', projectOr404, (req, res) => res.json(db.annotations.list(req.params.id)));
 
-app.post('/api/projects/:id/annotations', projectOr404, audioUpload.single('audio'), async (req, res) => {
+app.post('/api/projects/:id/annotations', projectOr404, audioUpload.single('audio'), stillThere, async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'audio file is required' });
   const v = validateAnnotation(req.body, req.params.id);
   if (v.errors.length) {
@@ -544,11 +647,11 @@ app.post('/api/projects/:id/annotations', projectOr404, audioUpload.single('audi
   }
   const record = db.annotations.create(req.params.id, {
     id: path.parse(req.file.filename).name,
-    author: v.author, x: v.x, y: v.y, z: v.z, objectId: v.objectId, layer: v.layer,
-    audioUrl: `/audio/${req.file.filename}`, durationMs: Number(req.body.durationMs) || null, consent: true,
+    author: v.author, x: v.x, y: v.y, z: v.z, objectId: v.objectId, stage: v.stage,
+    audioUrl: `/audio/${req.file.filename}`, durationMs: wholeMs(req.body.durationMs), consent: true,
     cloudConsent: v.cloudConsent && req.project.cloudFallback === true,   // a project switched on later never applies to this clip
     transcriptStatus: transcriber.enabled ? 'pending' : 'skipped',
-    parent: v.parent, period: v.period, pose: v.pose, poseSource: v.poseSource, hands: v.hands, levels: v.levels, nearObjects: v.nearObjects, anchorBy: v.anchorBy, objectSize: v.objectSize, objectBackground: v.objectBackground, assetId: v.assetId, prompt: v.prompt, mode: v.mode, language: v.language,
+    parent: v.parent, period: v.period, pose: v.pose, poseSource: v.poseSource, hands: v.hands, levels: v.levels, nearObjects: v.nearObjects, anchorBy: v.anchorBy, objectSize: v.objectSize, objectBackground: v.objectBackground, assetId: v.assetId, timeLayers: v.timeLayers, perspectives: v.perspectives, prompt: v.prompt, mode: v.mode, language: v.language,
   });
   io.to(req.params.id).emit('annotation:new', record);     // the record we just saved, to everyone in the project
   if (record.parent) io.to(req.params.id).emit('annotation:updated', db.annotations.get(req.params.id, record.parent));   // its reply count moved
@@ -556,14 +659,15 @@ app.post('/api/projects/:id/annotations', projectOr404, audioUpload.single('audi
   queueTranscription(record);
 });
 
-// edit the fields a reviewer may change after the fact: layer, period (temporal reference), consent, links (photos and documents attached to the clip), language (for the next transcription)
+// edit the fields a reviewer may change after the fact: stage, period (temporal reference), consent, links (photos and documents attached to the clip), language (for the next transcription), timeLayers, perspectives
 app.patch('/api/projects/:id/annotations/:aid', projectOr404, (req, res) => {
   const patch = {};
-  if (req.body?.layer !== undefined) patch.layer = String(req.body.layer).trim().slice(0, 120) || 'default';
+  try { patch.stage = stageOf(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }
   if (req.body?.consent !== undefined) patch.consent = !!req.body.consent;
   try { if (req.body?.period !== undefined) patch.period = parsePeriod(req.body.period); } catch (e) { return res.status(400).json({ error: 'period: ' + e.message }); }
   try { if (req.body?.links !== undefined) patch.links = parseLinks(req.body.links); } catch (e) { return res.status(400).json({ error: 'links: ' + e.message }); }
   if (req.body?.language !== undefined) patch.language = req.body.language && LANG_RE.test(String(req.body.language)) ? String(req.body.language) : null;
+  Object.assign(patch, listsOf(req));
   const a = db.annotations.update(req.params.id, req.params.aid, patch);
   if (!a) return res.status(404).end();
   io.to(req.params.id).emit('annotation:updated', a);
@@ -592,8 +696,12 @@ app.delete('/api/projects/:id/annotations/:aid', projectOr404, async (req, res) 
   if (!gone) return res.status(404).end();
   await fsp.unlink(path.join(AUDIO_DIR, path.basename(gone.audioUrl))).catch(() => {});
   io.to(req.params.id).emit('annotation:deleted', { id: gone.id });
-  for (const cid of gone.detached) io.to(req.params.id).emit('annotation:updated', db.annotations.get(req.params.id, cid));   // now roots
-  if (gone.parent) { const p = db.annotations.get(req.params.id, gone.parent); if (p) io.to(req.params.id).emit('annotation:updated', p); }   // one reply fewer
+  const left = db.projects.get(req.params.id);                     // the project, and each note below, may be gone since the file was waited for
+  if (left && gone.untied) io.emit('project:updated', left);
+  for (const id of left ? [...gone.detached, gone.parent] : []) {  // the replies are roots now, and the parent has one reply fewer
+    const a = id && db.annotations.get(req.params.id, id);
+    if (a) io.to(req.params.id).emit('annotation:updated', a);
+  }
   res.status(204).end();
 });
 
@@ -639,11 +747,17 @@ app.post('/api/projects/:id/traces', projectOr404, (req, res) => {
 app.get('/api/projects/:id/traces', projectOr404, (req, res) => {
   const dir = path.join(TRACE_DIR, req.params.id);
   if (!fs.existsSync(dir)) return res.json([]);
-  res.json(fs.readdirSync(dir).filter((f) => f.endsWith('.ndjson')).map((f) => { const st = fs.statSync(path.join(dir, f)); return { session: f.replace(/\.ndjson$/, ''), bytes: st.size, modified: st.mtime.toISOString() }; }));
+  const vf = voiceFreeOf(req, req.params.id), list = fs.readdirSync(dir).filter((f) => f.endsWith('.ndjson')).map((f) => { const st = fs.statSync(path.join(dir, f)); return { session: f.replace(/\.ndjson$/, ''), bytes: st.size, modified: st.mtime.toISOString() }; });
+  res.json(vf ? list.map((t) => ({ ...t, session: vf.ident(t.session) })) : list);
 });
 app.get('/api/projects/:id/traces/:session', projectOr404, (req, res) => {
   const file = path.join(TRACE_DIR, req.params.id, `${String(req.params.session).replace(/[^a-z0-9-]/gi, '').slice(0, 40)}.ndjson`);
   if (!fs.existsSync(file)) return res.status(404).json({ error: 'no trace for that session' });
+  const vf = voiceFreeOf(req, req.params.id);
+  if (vf) {                                                          // the frames are stored as sent, so each is read; what the page writes comes out as it is
+    const frames = fs.readFileSync(file, 'utf8').split('\n').flatMap((l) => { try { return l ? [vf.frame(JSON.parse(l))] : []; } catch { return []; } });
+    return res.type('application/x-ndjson').send(jsonLines(frames));
+  }
   res.type('application/x-ndjson').sendFile(path.resolve(file), { dotfiles: 'allow' });   // as the session-audio route: GLOSSY_DATA may be relative or under a dot directory
 });
 
@@ -655,7 +769,7 @@ const SESSION_DIR = path.join(DATA_DIR, 'session-audio');
 const sessionName = (s) => String(s).replace(/[^a-z0-9-]/gi, '').slice(0, 40);
 const SESSION_PART_MAX = 512 * 1024 * 1024;   // one part: about 24 hours of speech at the usual 48 kbit/s
 const readSessionMeta = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };   // missing or unreadable: as if the part had not begun
-app.post('/api/projects/:id/session-audio/:session', projectOr404, express.raw({ type: () => true, limit: '8mb' }), (req, res) => {
+app.post('/api/projects/:id/session-audio/:session', projectOr404, express.raw({ type: () => true, limit: '8mb' }), stillThere, (req, res) => {
   const session = sessionName(req.params.session), part = Number(req.query.part) | 0, seq = Number(req.query.seq) | 0;
   if (!session || !Buffer.isBuffer(req.body) || !req.body.length || part < 0 || seq < 0) return res.status(400).json({ error: 'a session, a part, a seq and a body are required' });
   const dir = path.join(SESSION_DIR, req.params.id); fs.mkdirSync(dir, { recursive: true });
@@ -692,7 +806,7 @@ app.get('/api/projects/:id/session-audio/:file', projectOr404, (req, res) => {
 // of speech it was, which object it is about). The server keeps each as it was loaded, beside what a person at the
 // review page did with it (server/proposals.js). `clip` on a record says where its sound is, cut from the session
 // recording; it is null when the recording is not here.
-const cutter = createCutter({ sessionDir: SESSION_DIR, cutDir: path.join(DATA_DIR, 'proposal-audio') });
+const cutter = createCutter({ sessionDir: SESSION_DIR, cutDir: path.join(DATA_DIR, 'proposal-audio'), exists: (id) => !!db.projects.get(id) });
 const withClip = async (p) => ({ ...p, clip: await cutter.clip(p) });
 const listProposals = (projectId, query) => Promise.all(db.proposals.list(projectId, query).map(withClip));
 app.post('/api/projects/:id/proposals', projectOr404, (req, res) => {
@@ -703,11 +817,16 @@ app.post('/api/projects/:id/proposals', projectOr404, (req, res) => {
   io.to(req.params.id).emit('proposals:loaded', { project: req.params.id, session: req.body.session });   // one message for the file; a page reads the list again
   res.status(201).json(Object.fromEntries(Object.entries(ids).map(([k, v]) => [k, v.length])));   // added, replaced, kept, removed, strays
 });
-app.get('/api/projects/:id/proposals', projectOr404, async (req, res) => res.json(await listProposals(req.params.id, { session: req.query.session, state: req.query.state })));
+app.get('/api/projects/:id/proposals', projectOr404, async (req, res) => {
+  const list = await listProposals(req.params.id, { session: req.query.session, state: req.query.state });
+  if (!goneMeanwhile(req, res)) res.json(list);
+});
 app.get('/api/projects/:id/proposals/stats', projectOr404, (req, res) => res.json(statsOf(db.proposals.list(req.params.id))));
 app.get('/api/projects/:id/proposals/files', projectOr404, (req, res) => res.json(db.proposals.files(req.params.id)));   // what each file says once: its objects, the stretches left out, what made it
 app.get('/api/projects/:id/proposals/labels', projectOr404, (req, res) => {
-  res.type('application/x-ndjson').send(db.proposals.list(req.params.id).filter((p) => p.review || p.blindReview).map((p) => JSON.stringify(labelOf(p)) + '\n').join(''));
+  const list = db.proposals.list(req.params.id), vf = voiceFreeOf(req, req.params.id), open = vf ? vf.openProposals(list) : list;
+  const labels = open.filter((p) => p.review || p.blindReview).map(labelOf);
+  res.type('application/x-ndjson').send(jsonLines(vf ? [{ ...voiceFreeHead(req, 'labels', req.params.id), proposalsWithheld: list.length - open.length }, ...labels.map(vf.label)] : labels));
 });
 app.get('/api/projects/:id/proposals/:pid/audio', projectOr404, async (req, res) => {
   const p = db.proposals.get(req.params.id, req.params.pid);
@@ -721,10 +840,14 @@ app.patch('/api/projects/:id/proposals/:pid', projectOr404, async (req, res) => 
   const cur = db.proposals.get(req.params.id, req.params.pid);
   if (!cur) return res.status(404).json({ error: 'proposal not found' });
   if (typeof req.body?.rev !== 'number') return res.status(400).json({ error: 'rev is missing: send the rev of the proposal as you read it' });
-  if (req.body.rev !== cur.rev) return res.status(409).json({ error: 'the proposal changed or was reviewed elsewhere', current: await withClip(cur) });
+  if (req.body.rev !== cur.rev) {
+    const current = await withClip(cur);
+    return goneMeanwhile(req, res) || res.status(409).json({ error: 'the proposal changed or was reviewed elsewhere', current });
+  }
   const { error, ...next } = reviewOf(cur, req.body, db.proposals.objects(req.params.id, cur.session));
   if (error) return res.status(400).json({ error });
   const p = await withClip(db.proposals.setReview(req.params.id, cur.id, next));
+  if (goneMeanwhile(req, res)) return;
   io.to(req.params.id).emit('proposal:updated', p);
   res.json(p);
 });
@@ -745,10 +868,14 @@ async function speakRow(projectId, row) {
   }
   try {
     const file = await speaker.speak(row.text.slice(0, SPEECH_MAX_CHARS));
+    if (!db.projects.get(projectId)) return await fsp.rm(path.join(AUDIO_DIR, file), { force: true });   // deleted while the sound was made
     io.to(projectId).emit('chat', db.chat.setAudio(row.id, { audioUrl: `/audio/${file}` }));
   } catch (e) { console.warn(`speech: chat ${row.id}: ${e.message}`); }
 }
-app.get('/api/projects/:id/chat', projectOr404, (req, res) => res.json(db.chat.list(req.params.id, { after: Number(req.query.after) || 0, limit: Math.min(500, Number(req.query.limit) || 100) })));
+app.get('/api/projects/:id/chat', projectOr404, (req, res) => {
+  const messages = db.chat.list(req.params.id, { after: Number(req.query.after) || 0, limit: Math.min(500, Number(req.query.limit) || 100) }), vf = voiceFreeOf(req, req.params.id);
+  res.json(vf ? { ...voiceFreeHead(req, 'chat', req.params.id), messages: messages.map(vf.message) } : messages);
+});
 app.post('/api/projects/:id/chat', projectOr404, (req, res) => {
   const text = String(req.body?.text || '').trim().slice(0, 2000);
   if (!text) return res.status(400).json({ error: 'text is required' });
@@ -757,7 +884,7 @@ app.post('/api/projects/:id/chat', projectOr404, (req, res) => {
   res.status(201).json(row);
   if (req.body?.speak === true && row.role === 'operator') speakRow(req.params.id, row);
 });
-app.post('/api/projects/:id/chat/audio', projectOr404, audioUpload.single('audio'), (req, res) => {
+app.post('/api/projects/:id/chat/audio', projectOr404, audioUpload.single('audio'), stillThere, (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'audio file is required' });
   // Where the voice began and its last sound, in page time. Times that make no sense are left out: they must not cost the message.
   const ms = (v) => (typeof v === 'string' && v.trim() && Number(v) >= 0 && Number.isFinite(Number(v)) ? Number(v) : null);
@@ -769,6 +896,7 @@ app.post('/api/projects/:id/chat/audio', projectOr404, audioUpload.single('audio
   if (!transcriber.enabled) return;
   const language = req.body?.language || db.projects.get(req.params.id)?.language || undefined;
   transcriber.enqueue(`chat-${row.id}`, req.file.path, { language }, (err, result) => {
+    if (!db.projects.get(req.params.id)) return;                   // deleted while queued
     const updated = db.chat.setText(row.id, err ? { text: '', status: 'failed' } : { text: result.text, status: 'done' });
     io.to(req.params.id).emit('chat', updated);
   });
@@ -787,14 +915,18 @@ app.post('/api/projects/:id/control', projectOr404, (req, res) => {
   io.to(req.params.id).emit('control', msg);
   res.status(202).json({ sent: n });
 });
-app.get('/api/projects/:id/sessions', projectOr404, (req, res) => res.json(db.events.sessions(req.params.id)));
+app.get('/api/projects/:id/sessions', projectOr404, (req, res) => {
+  const sessions = db.events.sessions(req.params.id, { strict: !!formOf(req) }), vf = voiceFreeOf(req, req.params.id);
+  res.json(vf ? { ...voiceFreeHead(req, 'sessions', req.params.id), sessions: sessions.map(vf.session) } : sessions);
+});
 app.get('/api/projects/:id/events', projectOr404, (req, res) => {
-  const events = db.events.list(req.params.id, { session: req.query.session ? String(req.query.session) : null, after: Number(req.query.after) || 0, limit: Math.min(50000, Number(req.query.limit) || 20000) });
+  const vf = voiceFreeOf(req, req.params.id), stored = db.events.list(req.params.id, { session: req.query.session ? String(req.query.session) : null, after: Number(req.query.after) || 0, limit: Math.min(50000, Number(req.query.limit) || 20000) });
+  const events = vf ? vf.events(stored) : stored, head = vf && voiceFreeHead(req, 'events', req.params.id);
   if (req.query.format === 'ndjson') {
-    res.setHeader('Content-Disposition', `attachment; filename="glossy-${req.params.id}-events.ndjson"`);
-    return res.type('application/x-ndjson').send(events.map((e) => JSON.stringify(e)).join('\n') + (events.length ? '\n' : ''));
+    res.setHeader('Content-Disposition', `attachment; filename="glossy-${req.params.id}-events${vf ? `.${formOf(req).name}` : ''}.ndjson"`);
+    return res.type('application/x-ndjson').send(jsonLines(vf ? [head, ...events] : events));
   }
-  res.json(events);
+  res.json(vf ? { ...head, events } : events);
 });
 
 // Export. Every contribution carries attribution (author), timestamp
@@ -803,33 +935,42 @@ app.get('/api/projects/:id/events', projectOr404, (req, res) => {
 // timestamps, the author's viewpoint over the clip with its source (headset
 // pose or desktop camera), the loudness of its voiced part (levels), parent
 // (for replies), prompt, mode and links (photos or documents a reviewer
-// attached to the clip).
-async function exportProject(p) {
-  const annotations = db.annotations.list(p.id);
+// attached to the clip). The voice-free form (`vf`) has no recording, no loudness and no withdrawn note, and codes for names;
+// one step further it has no pose and no hands either.
+async function exportProject(p, vf) {
+  const annotations = db.annotations.list(p.id), given = vf ? annotations.filter((a) => a.consent).map(vf.note) : annotations;
+  const proposals = await listProposals(p.id), open = vf ? vf.openProposals(proposals) : proposals;
   return {
-    project: p,
-    contributions: annotations.map((a) => ({
-      id: a.id, attribution: a.author, timestamp: a.createdAt, anchor: a.anchor, period: a.period,
-      parent: a.parent, mode: a.mode, prompt: a.prompt, layer: a.layer, consent: a.consent, cloudConsent: a.cloudConsent,
-      audio: a.audioUrl, durationMs: a.durationMs, language: a.transcription?.language || a.language || null,
-      transcript: a.transcript, words: a.transcription?.words || [], pose: a.pose, poseSource: a.poseSource, hands: a.hands || null, levels: a.levels, links: a.links || [],
+    ...(vf ? { withheldForConsent: annotations.length - given.length, proposalsWithheld: proposals.length - open.length } : {}),
+    project: vf ? vf.project(p) : p,
+    contributions: given.map((a) => ({
+      id: a.id, attribution: a.author, timestamp: a.createdAt, updatedAt: a.updatedAt, anchor: a.anchor, period: a.period, timeLayers: a.timeLayers, perspectives: a.perspectives,
+      parent: a.parent, mode: a.mode, prompt: a.prompt, stage: a.stage, consent: a.consent, cloudConsent: a.cloudConsent,
+      ...(vf ? {} : { audio: a.audioUrl }), durationMs: a.durationMs, language: a.transcription?.language || a.language || null,
+      transcript: a.transcript, words: a.transcription?.words || [], ...(a.pose ? { pose: a.pose, poseSource: a.poseSource, hands: a.hands || null } : {}), ...(vf ? {} : { levels: a.levels }), links: a.links || [],
     })),
-    proposals: await listProposals(p.id),
+    proposals: vf ? open.map(vf.proposal) : open,
   };
 }
 app.get('/api/projects/:id/export', projectOr404, async (req, res) => {
+  const vf = voiceFreeOf(req, req.params.id), name = `glossy-${req.params.id}${vf ? `.${formOf(req).name}` : ''}`;
   if (req.query.format === 'edm') {                            // the same contributions as EDM records in JSON-LD (server/edm.js)
     const base = process.env.GLOSSY_BASE_URL || `${req.protocol}://${req.get('host')}`;
-    const doc = toEdm(req.project, db.annotations.list(req.params.id), { base, provider: process.env.GLOSSY_PROVIDER || 'Glossy XR', rights: process.env.GLOSSY_RIGHTS || 'http://creativecommons.org/licenses/by/4.0/' });
-    res.setHeader('Content-Disposition', `attachment; filename="glossy-${req.params.id}.edm.jsonld"`);
+    const notes = db.annotations.list(req.params.id);
+    const doc = toEdm(vf ? vf.project(req.project) : req.project, vf ? notes.map(vf.note) : notes, { form: formOf(req)?.name, nativeQuery: formOf(req)?.query, base, provider: process.env.GLOSSY_PROVIDER || 'Glossy XR', rights: process.env.GLOSSY_RIGHTS || 'http://creativecommons.org/licenses/by/4.0/' });
+    res.setHeader('Content-Disposition', `attachment; filename="${name}.edm.jsonld"`);
     return res.type('application/ld+json').send(JSON.stringify(doc, null, 2));
   }
-  res.setHeader('Content-Disposition', `attachment; filename="glossy-${req.params.id}.json"`);
-  res.json({ exportedAt: new Date().toISOString(), schema: 'glossy-xr/project/0.4', ...await exportProject(req.project) });
+  const doc = await exportProject(req.project, vf);
+  if (goneMeanwhile(req, res)) return;
+  res.setHeader('Content-Disposition', `attachment; filename="${name}.json"`);
+  res.json({ ...(vf ? voiceFreeHead(req, 'project') : { exportedAt: new Date().toISOString(), schema: 'glossy-xr/project/0.5' }), ...doc });
 });
-app.get('/api/export', async (_req, res) => {
-  res.setHeader('Content-Disposition', 'attachment; filename="glossy-all.json"');
-  res.json({ exportedAt: new Date().toISOString(), schema: 'glossy-xr/all/0.4', projects: await Promise.all(db.projects.list().map(exportProject)) });
+app.get('/api/export', async (req, res) => {
+  const projects = db.projects.list(), vf = voiceFreeOf(req, ...projects.map((p) => p.id));
+  const docs = (await Promise.all(projects.map((p) => exportProject(p, vf)))).filter((_doc, i) => db.projects.get(projects[i].id));   // without those deleted meanwhile
+  res.setHeader('Content-Disposition', `attachment; filename="glossy-all${vf ? `.${formOf(req).name}` : ''}.json"`);
+  res.json({ ...(vf ? voiceFreeHead(req, 'all') : { exportedAt: new Date().toISOString(), schema: 'glossy-xr/all/0.5' }), projects: docs });
 });
 
 // Optional extensions: any server/ext-*.js beside this file (none in this repository) may add routes. A measurement
@@ -845,8 +986,9 @@ if (process.env.NODE_ENV === 'production') {
 }
 
 // multer and other errors as JSON
-app.use((err, _req, res, _next) => {
-  const code = err.code === 'LIMIT_FILE_SIZE' || err.type === 'entity.too.large' ? 413 : err instanceof StepError || err.type === 'entity.parse.failed' ? err.status : 500;
+app.use((err, req, res, _next) => {
+  if (req.project && !db.projects.get(req.project.id)) return res.status(404).json({ error: 'project not found' });   // it failed because the project was deleted meanwhile
+  const code = err.code === 'LIMIT_FILE_SIZE' || err.type === 'entity.too.large' ? 413 : err instanceof StepError || err instanceof LayerError || err.type === 'entity.parse.failed' ? err.status : 500;
   res.status(code).json({ error: err.message || 'server error' });
 });
 

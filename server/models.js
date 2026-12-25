@@ -63,6 +63,22 @@ export function createModelFiles({ dir, assets, rm = fsp.rm, warn = console.warn
         try { await finishAll(marked ?? assets.clearing()); } catch (e) { warn(`models: deleting is put off (${e.message})`); }
       }));
     },
+    /** Whether one of the addresses in `urls` names the file at [project, upload?, file], which is in lower case. */
+    usedBy: (at, urls) => urls.some((url) => { const own = placeOf(url); return !!own && own.map(low).join('/') === at.join('/'); }),
+    /**
+     * Deletes a project's folder. `live`: the addresses of the models of the projects that still exist. No upload gives a
+     * project a model in another one's folder; should a row say so all the same, that upload stays, or, when it is a file
+     * from before uploads had folders, all such files, because the files beside a model cannot be told apart.
+     */
+    async dropProject(project, live) {
+      const folder = path.join(dir, project), all = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 };
+      const used = live.map(placeOf).filter((own) => own && low(own[0]) === low(project));
+      if (!used.length) return rm(folder, all);
+      warn(`models: files of the deleted project ${project} stay, because another project uses them`);
+      for (const e of await fsp.readdir(folder, { withFileTypes: true }).catch(() => [])) {
+        if (!used.some((own) => (own.length === 3 ? low(own[1]) === low(e.name) : e.isFile()))) await rm(path.join(folder, e.name), all);
+      }
+    },
     /** Deletes the folder of an upload that was refused, and has no row. */
     dropUpload: (project, upload) => rm(path.join(dir, project, upload), { recursive: true, force: true }).catch((e) => warn(`models: a refused upload is not deleted (${e.message})`)),
   };

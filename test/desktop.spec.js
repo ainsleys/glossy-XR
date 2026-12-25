@@ -107,10 +107,10 @@ test('records, saves, plays back, and deletes an annotation', async ({ page, req
 
   // the export carries attribution, timestamp, spatial anchor and temporal reference on every contribution
   const exp = await exportProject(request, project.id);
-  expect(exp.schema).toBe('glossy-xr/project/0.4');
+  expect(exp.schema).toBe('glossy-xr/project/0.5');
   expect(exp.contributions).toHaveLength(1);
   const c = exp.contributions[0];
-  expect(c).toMatchObject({ id: a.id, attribution: 'Tester', timestamp: a.createdAt, anchor: a.anchor, period: null, mode: 'walk', parent: null });
+  expect(c).toMatchObject({ id: a.id, attribution: 'Tester', timestamp: a.createdAt, stage: 'default', anchor: a.anchor, period: null, mode: 'walk', parent: null });
   expect(c.words.length).toBe(done.transcription.words.length);
   expect(c.pose.length).toBe(a.pose.length);
   // the same contribution as an EDM record: provided CHO, audio web resource, aggregation
@@ -172,11 +172,13 @@ test('a reply is a clip anchored to another clip', async ({ page, request, brows
   await expect(page.locator('#annList .badge')).toHaveText(/1/);
   await expect(other.locator('#annList .badge')).toHaveText(/1/);           // the count reached the other client too
   await expect(other.locator('#annList li.reply')).toHaveCount(1);
-  // a reply to a missing parent is refused
+  // a reply whose parent is gone is kept, as a note of its own
   const clip = { audio: { name: 'c.webm', mimeType: 'audio/webm', buffer: Buffer.from('x') }, x: '0', y: '0', z: '0', author: 'x', consent: 'true' };
-  const bad = await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, parent: 'nope' } });
-  expect(bad.status()).toBe(400);
-  expect((await bad.json()).error).toMatch(/parent/);
+  const orphan = await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, parent: 'nope' } });
+  expect(orphan.status()).toBe(201);
+  const alone = await orphan.json();
+  expect(alone.parent).toBeNull();
+  expect((await request.delete(`${API}/api/projects/${project.id}/annotations/${alone.id}`)).status()).toBe(204);
   // a reply to a reply attaches to the original: one level deep
   const nested = await (await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, parent: reply.id } })).json();
   expect(nested.parent).toBe(first.id);
@@ -186,8 +188,10 @@ test('a reply is a clip anchored to another clip', async ({ page, request, brows
   expect((await request.delete(`${API}/api/projects/${project.id}/annotations/${nested.id}`)).status()).toBe(204);
   await expect(page.locator('#annList .badge')).toHaveText(/1/);
   await expect(other.locator('#annList .badge')).toHaveText(/1/);
-  // malformed pose and a bad language code are refused; a region-tagged project language is refused
-  expect((await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, pose: '[{"t":0,"p":[1,2],"q":[0,0,0,1]}]' } })).status()).toBe(400);
+  // a malformed pose costs the note its pose and not the recording; a region-tagged project language is refused
+  const unposed = await (await request.post(`${API}/api/projects/${project.id}/annotations`, { multipart: { ...clip, pose: '[{"t":0,"p":[1,2],"q":[0,0,0,1]}]' } })).json();
+  expect(unposed.pose).toEqual([]);
+  expect((await request.delete(`${API}/api/projects/${project.id}/annotations/${unposed.id}`)).status()).toBe(204);
   expect((await request.patch(`${API}/api/projects/${project.id}`, { data: { language: 'tr-TR' } })).status()).toBe(400);
   // erasing the parent keeps the reply, detached as a root at its own anchor
   expect((await request.delete(`${API}/api/projects/${project.id}/annotations/${first.id}`)).status()).toBe(204);
@@ -198,10 +202,80 @@ test('a reply is a clip anchored to another clip', async ({ page, request, brows
   await expect.poll(() => page.evaluate(() => { const m = [...window.__glossy.markers.values()][0]; return [m.record.parent, m.mesh.userData.reply, m.mesh.position.y]; })).toEqual([null, false, first.anchor.y]);
   await expect(page.locator('#annList li.reply')).toHaveCount(0);
   await expect(other.locator('#annList li.reply')).toHaveCount(0);
-  // a layer change from the API recolours the marker on an open client
+  // a stage change from the API, under the field's older name, recolours the marker on an open client
   await request.patch(`${API}/api/projects/${project.id}/annotations/${reply.id}`, { data: { layer: 'final' } });
-  await expect.poll(() => page.evaluate(() => [...window.__glossy.markers.values()][0].record.layer)).toBe('final');
+  await expect.poll(() => page.evaluate(() => [...window.__glossy.markers.values()][0].record.stage)).toBe('final');
   await other.close();
+});
+
+// The recorder's stop event comes a little after the release. R held through that gap begins its reply when the stop is done.
+test('R held while the note before is still stopping begins its reply after that; let go before, it begins nothing', async ({ page, request }) => {
+  await page.addInitScript(() => {                             // the stop event comes 400 ms late
+    const d = Object.getOwnPropertyDescriptor(MediaRecorder.prototype, 'onstop');
+    Object.defineProperty(MediaRecorder.prototype, 'onstop', { ...d, set(f) { d.set.call(this, f && ((e) => setTimeout(() => f.call(this, e), 400))); } });
+  });
+  const project = await openProject(page, request, 'reply-in-gap');
+  try {
+    await prepareRecording(page);
+    await lockPointer(page);
+    await aimCamera(page, [0.4, 1.6, 0.6], [0.4, 0.79, -1.2]);
+    await recordWithMouse(page, 700);
+    const [first] = await listAnnotations(request, project.id);
+    await aimAtMarker(page, first.id);
+    const count = async () => (await listAnnotations(request, project.id)).length, recording = () => page.evaluate(() => window.__glossy.recorder.isRecording);
+    const reply = async () => { await page.keyboard.down('KeyR'); await expect.poll(recording, { timeout: 10_000 }).toBe(true); await page.waitForTimeout(700); };
+    await reply();
+    await page.keyboard.up('KeyR');
+    await page.keyboard.down('KeyR');                          // in the gap, and held
+    await expect.poll(count, { timeout: 10_000 }).toBe(2);
+    await expect.poll(recording).toBe(true);
+    await page.waitForTimeout(700);
+    await page.keyboard.up('KeyR');
+    await page.keyboard.down('KeyR'); await page.keyboard.up('KeyR');   // in the gap, and let go
+    await expect.poll(count, { timeout: 10_000 }).toBe(3);
+    await page.waitForTimeout(1000);
+    expect(await recording()).toBe(false);
+    expect(await count()).toBe(3);
+    expect((await listAnnotations(request, project.id)).filter((n) => n.parent === first.id)).toHaveLength(2);
+  } finally {
+    await page.goto('about:blank');
+    await request.delete(`${API}/api/projects/${project.id}`);
+  }
+});
+
+// A press that waits for the recorder is forgotten when its release may go unheard by the canvas.
+for (const [says, how] of [['the mouse button is let go over the side panel', 'mouseup'], ['the window loses the focus', 'blur']]) test(`${says} while a press waits for the recorder: it begins no note`, async ({ page, request }) => {
+  await page.addInitScript(() => {                             // the recorder's stop event comes 1.5 s late
+    const d = Object.getOwnPropertyDescriptor(MediaRecorder.prototype, 'onstop');
+    Object.defineProperty(MediaRecorder.prototype, 'onstop', { ...d, set(f) { d.set.call(this, f && ((e) => setTimeout(() => f.call(this, e), 1500))); } });
+  });
+  const project = await openProject(page, request, `press-in-gap-${how}`);
+  try {
+    await prepareRecording(page);
+    await lockPointer(page);
+    const recording = () => page.evaluate(() => window.__glossy.recorder.isRecording), count = async () => (await listAnnotations(request, project.id)).length;
+    const box = await page.locator('#author').boundingBox();
+    await page.mouse.move(640, 400);
+    await page.mouse.down();
+    await expect.poll(recording, { timeout: 10_000 }).toBe(true);
+    await page.waitForTimeout(800);
+    await page.mouse.up();
+    await page.mouse.down();                                   // in the gap, and held
+    if (how === 'mouseup') { await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.up(); }
+    else await page.evaluate(() => window.dispatchEvent(new Event('blur')));   // headless Chromium never takes the focus away by itself
+    expect(await page.evaluate(() => window.__glossy.recorder.stopping)).toBe(true);   // it did happen in the gap
+    await expect.poll(count, { timeout: 10_000 }).toBe(1);
+    await page.waitForTimeout(1500);
+    expect(await recording()).toBe(false);
+    expect(await count()).toBe(1);
+    await page.evaluate(() => window.__glossy.log.flush());
+    const ev = await (await request.get(`${API}/api/projects/${project.id}/events`)).json();
+    expect(ev.filter((e) => e.kind === 'record:blocked').map((e) => [e.data.reason, e.data.held])).toEqual([['still stopping', true]]);
+    expect(ev.filter((e) => e.kind === 'record:late-start')).toHaveLength(0);
+  } finally {
+    await page.goto('about:blank');
+    await request.delete(`${API}/api/projects/${project.id}`);
+  }
 });
 
 test('the server refuses a clip without consent and stores nothing', async ({ request }) => {

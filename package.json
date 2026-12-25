@@ -18,7 +18,8 @@
     "test:unit": "node --test test/unit/*.test.mjs",
     "test:install": "node scripts/install-test.mjs",
     "test:install:cases": "node scripts/install-test-cases.mjs",
-    "test:headed": "playwright test --headed"
+    "test:headed": "playwright test --headed",
+    "report:counts": "node --disable-warning=ExperimentalWarning scripts/counts-report.mjs"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.1",

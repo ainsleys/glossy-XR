@@ -29,6 +29,7 @@ import { loadModel, SUPPORTED_EXTENSIONS } from './loaders.js';
 import { createFog, clearOfFog } from './fog.js';
 import { createDrawn } from './drawn.js';
 import { createLoadTiming } from './load-timing.js';
+import { createPreparer } from './prepare.js';
 import { WHO } from '../../shared/who.js';
 import { unclearReason, langName, cloudBadge } from '../../shared/text.js';
 import { t, num, plural, LANGS, STRINGS } from '../../shared/strings.js';
@@ -48,7 +49,7 @@ import {
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
   carryPoints, beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
   messaging, onChat, spoken, updateTalk, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
-  wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture,
+  wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture, forgetWaiting,
 } from './capture.js';
 import { LAYERS, MARKER_RADIUS, PLAY_DISTANCE, DEFAULT_TRANSFORM } from './config.js';
 import {
@@ -78,7 +79,7 @@ const handsSummary = (h) => h?.frames?.length ? { frames: h.frames.length, ms: h
 // erased from this page. It is a presentation setting, not access control.
 const VISITOR = new URLSearchParams(location.search).get('mode') === 'visitor';
 document.body.classList.toggle('visitor', VISITOR);
-log('session:start', { ua: navigator.userAgent.slice(0, 200), visitor: VISITOR, viewport: [innerWidth, innerHeight], href: location.pathname + location.search });
+log.begin({ visitor: VISITOR });
 const hud = {
   project: $('project'), newProject: $('newProject'), modelInfo: $('modelInfo'),
   author: $('author'), layer: $('layer'), consent: $('consent'), status: $('statusText'), rec: $('rec'), count: $('count'),
@@ -375,6 +376,7 @@ function stepToDraw({ n, item, hides }, p) {
 }
 
 const loadTiming = createLoadTiming({ log });
+const preparer = createPreparer({ renderer, scene, camera });
 
 // Fog over what is changing, raised and lifted from the laptop with the control action `fog` (client/src/fog.js).
 const fog = createFog({
@@ -408,13 +410,18 @@ async function loadAsset(asset, index = loaded.size) {
     });
     timing.loaded(model);
     if (gone()) { timing.drop(); model.dispose(); return; }
-    entry.model = model; noteDrawn(entry);
-    group.add(entry.model.object);
-    if (entry.model.kind === 'mesh' && entry.model.imageMode !== 'sphere') {
+    if (model.kind === 'mesh' && model.imageMode !== 'sphere') {
       let built = 0;
-      entry.model.object.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position && !o.geometry.boundsTree) { o.geometry.computeBoundsTree(); built++; } });
+      model.object.traverse((o) => { if (o.isMesh && o.geometry?.attributes?.position && !o.geometry.boundsTree) { o.geometry.computeBoundsTree(); built++; } });
       timing.indexed(built);
     }
+    if (model.kind !== 'splat' && !model.video && model.imageMode !== 'sphere') {   // a splat has a renderer of its own; a video and a panorama are shown as soon as they are loaded
+      await preparer.prepare(model.object, gone);
+      if (gone()) { timing.drop(); model.dispose(); return; }
+      timing.prepared();
+    }
+    entry.model = model; noteDrawn(entry);                  // from here on the page has the model
+    group.add(model.object);
     timing.drawnBy(() => entry.drawnFrame === frames || (entry.model.kind === 'splat' && group.visible));   // splats have a renderer of their own, which tells nobody: the first frame that has them
     applyTransform(entry);
     if (!hasTransform(entry.asset)) {                       // entry.asset, not asset: a position may have arrived while the file loaded
@@ -838,6 +845,7 @@ scene.add(cursor);
 
 const controllerModelFactory = new XRControllerModelFactory(null, (model) => clearOfFog(model, { over: true }));
 const xrControllers = [];
+for (const change of ['sessionstart', 'sessionend']) renderer.xr.addEventListener(change, () => forgetWaiting());   // a press of one headset session begins no note in the next
 for (let i = 0; i < 2; i++) {
   const ctrl = renderer.xr.getController(i);
   xrControllers.push(ctrl);
@@ -871,6 +879,7 @@ for (let i = 0; i < 2; i++) {
     if (!handsPresent() || recordMode() === 'pinch') { select('record'); beginRecording(ctrl); }   // with hands, the pinch records only when that is the chosen way
     else select('nothing');
   });
+  ctrl.addEventListener('disconnected', () => forgetWaiting(ctrl));   // a press that waits for the recorder: a hand or controller that goes, and may come back, has not held it all the time
   ctrl.addEventListener('connected', (e) => { ctrl.userData.handedness = e.data?.handedness; ctrl.userData.kind = e.data?.hand ? 'hand' : 'controller'; });
   ctrl.addEventListener('selectend', () => { select('release'); releaseRecording(ctrl); });
   ctrl.addEventListener('connected', (e) => log('input:connected', { kind: e.data?.hand ? 'hand' : 'controller', handedness: e.data?.handedness, profiles: (e.data?.profiles || []).slice(0, 3) }));
@@ -977,6 +986,10 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('keyup', (e) => { keys.delete(e.code); if (e.code === 'KeyR') releaseRecording(camera); });
+// A press that waits for the recorder (capture.js) is forgotten when its release may go unheard here: the mouse button let go
+// beside the canvas, and a window that loses the focus, which gets no key or button any more.
+window.addEventListener('mouseup', (e) => { if (e.button === 0) forgetWaiting(camera); }, true);
+window.addEventListener('blur', () => forgetWaiting(camera));
 
 // ---- network ---------------------------------------------------------------
 
@@ -1101,7 +1114,7 @@ renderer.setAnimationLoop(() => {
     if (!mesh.visible) continue;
     const d = mesh.position.distanceTo(near);
     if (d < bestD && inView(mesh.position, near, record.id === nearId)) { bestD = d; bestId = record.id; }
-    if (hud.autoplay.checked && record.layer === hud.layer.value && sound.buffer) {
+    if (hud.autoplay.checked && record.stage === hud.layer.value && sound.buffer) {
       if (d < PLAY_DISTANCE && !sound.isPlaying && !mesh.userData.played) { mesh.userData.played = true; play(record.id); }
       if (d > PLAY_DISTANCE * 1.5) mesh.userData.played = false;
     }
@@ -1131,6 +1144,7 @@ renderer.setAnimationLoop(() => {
   traceTick(performance.now());
   if (stats.due) { const line = stats.take(); if (renderer.xr.isPresenting || noteRunning()) log('stats', { presenting: renderer.xr.isPresenting, recording: recorder.isRecording, ...line, thumb: thumbTrail.left.length ? thumbTrail.left.filter((s, i, a) => i === a.length - 1 || i % Math.max(1, Math.round(a.length / 15)) === 0).map((s) => [Math.round(s[1] * 1000), Math.round(s[2] * 1000)]) : undefined }); }   // thumb: the left thumb tip along / off the index finger, mm, ~15 Hz over the last second, while a hand is seen
 
+  preparer.frame();
   fog.update(dt);
   const frameAt = Math.round(performance.now());                // page time, as the session log has it
   renderer.render(scene, camera);

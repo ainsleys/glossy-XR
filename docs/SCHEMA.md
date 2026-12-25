@@ -1,6 +1,6 @@
 # Record, export and EDM reference
 
-This document describes the data Glossy XR stores and hands out: the annotation record as the API returns it, the project and asset records, the native export (`glossy-xr/project/0.4`), and the Europeana Data Model (EDM) serialisation. It is written from `server/db.js`, `server/index.js` and `server/edm.js`. The field list at the end is checked against a running server by `test/unit/schema.test.mjs`, so a field added, renamed or removed in the code without a change here fails the unit tests.
+This document describes the data Glossy XR stores and hands out: the annotation record as the API returns it, the project, asset, time layer and perspective records, the native export (`glossy-xr/project/0.5`), and the Europeana Data Model (EDM) serialisation. It is written from `server/db.js`, `server/index.js`, `server/layers.js` and `server/edm.js`. The field list at the end is checked against a running server by `test/unit/schema.test.mjs`, so a field added, renamed or removed in the code without a change here fails the unit tests.
 
 Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` object, and `pose[].t` is the `t` key of each element of the `pose` array.
 
@@ -16,7 +16,7 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 
 ## Annotation record
 
-`GET /api/projects/:id/annotations` returns an array of these, oldest first; the same object is pushed over the socket as `annotation:new`, `annotation:updated` and `annotation:all`. Each record is one row of the `annotations` table in SQLite. Structured fields (`period`, `pose`, `hands`, `levels`, `links`, and the transcription details) are stored as JSON text in their own columns and parsed on read.
+`GET /api/projects/:id/annotations` returns an array of these, oldest first; the same object is pushed over the socket as `annotation:new`, `annotation:updated` and `annotation:all`. Each record is one row of the `annotations` table in SQLite. Structured fields (`period`, `pose`, `hands`, `levels`, `links`, `timeLayers`, `perspectives`, and the transcription details) are stored as JSON text in their own columns and parsed on read.
 
 ### Identity and authorship
 
@@ -26,7 +26,8 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 | `project` | string | never | server | The project's id. |
 | `author` | string | never | client | Who spoke: the name the contributor gave, up to 120 characters. Required. |
 | `createdAt` | string | never | server | When the clip was saved, ISO 8601. |
-| `layer` | string | never | client, reviewer | A free label (draft, review, a period name), up to 120 characters; `default` when none is given. |
+| `updatedAt` | string | null when the record has not changed since it was saved, and on records from before this field until they change | server | When the record last changed, ISO 8601: a field that a reviewer changed, consent, the words when they arrive, the place when the note moves, and for a reply the loss of its parent. A request that changes nothing does not move it. |
+| `stage` | string | never | client, reviewer | How far the note has come: a free label (draft, review, final), up to 120 characters; `default` when none is given. Called `layer` before version 0.5. |
 | `consent` | boolean | never | client, reviewer | The contributor's consent. A clip can only be created with `true`; a reviewer sets `false` when consent is withdrawn. |
 | `cloudConsent` | boolean | never | client, server | The contributor also agreed to cloud transcription. Set at creation only: `true` when the client sent `cloudConsent: true` and the project's `cloudFallback` was on at that moment, otherwise `false`. The annotation `PATCH` cannot change it. |
 
@@ -67,21 +68,23 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 | `levels.mean` | number | never | client | Mean level over the voiced frames. |
 | `levels.peak` | number | never | client | Highest level over the voiced frames. |
 | `levels.floor` | number | null outside the always-recording mode | client | The room's level when the voice began, as the always-recording mode follows it. The other record modes do not follow the room's level. |
-| `period` | object | null when unspecified | client, reviewer | The time the clip talks about. Each key is a free string up to 60 characters (a year, a date, "always"); a key with no value is absent, and a period with none of the three is stored as null. |
+| `period` | object | null when unspecified | client, reviewer | The time the clip talks about. Each key is a free string up to 60 characters (a year, a date, "always"); a key with no value is absent, and a period with none of the three is stored as null. A new note whose period cannot be read is saved without one: the answer has `period: null`, and the server logs it. A change with such a period is refused with 400. |
 | `period.from` | string | absent when unset | client, reviewer | Start of the period. |
 | `period.to` | string | absent when unset | client, reviewer | End of the period. |
 | `period.label` | string | absent when unset | client, reviewer | A name for the period. |
+| `timeLayers` | string[] | null when nobody has said | client, reviewer | The ids of the time layers the note belongs to. An empty array says "always". |
+| `perspectives` | string[] | null when nobody has said | client, reviewer | The ids of the perspectives the note belongs to. An empty array says "always". |
 
 ### Viewpoint and gesture
 
 | Field | Type | Null or absent | Source | Meaning |
 |---|---|---|---|---|
-| `pose` | array | empty array when none | client | The author's head pose over the clip, sampled at 10 Hz, at most 6000 samples. |
+| `pose` | array | empty array when none | client | The author's head pose over the clip, sampled at 10 Hz, at most 6000 samples. When a new note's trace cannot be read, the note is saved without one and the server logs it. |
 | `pose[].t` | integer | never | client | Clip milliseconds. |
 | `pose[].p` | number[3] | never | client | Head position `[x, y, z]`, scene metres. |
 | `pose[].q` | number[4] | never | client | Head orientation `[x, y, z, w]`. |
 | `poseSource` | string | null when `pose` is empty | client | `xr` for a headset pose, `desktop` for the mouse-steered camera. A desktop trace is only where the view was pointed. |
-| `hands` | object | null when no hand was tracked | client, server | Hand joints over the clip, recorded in a headset with hand tracking. Short gaps are filled by the server at save time (`shared/hands-fill.js`). |
+| `hands` | object | null when no hand was tracked | client, server | Hand joints over the clip, recorded in a headset with hand tracking. Short gaps are filled by the server at save time (`shared/hands-fill.js`). When a new note's trace cannot be read, the note is saved without one and the server logs it. |
 | `hands.joints` | string[] | never | client | Joint names, at most 25, in the order of the per-frame arrays. |
 | `hands.rate` | integer | never | client | Sampling rate in Hz (1 to 120, default 20). |
 | `hands.frames` | array | never | client, server | One entry per sample, at most 2400. |
@@ -100,7 +103,7 @@ Names in the tables are key paths: `anchor.x` is the `x` key of the `anchor` obj
 
 | Field | Type | Null or absent | Source | Meaning |
 |---|---|---|---|---|
-| `parent` | string | null for a root clip | client | The id of the clip this one replies to, in the same project. Replies are one level deep: a reply to a reply is attached to the original. Erasing a parent sets its replies' `parent` to null. |
+| `parent` | string | null for a root clip | client | The id of the clip this one replies to, in the same project. Replies are one level deep: a reply to a reply is attached to the original. Erasing a parent sets its replies' `parent` to null. A reply that arrives after its parent was erased is saved with `parent: null`, as a note of its own, and the server logs it. |
 | `replies` | integer | never | server | How many clips reply to this one. Computed on every read, not stored. |
 | `mode` | string | never | client | `interview` for an answer to a scripted question, otherwise `walk`. |
 | `prompt` | string | null when the client sent none | client | The question the clip answers, up to 500 characters. The server stores whatever the client sends whatever the `mode`; only the client ties a prompt to interview mode. |
@@ -158,14 +161,18 @@ The local transcriber also returns `retried` (it ran a second pass) and `fallbac
 | `id` | string | never | Eight hex characters. |
 | `name` | string | never | Up to 120 characters. |
 | `createdAt` | string | never | ISO 8601. |
-| `updatedAt` | string | never | ISO 8601. Moves when the project is created or edited (`PATCH /api/projects/:id`), an asset is added or edited, or a clip is added or edited by a reviewer. A finished transcription, an erased clip and a deleted asset do not move it. |
+| `updatedAt` | string | never | ISO 8601. Moves when the project is created or edited (`PATCH /api/projects/:id`), a time layer or a perspective is added, edited or deleted, an asset is added or edited, or a clip is added or edited by a reviewer. A finished transcription, an erased clip and a deleted asset do not move it. |
 | `language` | string | null to detect | Default transcription language for the project's clips, ISO 639 code. |
 | `uiLanguage` | string | never | The language in which the page and the headset panel show contributors and visitors the consent label, status line, hints, clip list and panel text: `en` or `tr`, `en` by default. Set with `PATCH /api/projects/:id {uiLanguage}`; any other value is refused. Independent of `language`, so transcription can detect while the interface is Turkish. `?lang=` in the page's URL overrides it for that page. Operator panels and the review page stay English. |
 | `script` | object | null when none | The interview script. Keys other than `questions` are kept as given. |
 | `cloudFallback` | boolean | never | Whether clips whose local transcript is rejected as unclear may be sent to the cloud backend, for clips whose contributor agreed (`cloudConsent`). `false` by default; set with `PATCH /api/projects/:id {cloudFallback}`, a boolean. Switching it on does not apply to clips saved before. |
 | `script.questions` | array | never | At most 200 questions, each `{id, text, …}`: `id` (`q1`, `q2`, … when not given), `text` up to 500 characters, and any other keys, such as translations, kept as given. |
 | `assets` | array | empty array when none | The project's assets in display order, as below. |
+| `timeLayers` | array | empty array when none | The project's time layers in their order. |
+| `perspectives` | array | empty array when none | The project's perspectives in their order. |
 | `annotationCount` | integer | absent except in the list | Number of annotations. Only `GET /api/projects` (and so the all-projects export) carries it. |
+
+`DELETE /api/projects/:id` deletes a project for good: its rows in every table and its files under the data folder. The project is gone for every request at once; the answer comes when its files are deleted too. A file that another project names as well stays. The texts are overwritten in the database file and in `glossy.db-wal` as well; while another program reads the database, both files can keep them, also after the answer 204, until the first later run (after a deletion, at a start of the server, or hourly) that finds no reader. Copies that an earlier version of the server left in the free space of the database stay until somebody runs `VACUUM` on it.
 
 ### Asset
 
@@ -192,14 +199,80 @@ An asset is one file in the scene (`GET /api/projects/:id/assets`, or embedded i
 | `visible` | boolean | never | Whether the asset is shown. |
 | `on` | string | null when nothing was said | What the asset goes with, as the program that placed it says in a step: an id or a name of that program's, up to 200 characters. |
 | `relation` | string | null when nothing was said | How it goes with it, such as `on` or `beside`, up to 200 characters. |
+| `timeLayers` | string[] | null when nobody has said | As in the annotation record. |
+| `perspectives` | string[] | null when nobody has said | As in the annotation record. |
+| `noteId` | string | null when it is tied to none | The id of the note that the asset belongs to. The review page sets it for a photograph that is attached to a note. Set at the upload or with `PATCH …/assets/:aid {noteId}`, to a note of the project or to null. Erasing the note removes it; taking the link off the note does not. When the note's consent is withdrawn, the reduced forms leave the asset out with it. The pages do nothing with it yet: whether the asset hides and moves with its note is open. |
 | `options` | object | never | Per-asset options; `{}` for anything but an image. |
 | `options.mode` | string | absent except on an image | `plane`, or `sphere` for a 360 panorama. |
 
 A removed asset is in no list, and its file does not answer. Its row and its file are kept, so that the removal can be taken back, until any `end` step in the project or for 24 hours, whichever comes first, or until `DELETE …?purge=1`. Notes on it stay, with `anchor.itemGone`.
 
+## Time layers and perspectives
+
+A project can hold time layers and perspectives, two kinds of named group. A time layer says when a thing is shown: a room in the 1950s and the same room in the 1980s are two layers. A perspective says from which side it is told. A note and an asset name the ones they belong to by id, in `timeLayers` and in `perspectives`. The pages do not show or switch either yet: this is the record only.
+
+**Belonging.** The rule is the same for both lists, on a note and on an asset.
+
+| Value | Meaning |
+|---|---|
+| `["<id>", …]` | The thing belongs to these, one or several. The order says nothing. |
+| `[]` | Somebody said "always". |
+| `null` | Nobody has said. It also means always. |
+
+The empty list and `null` are two stored values. They stay two in the routes, in the steps and in both exports.
+
+**A layer and a period.** `period` on a note says what time the note is about. A layer says when the note is shown. Neither is worked out from the other.
+
+**Routes.** Each kind has the same ones; `GET /api/projects/:id` has both lists too.
+
+| Method and path | What it does |
+|---|---|
+| `GET /api/projects/:id/time-layers`, `GET …/perspectives` | All of the project's, in their order: by `sort`, and those with the same `sort` in the order in which they were made, also when that was at the same moment. The project, both exports and the socket messages give the same order. |
+| `POST` to the same address | Makes one. `name` is required. Without `sort` it comes last. |
+| `GET …/time-layers/:layerId`, `GET …/perspectives/:perspectiveId` | One. This address lasts as long as the thing does, because the id never changes, and the EDM file names it by this address. |
+| `PATCH` to the same address | Changes the fields that are sent. `names`, `period` and `description` are replaced whole, and `null` clears them. |
+| `DELETE` to the same address | 204. When a note or an asset belongs to it: 409, nothing is deleted, and the answer counts them as `notes`, `assets` and `removedAssets` (out of the room and kept, so that they may come back). |
+
+After each change the pages of the project get the socket message `timeLayers:updated` or `perspectives:updated`, `{project, timeLayers}` or `{project, perspectives}`, with the whole list. A change moves the project's `updatedAt`.
+
+**What is refused.** With 400: a field of another type, an empty name, a name over 120 characters, more than 20 languages, a language that is not written as an ISO 639 code of two or three small letters, with a script and a region when they matter (`tr`, `zh-Hans`, `pt-BR`), a period with another key than `from`, `to` and `label` or a value over 60 characters, a description over 2000 characters, a `sort` that is no whole number or over 1,000,000,000 either way. A project may have at most 200 time layers and 200 perspectives, and a thing may belong to at most 50 of each.
+
+**An id that the project does not have.** An upload of an asset, a change of an asset and a change of a note are refused with 400, and nothing is stored. A new note is saved without that id, and the server logs it, because a recording must not be lost for a label. When no id is left, the note gets `null` and not `[]`: nobody said "always". An undo that goes back to a layer or a perspective that was deleted since does the same.
+
+### Time layer
+
+| Field | Type | Null or absent | Meaning |
+|---|---|---|---|
+| `id` | string | never | Eight hex characters, made by the server. It never changes. |
+| `project` | string | never | The project's id. |
+| `name` | string | never | Up to 120 characters. |
+| `names` | object | null when none | The name by language, such as `{"tr": "Sabah"}`. |
+| `period` | object | null when unspecified | The time it stands for, in the shape of a note's `period`. |
+| `period.from` | string | absent when unset | As in a note's period. |
+| `period.to` | string | absent when unset | As in a note's period. |
+| `period.label` | string | absent when unset | As in a note's period. |
+| `sort` | integer | never | Its place in the order. |
+
+### Perspective
+
+A perspective says nothing about the order of its notes.
+
+| Field | Type | Null or absent | Meaning |
+|---|---|---|---|
+| `id` | string | never | As in a time layer. |
+| `project` | string | never | The project's id. |
+| `name` | string | never | Up to 120 characters. |
+| `names` | object | null when none | As in a time layer. |
+| `description` | string | null when none | Up to 2000 characters. |
+| `sort` | integer | never | Its place in the order. |
+
+### In the database
+
+The tables are `time_layers` and `perspectives`. The lists are JSON text in the columns `time_layers` and `perspectives` of `annotations` and `assets`: `NULL`, `[]` or the ids. `annotations.updated_at` holds `updatedAt`, `assets.note_id` holds `noteId`, `past_ties` remembers it for an asset that was deleted for good (only the reduced forms read it, and nothing gives it out; erasing the note removes it), and `annotations.layer` holds the note's `stage`, under the field's older name. A database from before opens with every row as it was, and the new columns are `NULL`.
+
 ## Steps
 
-What happened to a project's room, in order (`GET /api/projects/:id/steps`, `GET …/steps.jsonl`). The server writes a step for each change, in the same transaction as the change. A program writes steps of its own between them. `n` counts for the project, from 1, with no gap. A database from before steps gets an empty list; no step is made up for what is already in the room.
+What happened to a project's room, in order (`GET /api/projects/:id/steps`, `GET …/steps.jsonl`). The server writes a step for each change, in the same transaction as the change. A change of an asset's time layers or perspectives alone is a step of kind `move`. An undo brings back both lists of the state it goes back to; a state from before the lists has neither key, and the asset then keeps the lists it has. The first placing of an asset that came without a place goes with its adding and is not taken back by itself; one that changed something else in the same request is, and the asset keeps its place. Which layer a page shows is no step. A program writes steps of its own between them. `n` counts for the project, from 1, with no gap. A database from before steps gets an empty list; no step is made up for what is already in the room.
 
 ### Step
 
@@ -208,7 +281,7 @@ What happened to a project's room, in order (`GET /api/projects/:id/steps`, `GET
 | `n` | integer | never | server | The step's number. |
 | `t` | number | null until a page reports it, and when no page drew it | client, program | Page time in milliseconds, the clock of the session log. Of a change: the first frame in which the page drew it. While a header is the newest one, only the page whose session id is its `session` is heard, because each page has a clock of its own. A change that was replaced before a frame showed it stays null, and so does a change of an asset that is hidden; the step that hides an asset has the first frame without it. A Gaussian splat counts as drawn once it is loaded, also when it is out of view. On a program's own step: as sent. |
 | `at` | string | never | server | The server's clock, ISO 8601, UTC. |
-| `kind` | string | never | server, program | `add`, `move` (also a turn, a size, or another `on` or `relation`), `hide`, `show`, `remove` and `undo` are the server's. Any other, up to 40 characters, is a program's: `heard`, `say`, `end`. |
+| `kind` | string | never | server, program | `add`, `move` (also a turn, a size, another `on` or `relation`, or other time layers or perspectives), `hide`, `show`, `remove` and `undo` are the server's. Any other, up to 40 characters, is a program's: `heard`, `say`, `end`. |
 | `who` | string | never | program, client | `agent` when nothing was said, `page` for a page's first fit of an asset, `person` for what the person did or said. Any lowercase word of up to 20 characters is kept as sent. |
 | `request` | string | null when none | program | The program's id of the request the step belongs to, up to 40 characters. |
 | `item` | string | null when none | server, program | The asset's id. |
@@ -235,10 +308,12 @@ An asset as a step tells it.
 | `rot` | array | null while the asset has no place | `[rotX, rotY, rotZ]`, degrees. |
 | `scale` | number | null while the asset has no place | Uniform scale. |
 | `visible` | boolean | never | Whether the asset is shown. |
+| `timeLayers` | string[] | null when nobody has said; absent on steps from before the lists | As in the asset. |
+| `perspectives` | string[] | null when nobody has said; absent on steps from before the lists | As in the asset. |
 
 ### Header
 
-A program that runs a session posts a header (`POST …/steps/header`), any JSON object. It is given back as sent, as a line of its own in `steps.jsonl`. The server reads one key, `session`: the session id of the page that the times are to come from, and the name by which `GET …/steps.jsonl?session=` finds the session. The file runs from the session's first header to its last `end` step, or to the next header of another session. Later headers of the same session are lines at their places.
+A program that runs a session posts a header (`POST …/steps/header`), any JSON object. It is given back as sent, as a line of its own in `steps.jsonl`, but for one key: `form` says which form a file is and only the server writes it, so a `form` that a program sent comes back as `form_as_sent`. The server reads one key, `session`: the session id of the page that the times are to come from, and the name by which `GET …/steps.jsonl?session=` finds the session. The file runs from the session's first header to its last `end` step, or to the next header of another session. Later headers of the same session are lines at their places.
 
 ## Chat message
 
@@ -264,12 +339,12 @@ One message between the laptop and the headset (`GET /api/projects/:id/chat`, an
 | Key | Meaning |
 |---|---|
 | `exportedAt` | When the document was made, ISO 8601. |
-| `schema` | `glossy-xr/project/0.4`. |
+| `schema` | `glossy-xr/project/0.5`. |
 | `project` | The project record as `GET /api/projects/:id` returns it, assets included. |
 | `contributions` | One entry per annotation, oldest first, as below. |
 | `proposals` | The project's proposals with their reviews, as `GET /api/projects/:id/proposals` returns them ("Proposals", below). Empty for a project that has none. |
 
-`GET /api/export` returns every project in one document: `{exportedAt, schema: "glossy-xr/all/0.4", projects: [{project, contributions, proposals}]}`, where each `project` is in its list form and so carries `annotationCount`. The EDM serialisation exists only per project.
+`GET /api/export` returns every project in one document: `{exportedAt, schema: "glossy-xr/all/0.5", projects: [{project, contributions, proposals}]}`, where each `project` is in its list form and so carries `annotationCount`. The EDM serialisation exists only per project.
 
 A contribution is the annotation record with some fields renamed and the job details left out. Renamed: `author` is `attribution`, `createdAt` is `timestamp`, `audioUrl` is `audio`, and `transcription.words` is `words`. Left out: `project` (the document says which), `replies` (count the `parent` references), `nearObjects` (the measurement the server matches the transcript against; the result is in `anchor`), and the whole `transcription` object, so `status`, `detected`, `heard`, `backend`, `model`, `ms`, `cloud`, `unclear`, `raw` and `error` are not exported; the EDM serialisation's provenance sentence says which backend transcribed a clip and whether the cloud fallback ran. `language` is the language the clip was transcribed in when there is one, otherwise the requested language.
 
@@ -280,7 +355,8 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 | `id` | string | never | The record's `id`. |
 | `attribution` | string | never | The record's `author`. |
 | `timestamp` | string | never | The record's `createdAt`. |
-| `layer` | string | never | As in the record. |
+| `updatedAt` | string | null as in the record | As in the record. |
+| `stage` | string | never | As in the record. |
 | `consent` | boolean | never | As in the record; `false` for a withdrawn clip. |
 | `cloudConsent` | boolean | never | As in the record. |
 | `audio` | string | never | The record's `audioUrl`, a path on the exporting server. |
@@ -312,6 +388,8 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 | `period.from` | string | absent when unset | As in the record. |
 | `period.to` | string | absent when unset | As in the record. |
 | `period.label` | string | absent when unset | As in the record. |
+| `timeLayers` | string[] | null when nobody has said | As in the record. |
+| `perspectives` | string[] | null when nobody has said | As in the record. |
 | `parent` | string | null for a root clip | As in the record. |
 | `mode` | string | never | As in the record. |
 | `prompt` | string | null when the client sent none | As in the record. |
@@ -346,9 +424,147 @@ Clips whose consent was withdrawn stay in the native export with `consent: false
 | `links[].url` | string | absent when unset | Where the linked thing is. |
 | `links[].title` | string | absent when unset | A caption. |
 
+## Voice-free form
+
+The server gives its files out in three forms, each with less in it than the one before:
+
+| Query | `form` at the head | What the file holds |
+|---|---|---|
+| none | absent | Everything, as the rest of this document describes it. |
+| `?voice=0` | `voice-free` | No recording, no loudness, a code for each name that the server knows, no withdrawn note. The words stay, and so does the movement of the head and the hands. |
+| `?voice=0&movement=0` | `voice-and-movement-free` | As `voice=0`, and without the samples of head and hands, the traces, and the log's lines on what a hand or a head did. The places of the room's own things stay, whatever moved them. |
+
+The samples of a head and of hands can point to a person, as a voice can. `movement=0` alone answers 400: a file with the voice and without the movement would look safer than it is, and the query is to say in full what is missing. What follows holds for both forms; "Without movement", below, says what the second one adds.
+
+`GET /api/projects/:id/export?voice=0` is such a file. So are the other addresses in the table. Any other `/api` address answers `voice=0` with 400, and so does any other value of `voice`, and `voice` or `movement` in another spelling (`VOICE=0`, `voice[]=0`), so that nobody takes a fuller form for one of these. Without the option every address answers as described elsewhere in this document.
+
+**What is left out everywhere.** The address and the file name of every recording: of a note, a reply, a whole session, a remark's clip, a spoken message and a spoken answer. A link to a sound or a video file goes too, unless it is a video of the room. A recording is known by the server's own addresses and file names and by its ending (`.webm`, `.mp3`, `.aiff`, `.mp4` and the other usual ones), wherever in a text it stands outside words; `(recording)` takes its place. The loudness: `levels`, and any key named `audio`, `audioUrl`, `clip`, `level`, `loudness`, `loudness_db`, `peak`, `mean` or `rms` in what a page or a program sent. Of an asset's `options` only `mode` is given out. These addresses are under `/api`; the files themselves, under `/audio` and `/models`, have no other form and answer as always.
+
+**Names.** `P1`, `P2` and so on stand for the people, in the order of their first contribution. The authors of withdrawn notes come after the others, then the reviewers, then names that occur only in a page's address in the session log. Spellings that differ only in letter case, or in how a letter and its mark are stored, are one person; I, ı, İ and i count as one letter. All files of one project have the same codes as long as the project does not change; the file of all projects counts through all of them and has its own. A known name is also replaced in the other fields: the project's name, a note's stage, a period's label, an asset's name and address, a link, an object's name, the session log, a step. There the whole name as it was given is looked for, in any letter case, also as it stands in an address or in the file name of an upload; a part of it, such as a first name alone, stays, and so does the name of somebody whom the server knows nowhere as an author, a reviewer or in a page's address.
+
+**Where a name is replaced.** Only in values that are texts. A key of the file, a number, yes or no, null and a time never change, whatever a person is called. The whole value becomes a code in `attribution`, `dc:creator`, `by` and `reviewer`. A name inside a longer text becomes a code, and the rest of the text stays, in every other field that somebody can fill with text of their own, the ones above among them. **An id is never changed**, nor a pointer to one, wherever it stands: the ids that the server gives to notes, projects, assets and the folders of uploads (`id`, `project`, `parent`, `anchor.assetId`, `links[].asset`, a step's `item`, `timeLayers`, `perspectives`, `noteId`, `asset` and `id` in the log, and inside an address or a text), and a session's name as the page makes it, eight characters from 0 to 9 and a to f, with the remarks numbered after it (`session`, `remark`). A program can choose any text for a session, a remark's `id` or a `request`; there a name of three letters or more is replaced, the same way in every file. As they are stay also the values that the server chooses from a list, such as `mode`, `kind` or `state`. An entry whose key is a name goes, when a program wrote it into data of its own; a key that reads as a word of a program (lower case, no spaces) stays.
+
+In a page's address `name=` becomes `who=` with the code. `P?` is a name that belongs to nobody the server knows.
+
+An image goes by its id. The review page names a photograph that is attached to a note after its file and the note's author, `<file> (<author>)`, and once the note is erased the server no longer knows that this is a name. So the name of every image asset, the title of a link to an asset that is an image, and an image's name in a step are `<asset id>.<ending>`; `(image)` stands where a step's list gives no id for one that is gone. Any other asset keeps its name. The address of an asset or a link stays as it is unless it holds a known name; then it is `/models/<project>/<asset id>.<ending>`, the same in the asset, in the links and in EDM. That address opens nothing: the asset's `id` finds the file in the full export. An address may still hold a file name that somebody chose, so read those too before publishing.
+
+**Withdrawn consent.** A note whose consent was withdrawn is left out, as in the EDM serialisation, and a reply to it has `parent: null`. An asset has `noteId` only for a note that is in the file, else null. What belongs to it goes too, with its address and its place, unless a note that stays has it in its `links`. That is every asset that has the note as its `noteId`, whatever kind of file it is, also when its link was taken off the note before, and every image in the note's `links`. Another asset that the note only links to stays, because it is a thing of the room. A note that stays and lies on something that went keeps its place, but not the id: `anchor` and `anchor.original` have `itemGone: true` in the place of `assetId`. `objectId` is left out there too, because a part without a name of its own is called after the file; in EDM `dcterms:spatial` then names the project alone. The line `record:saved` of the session log, in which the page says that it saved the note, has no `objectId` then either. A step about something that went keeps its number, its time, its kind, `who` and `undoes`, and nothing else, and a `state` list does not name it, also after the file was deleted for good. The lines of the session log that hold the note's id, or the asset's, are left out. A remark is read from the recording of a whole session, so it may hold the words of a withdrawn note, and the server cannot tell which one does. So every proposal and label of the session in which that note was saved is left out, and every one of the project when the session log does not say which session it was. `withheldForConsent` and `proposalsWithheld` count what is missing. The chat and the steps are not notes and stay, so they can still hold the words of the person who withdrew the note. Look there before publishing.
+
+**Erased notes.** Of an erased note the server keeps no record, no recording and no words. What it can still know is the line of the session log in which the page said that it saved the note, with the note's id and the session. As long as that line is there, the rule for a withdrawn note holds: the lines with that id are left out, and so are the proposals and labels of that session. What the server cannot do: when the log has no such line, because the note did not come from the page or the line was lost, the remarks of that session stay, and they may hold the note's words. The author's name is then unknown too, unless another note, a review or a page's address has it, and stays where a program wrote it. A photograph that was attached to the note stays in the room, by its id.
+
+**What the option does not do.** It does not read the words: transcripts, their word lists, corrected texts, chat messages, and of a question its `text` and the translations of it (`tr`, `text_tr`), and the names, periods and descriptions of the project's time layers and perspectives, which are its content. Words can name people, the speaker included. Read them before publishing. With `voice=0` alone the movement of the head and the hands stays. In both forms so do the times, the length of a clip and the pauses between its words. A video in the room stays by its address, whatever its sound holds. The id of a note is also the name of its recording on the server, without the ending, and `edm:isShownAt` opens the note's page. The file holds no voice, but a reader who can reach the server can still get one there.
+
+An address or a file name of one of the server's own recordings is no word: in all of these `(recording)` takes its place. The name of another sound file, or of an address elsewhere, stays in words as somebody typed it. A key called `text`, `transcript`, `words`, `w` or `prompt` in what a page or a program sent, such as a step's `text`, a header's `prompt` or the `text` in a logged `control`, counts as words too: names in it stay.
+
+The id of a withdrawn or an erased note, or of a thing that is left out with one, becomes `(withdrawn)` where somebody wrote it into a text: in the names, periods and descriptions of time layers and perspectives, in the texts under the keys just named, and in every text outside words. In a transcript, a corrected text, a chat message and a question it stays.
+
+**Limits of replacing a name inside a text.** Outside words the option looks for letters, not for a person:
+
+- A known name inside a longer one is replaced alone. When only "Ann" is known, "Ann Smith" becomes "P1 Smith", which ties the code to a surname.
+- A name that is also a word is replaced as a word: with an author Can, "we can see" becomes "we P2 see". So is a value from the log, such as a `reason`, and a period's `from` for somebody who is called like a year.
+- Another spelling stays: two spaces or a line break between the parts, a hyphen for a space, another apostrophe, initials written closer together, the parts in another order.
+- In a file name a letter outside a to z is stored as `_`, so a short name with such a letter can also match a piece of another file name.
+- Loudness is known by the keys above. Under another key of a program's own, such as `volume`, it stays with `voice=0`.
+- `hands.joints` holds names of joints. The names of the 25 known ones stay; any other text there is read as a free text.
+
+**Limits of leaving out movement and what was withdrawn.**
+
+- A thing of the room keeps its places over time in the steps. When a program moves a thing along with somebody's head or hand, those steps are the path of that person's movement, and they stay with `movement=0`.
+- Movement that somebody wrote as text stays: in words, in an error message, or in a text of a program's own, such as a `setting` with the value `"6.1,2.3"`.
+- A photograph whose link was taken off a note before the note was withdrawn stays, with its address, its place and its steps, when nothing else says that the two belonged together: when it was attached before assets had a `noteId`, or its `noteId` was cleared.
+- A listed key takes any single value. So `visible` in a `state` list that a program sent can hold a number.
+
+| Address, each with `voice=0` | What the option changes there |
+|---|---|
+| `/api/projects/:id/export`, `/api/export` | A contribution has no `audio` and no `levels`. A proposal has no `audio` and no `clip`. The file name ends in `.voice-free.json` or `.voice-and-movement-free.json`. |
+| `/api/projects/:id/export?format=edm` | No web resource for a recording and no `edm:isShownBy` on a contribution. Its `edm:type` is `TEXT`, and the provenance sentence is on the contribution (`dcterms:provenance`). `glossy:form` is on the project node, the first of the graph. `glossy:nativeRecord` leads to the native export in the same form. |
+| `/api/projects/:id/events`, with or without `format=ndjson` | No `session:voice-sample` events, no `level` in `stats`. As JSON the list is under `events`. |
+| `/api/projects/:id/sessions` | The page's address without the name. The list is under `sessions`. |
+| `/api/projects/:id/steps`, `/api/projects/:id/steps.jsonl` | Names and recordings in what a program sent. In `steps.jsonl` the session's header is the first line and has `form` as its first key, always the server's own; a `form` that a program sent is left out. |
+| `/api/projects/:id/chat` | No `audioUrl`. The list is under `messages`. |
+| `/api/projects/:id/proposals/labels` | A code as `reviewer`. |
+| `/api/projects/:id/traces`, `/api/projects/:id/traces/:session` | With `voice=0` nothing in what the page wrote: it has no voice and no name in it. A key that is not in the table of the session trace, and a value that is no number there, are left out. With `movement=0` the answer is 400: a trace is nothing but movement. |
+
+The head of a file says which form it is. It is the first keys of a JSON file, and a line of its own before the others in the log and the labels as JSON lines.
+
+| Field | Type | Null or absent | Meaning |
+|---|---|---|---|
+| `form` | string | never | `voice-free` or `voice-and-movement-free`. |
+| `schema` | string | absent in `steps.jsonl` and EDM | `glossy-xr/<what>/<form>/0.2` for `project` and `all`, `glossy-xr/<what>/<form>/0.1` for `events`, `sessions`, `steps`, `chat` and `labels`. |
+| `exportedAt` | string | absent in `steps.jsonl` and EDM | ISO 8601. |
+| `project` | string | absent in `steps.jsonl`, EDM and the file of all projects | The project's id. In the native export of one project it is the project's record. |
+| `withheldForConsent` | integer | only in the native export, for each project | How many notes were left out. |
+| `proposalsWithheld` | integer | only in the native export, for each project, and in the labels | How many proposals were left out; in the labels, reviewed or not. |
+
+### Left out of a contribution
+
+A contribution in the voice-free form has every field of the table under "Native export" but these.
+
+| Field | Why |
+|---|---|
+| `audio` | The address of the recording. |
+| `levels` | The loudness of the voice. |
+| `levels.mean` | As `levels`. |
+| `levels.peak` | As `levels`. |
+| `levels.floor` | As `levels`. |
+
+### Without movement
+
+`movement=0` works by a list of what may stay. The list holds at every depth: a listed key has a single value, or the shape that is given for it (`viewport` two numbers; `pos` and `rot` three; `words` a list of `w`, `t` and `t1`; `ranked` a list of ids), and what has another shape is left out, or null where an object belongs. The samples of a body can come under any key, so an event, a key of a remark or a key of a step that is not on the list is left out, also one that a page or a program adds later. The lists are at the top of `server/voice-free.js`.
+
+**The line.** Where a note is stays, because a note without a place is not a note: `anchor.x`, `.y`, `.z`, the object and the asset, their size, and `anchor.by`. The place of a note is often the point at which the head or the hand pointed. The point is kept. The ray, the head's place and the angles are not in the file. No direction is kept: the scene draws a note from its place alone. That something happened, and when, stays. How a hand or a head did it goes. So the time and the source of a recording stay (`source: "pinch"` says how it was begun), and the pinch itself, with its hand and its length, goes.
+
+| Where movement is stored | What `movement=0` does |
+|---|---|
+| A note: the head's path (`pose`), the hands (`hands`), the place before the words moved it (`anchor.original`) | Left out, as listed below. |
+| EDM | No `glossy:gesture`. The provenance sentence says that the movement is left out, and no longer whether a headset was worn. |
+| A session's trace | 400, the list of traces too. |
+| The session log: `input:*` (swipes, held thumbs, selections, hands coming and going), `move`, `pinch`, `record:start-unseen` | The events are left out, and so is any kind that is not on the list. |
+| The session log: the other events | Listed keys with single values only. Gone are `thumb` and `hands` in `stats`, `hands` and `about` (where the head rested) in `record:end`, `placementMs`, `waitedMs` (how long a hand held on) in `record:late-start`, the arguments of `control`, and the numbers in `setting`, such as the waiting times of the thumb. |
+| Time layers and perspectives, and the lists that name them | They hold no movement and stay. A key of one that this document does not name is left out. |
+| Steps: `knew`, any other key of a program's own, the header | Left out; the header keeps `session`. `before` and `after` of a step that the server did not write, an `end` step among them, are null, because a place there can be anybody's. In a `state` list, of a step of any kind, a thing keeps `pos`, `rot` and `scale` only when all three are what the server itself noted of a thing of the room, now or in a step; else it keeps `name`, `on`, `relation`, `visible`, `timeLayers` and `perspectives`. The place, turn and size of the room's things stay, and so does `t`, the time at which a page drew a change: it tells what the page did, not the wearer. |
+| Proposals: keys that this document does not name | Left out. Of `madeBy` only texts and yes-or-no values stay. |
+| The project's script | Texts and yes-or-no values stay. |
+| The chat, the labels, the list of sessions | They hold no movement. Nothing changes. |
+
+### Left out without movement
+
+A contribution in the form without movement has every field that the voice-free form has but these.
+
+| Field | Why |
+|---|---|
+| `anchor.original` | Where the head pointed, or the hand, before the words moved the note. `anchor.x`, `.y` and `.z` stay. |
+| `anchor.original.x` | As `anchor.original`. |
+| `anchor.original.y` | As `anchor.original`. |
+| `anchor.original.z` | As `anchor.original`. |
+| `anchor.original.objectId` | As `anchor.original`. |
+| `anchor.original.by` | As `anchor.original`. |
+| `anchor.original.size` | As `anchor.original`. |
+| `anchor.original.background` | As `anchor.original`. |
+| `anchor.original.assetId` | As `anchor.original`. |
+| `pose` | The path of the head. |
+| `pose[].t` | As `pose`. |
+| `pose[].p` | As `pose`. |
+| `pose[].q` | As `pose`. |
+| `poseSource` | Says what `pose` is. |
+| `hands` | The joints of both hands. |
+| `hands.joints` | As `hands`. |
+| `hands.rate` | As `hands`. |
+| `hands.frames` | As `hands`. |
+| `hands.frames[].t` | As `hands`. |
+| `hands.frames[].l` | As `hands`. |
+| `hands.frames[].r` | As `hands`. |
+| `hands.frames[].lf` | As `hands`. |
+| `hands.frames[].rf` | As `hands`. |
+| `hands.filled` | As `hands`. |
+| `hands.filled.l` | As `hands`. |
+| `hands.filled.r` | As `hands`. |
+| `hands.filled.gaps` | As `hands`. |
+| `hands.filled.maxGapMs` | As `hands`. |
+
 ## EDM serialisation
 
-`GET /api/projects/:id/export?format=edm` returns the project's contributions as Europeana Data Model records in JSON-LD (`application/ld+json`, attachment `glossy-<id>.edm.jsonld`), made by `toEdm()` in `server/edm.js`. The document is `{"@context": …, "@graph": [...]}`. Every node's `@id` is a URL on this server.
+`GET /api/projects/:id/export?format=edm` returns the project's contributions as Europeana Data Model records in JSON-LD (`application/ld+json`, attachment `glossy-<id>.edm.jsonld`), made by `toEdm()` in `server/edm.js`. An agent checked the terms for time layers, perspectives, durations, kinds and periods against the published definition (the EDM Definition v5.2.8 and the class pages of the Europeana Knowledge Base). No person who knows EDM has checked them. The document is `{"@context": …, "@graph": [...]}`. Every node's `@id` is a URL on this server. The context needs a reader of JSON-LD 1.1.
 
 Three environment variables configure it:
 
@@ -365,17 +581,37 @@ Three environment variables configure it:
 | Node | `@id` | Properties |
 |---|---|---|
 | `edm:ProvidedCHO`, the project | `/api/projects/<id>` | `dc:title` (project name), `dc:type` `place with voice annotations`, `edm:type` `3D`, `dcterms:created`, `dcterms:modified`, `dcterms:hasPart` (every included contribution), `glossy:contributions` (how many are included), `glossy:withheldForConsent`, `glossy:nativeRecord` (the native export). |
-| `edm:WebResource`, each asset | the asset's URL | `dc:title` (asset name), `dc:format` (the asset `type`, e.g. `gltf`), `edm:type` (`IMAGE`, `VIDEO`, else `3D`), `dcterms:created`, `edm:rights`. |
+| `edm:WebResource`, each asset | the asset's URL | `dc:title` (asset name), `dc:format` (the asset `type`, e.g. `gltf`), `dc:type` (what it is, in one of the words below), `dcterms:created`, `edm:rights`, and `glossy:timeLayer` and `glossy:perspective` when it belongs to any. |
 | `ore:Aggregation`, the project | `/api/projects/<id>#aggregation` | `edm:aggregatedCHO`, `edm:dataProvider`, `edm:provider`, `edm:rights`, `edm:isShownAt` (the main page, `/?project=<id>`), `edm:isShownBy` (the first 3D asset, else the first asset; absent with no assets), `edm:hasView` (the other assets, when there is more than one). |
-| `edm:ProvidedCHO`, each contribution | `/api/projects/<id>/annotations/<aid>` | `dc:title` (`Answer to “<prompt>”`, else the first eight words of the transcript, else `Voice annotation by <author>`), `dc:creator` (author), `dcterms:created`, `dc:type` (`reply to a voice annotation`, `interview answer` or `voice annotation`), `edm:type` `SOUND`, `dcterms:isPartOf` (the project), `dcterms:spatial` (project name and `on <objectId>`), `dc:description` (the transcript, tagged with its language; absent when empty or rejected as unclear), `dc:language` (when a language is known), `dcterms:temporal` (the period's TimeSpan), `edm:isRelatedTo` and `glossy:replyTo` (the parent, when it is included), and the `glossy:` properties below. |
-| `edm:WebResource`, each recording | the audio URL | `dc:format` `audio/webm`, `audio/ogg` or `audio/mp4` by the stored file's extension, else `application/octet-stream`, `ebucore:duration` (ISO 8601 duration, `PT1.2S`), `dcterms:extent` (`1.2 s`), `dcterms:created`, `dc:creator`, `edm:rights`, `dcterms:provenance`: a sentence of paradata saying whether the clip was recorded in a headset or on a desktop, whether a hand trace exists and how many of its frames were reconstructed, and which model and backend transcribed it (with "after the local transcription was rejected as <reason>" when the cloud fallback produced the text, or "a cloud transcription was attempted and failed"), whether the language was detected or set, or that transcription failed or was not done. |
-| `edm:WebResource`, each linked file | the link's `url` | For every link that has a `url` (photographs, documents and pages alike): `dc:title` (title, else the URL), `edm:type` `IMAGE` for a link of kind `image`, `edm:rights`. |
+| `edm:ProvidedCHO`, each contribution | `/api/projects/<id>/annotations/<aid>` | `dc:title` (`Answer to “<prompt>”`, else the first eight words of the transcript, else `Voice annotation by <author>`), `dc:creator` (author), `dcterms:created`, `dc:type` (`reply to a voice annotation`, `interview answer` or `voice annotation`), `edm:type` `SOUND`, `dcterms:isPartOf` (the project), `dcterms:spatial` (project name and `on <objectId>`), `dc:description` (the transcript, tagged with its language; absent when empty or rejected as unclear), `dc:language` (when a language is known), `dcterms:temporal` (the TimeSpan of the note's own `period`, and nothing else; absent without one), `glossy:timeLayer` (its time layers), `dc:subject` (its perspectives), `edm:isRelatedTo` and `glossy:replyTo` (the parent, when it is included), and the `glossy:` properties below. |
+| `edm:WebResource`, each recording | the audio URL | `dc:format` `audio/webm`, `audio/ogg` or `audio/mp4` by the stored file's extension, else `application/octet-stream`, `ebucore:duration` (milliseconds, a number) and `dcterms:extent` (the same as an ISO 8601 duration, to the millisecond, `PT1.25S`), both absent when the length is not known, `dcterms:created`, `dc:creator`, `edm:rights`, `dcterms:provenance`: a sentence of paradata saying whether the clip was recorded in a headset or on a desktop, whether a hand trace exists and how many of its frames were reconstructed, and which model and backend transcribed it (with "after the local transcription was rejected as <reason>" when the cloud fallback produced the text, or "a cloud transcription was attempted and failed"), whether the language was detected or set, or that transcription failed or was not done. |
+| `edm:WebResource`, each linked file | the link's `url` | For every link that has a `url` (photographs, documents and pages alike): `dc:title` (title, else the URL), `dc:type` `image` for a link of kind `image`, `edm:rights`. |
 | `ore:Aggregation`, each contribution | `/api/projects/<id>/annotations/<aid>#aggregation` | `edm:aggregatedCHO`, `edm:dataProvider`, `edm:provider`, `edm:rights`, `edm:ugc` `"true"` (a string), `edm:isShownBy` (the audio), `edm:isShownAt` (the clip in the scene, `/?project=<id>&focus=<aid>`), `edm:hasView` (the linked files, when any). |
-| `edm:TimeSpan`, one per distinct period | `/api/projects/<id>/export#timespan-<n>` | `skos:prefLabel` (the label, else `from–to`), `edm:begin` (`from`, when set), `edm:end` (`to`, when set). |
+| `edm:TimeSpan`, one per distinct period | `/api/projects/<id>/export#timespan-<hash>`, 16 hex characters made from the text of `from`, `to` and `label`: the same period has the same address in every export of the project in the same form, also after other notes came or went. In a reduced form a label that holds a contributor's name is written with a code, so its address is another | `skos:prefLabel` (the label, else `from–to`), `edm:begin` and `edm:end` (`from` and `to`, when they are a year or a date), `skos:note` (any other text, as below). |
+| `edm:TimeSpan`, one per time layer | `/api/projects/<id>/time-layers/<layerId>` | `skos:prefLabel` (the name, and each of `names` tagged with its language), `edm:begin` and `edm:end` as above, `skos:note` (the period's label, and any text that is no year or date), `glossy:sort`, `glossy:position`. |
+| `skos:Concept`, one per perspective | `/api/projects/<id>/perspectives/<perspectiveId>` | `skos:prefLabel` as for a layer, `skos:note` (the description, when there is one), `glossy:sort`, `glossy:position`. |
+
+A property with one value has the value itself, and one with several has a list.
+
+**What a file is.** `dc:type` on a web resource is a word, and not one of the values of `edm:type` (`3D`, `IMAGE`, `VIDEO`), because EDM asks that the two differ.
+
+| `dc:type` | The asset |
+|---|---|
+| `3D model` | `gltf`, `obj` |
+| `point cloud` | `pcd` |
+| `Gaussian splat` | `splat` |
+| `3D model, point cloud or Gaussian splat` | `ply`: the file can hold any of them, and only the page looks inside |
+| `image` | `image`, and a linked file of kind `image`: a photograph, a drawing or a map, which the server cannot tell |
+| `panorama` | `image` with `options.mode` `sphere` |
+| `video`, `panorama video` | `video`, and with `options.mode` `sphere` |
+
+**Begin and end.** `edm:begin` and `edm:end` are written only for a year or a date with the year first, in digits: `1950`, `1950-06`, `1950-06-30`. Any other text, such as `after the war`, `1950s` or `30.06.1950`, goes into `skos:note` as `from: <text>` or `to: <text>`.
+
+**Order.** `glossy:position` on a time layer and on a perspective is its place in the order in which the project shows them, counted from 0 for each of the two kinds, so that a reader who takes the file as a set keeps the order. `glossy:sort` is the record's `sort`, which two of them can share. The order claims nothing about time, because a project may show a later time first. So `edm:isNextInSequence`, which says that one time follows another, is not written.
 
 ### The glossy: namespace
 
-EDM has no place for the scene coordinates, the layer, the recording mode, the interview question, or the traces and word timings, so they are kept under `glossy:` rather than dropped or forced into a property that means something else. On a contribution: `glossy:anchor` (`{x, y, z, objectId?}`, scene metres), `glossy:mode`, `glossy:layer`, `glossy:prompt` (when set), `glossy:gesture` `true` (when a hand trace exists), `glossy:replyTo`, and `glossy:nativeRecord`. On the project: `glossy:contributions`, `glossy:withheldForConsent` and `glossy:nativeRecord`. The pose and hand traces and the word timings are not in the EDM document at all; `glossy:nativeRecord` points at the native export that has them.
+EDM has no place for the scene coordinates, the stage, the recording mode, the interview question, or the traces and word timings, so they are kept under `glossy:` rather than dropped or forced into a property that means something else. On a contribution: `glossy:anchor` (`{x, y, z, objectId?}`, scene metres), `glossy:mode`, `glossy:stage`, `glossy:prompt` (when set), `glossy:gesture` `true` (when a hand trace exists), `glossy:replyTo`, and `glossy:nativeRecord`. EDM lists no property on a web resource for a time layer or a perspective, so a model or a photograph names them with `glossy:timeLayer` and `glossy:perspective`. A contribution names its time layers with `glossy:timeLayer` too, because a layer says when the note is shown and not what time it is about; whoever receives the records can map the layer to a time claim of their own. On a contribution and on an asset, `glossy:everyTimeLayer` `true` and `glossy:everyPerspective` `true` stand for an empty list, where somebody said "always"; a thing about which nobody has said has neither. The tie of a photograph to its note (`noteId`) is not in the EDM file: the note's `edm:hasView` names its photographs. On the project: `glossy:contributions`, `glossy:withheldForConsent` and `glossy:nativeRecord`. The pose and hand traces and the word timings are not in the EDM document at all; `glossy:nativeRecord` points at the native export that has them.
 
 ### @context
 
@@ -385,19 +621,23 @@ EDM has no place for the scene coordinates, the layer, the recording mode, the i
 | `dcterms` | `http://purl.org/dc/terms/` | Dublin Core terms: created, modified, spatial, temporal, extent, provenance, part relations. |
 | `edm` | `http://www.europeana.eu/schemas/edm/` | EDM classes and properties. |
 | `ore` | `http://www.openarchives.org/ore/terms/` | `ore:Aggregation`. |
-| `skos` | `http://www.w3.org/2004/02/skos/core#` | `skos:prefLabel` on a TimeSpan. |
+| `skos` | `http://www.w3.org/2004/02/skos/core#` | `skos:prefLabel` and `skos:note` on a TimeSpan, and `skos:Concept`. |
 | `ebucore` | `http://www.ebu.ch/metadata/ontologies/ebucore/ebucore#` | `ebucore:duration` on a recording. |
-| `glossy` | `https://github.com/ainsleys/glossy-XR#glossy-` | The properties EDM has no place for, above. |
+| `glossy` | `{"@id": "https://github.com/ainsleys/glossy-XR#glossy-", "@prefix": true}` | The properties EDM has no place for, above. `@prefix` is needed because the address ends in `-`: without it a JSON-LD 1.1 reader leaves `glossy:stage` as a bare text. |
+| `glossy:anchor` | `{"@context": {"@vocab": "https://github.com/ainsleys/glossy-XR#glossy-"}}` | The keys inside an anchor (`x`, `y`, `z`, `objectId`, `assetId`, `itemGone`) stand under `glossy:` too. |
 | `edm:aggregatedCHO` | `{"@type": "@id"}` | Value is an identifier, not a string. |
 | `edm:isShownBy` | `{"@type": "@id"}` | Identifier. |
 | `edm:isShownAt` | `{"@type": "@id"}` | Identifier. |
 | `edm:hasView` | `{"@type": "@id"}` | Identifier. |
 | `edm:isRelatedTo` | `{"@type": "@id"}` | Identifier. |
 | `edm:rights` | `{"@type": "@id"}` | Identifier (the licence URI). |
-| `dcterms:temporal` | `{"@type": "@id"}` | Identifier (a TimeSpan). |
+| `dc:subject` | `{"@type": "@id"}` | Identifier (a perspective). |
+| `dcterms:temporal` | `{"@type": "@id"}` | Identifier (the TimeSpan of a period). |
 | `dcterms:isPartOf` | `{"@type": "@id"}` | Identifier. |
 | `dcterms:hasPart` | `{"@type": "@id"}` | Identifier. |
 | `glossy:replyTo` | `{"@type": "@id"}` | Identifier. |
+| `glossy:timeLayer` | `{"@type": "@id"}` | Identifier (a time layer). |
+| `glossy:perspective` | `{"@type": "@id"}` | Identifier (a perspective). |
 | `glossy:nativeRecord` | `{"@type": "@id"}` | Identifier. |
 
 ## Session trace
@@ -482,23 +722,32 @@ A review of a blind remark carries `shown_first: "blind"` in the `PATCH`, with `
 
 ## Versioning
 
-No versioning rule has been written down before; this section records the practice the history follows. The `schema` string of the native export (`glossy-xr/project/0.4`, `glossy-xr/all/0.4`) names the export's version. Adding a field keeps the version: `poseSource`, `links` and `hands` were added under 0.4 without a change. Renaming or removing a field, or changing what an existing field means, changes the version. A reader should therefore ignore fields it does not know and check the `schema` string before relying on a field. The EDM serialisation carries no version of its own; it follows the native record.
+No versioning rule has been written down before; this section records the practice the history follows. The `schema` string of the native export (`glossy-xr/project/0.5`, `glossy-xr/all/0.5`) names the export's version. Adding a field keeps the version: `poseSource`, `links` and `hands` were added under 0.4 without a change. Renaming or removing a field, or changing what an existing field means, changes the version. A reader should therefore ignore fields it does not know and check the `schema` string before relying on a field. The EDM serialisation carries no version of its own; it follows the native record.
+
+**0.5** renames `layer` to `stage`, in the record, in both exports and in EDM (`glossy:layer` is `glossy:stage`). The words are the ones that were stored, also those that are not in the page's menu. The reduced forms of `project` and `all` went from 0.1 to 0.2 for the same reason. In a request the server still takes `layer`: it means `stage`. A change that has both with two different values is refused with 400. A new note is never refused for them: `stage` is taken unless it is empty, then `layer`, then `default`, and the server logs it when the two differ or cannot be read. The page's menu still says "Layer", and so does the key in the session log's `record:start`. The version also adds `timeLayers`, `perspectives`, `updatedAt` and `noteId`. In EDM these changed:
+
+- `ebucore:duration` is a number of milliseconds, and the ISO form is `dcterms:extent`, exact to the millisecond. A length that is not known is absent; it was zero.
+- `edm:begin` and `edm:end` are written only for a year or a date. They held any text of a period; such text is now in `skos:note`.
+- A file's kind is `dc:type` and not `edm:type`, in words of its own (`3D model`, `image`, `panorama`) and no longer `3D`, `IMAGE` or `VIDEO`.
+- The address of a period is made from its text and not from its number in the file.
+- The context says that `glossy:` is a prefix, so a JSON-LD 1.1 reader expands every `glossy:` term. Before, only the few with an entry of their own were expanded. The coordinates in `glossy:anchor` have an address too; they had none and were dropped.
+- New: the TimeSpan of a time layer, the Concept of a perspective, `dc:subject`, and under `glossy:` the terms `timeLayer`, `perspective`, `everyTimeLayer`, `everyPerspective`, `sort` and `position`.
 
 ## Field list
 
-The names this document describes, checked against the code by `test/unit/schema.test.mjs`: `record` against the records `GET /api/projects/:id/annotations` returns, `contribution` against the contributions in `GET /api/projects/:id/export`, `context` against the `@context` keys of `toEdm()`, `project` against `GET /api/projects/:id` and `GET /api/projects` together (without the embedded assets, and only the top level of `script`), `asset` against `GET /api/projects/:id/assets`, `step` and `state` against the steps of a short session, and `chat` against `GET /api/projects/:id/chat`. Every name here is a row in a table headed `Field` in its section, and every row of those tables is a name here.
+The names this document describes, checked against the code by `test/unit/schema.test.mjs`: `record` against the records `GET /api/projects/:id/annotations` returns, `contribution` against the contributions in `GET /api/projects/:id/export`, `context` against the `@context` keys of `toEdm()`, `project` against `GET /api/projects/:id` and `GET /api/projects` together (without the embedded assets, time layers and perspectives, and only the top level of `script`), `asset` against `GET /api/projects/:id/assets`, `timeLayer` and `perspective` against `GET …/time-layers` and `GET …/perspectives`, `step` and `state` against the steps of a short session, `chat` against `GET /api/projects/:id/chat`, `voiceFreeHead` against the heads of the voice-free export and labels, and `voiceFreeLeftOut` against the difference between a contribution with and without `voice=0`, and `movementLeftOut` against what `movement=0` takes away beyond that. Every name here is a row in a table headed `Field` in its section, and every row of those tables is a name here.
 
 ```json
 {
   "record": [
-    "id", "project", "author", "createdAt", "layer", "consent", "cloudConsent",
+    "id", "project", "author", "createdAt", "updatedAt", "stage", "consent", "cloudConsent",
     "audioUrl", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
     "anchor.by", "anchor.size", "anchor.background", "anchor.assetId", "anchor.itemGone",
     "anchor.original", "anchor.original.x", "anchor.original.y", "anchor.original.z", "anchor.original.objectId",
     "anchor.original.by", "anchor.original.size", "anchor.original.background", "anchor.original.assetId",
     "nearObjects", "nearObjects[].objectId", "nearObjects[].angle", "nearObjects[].x", "nearObjects[].y", "nearObjects[].z", "nearObjects[].size", "nearObjects[].assetId",
-    "period", "period.from", "period.to", "period.label",
+    "period", "period.from", "period.to", "period.label", "timeLayers", "perspectives",
     "pose", "pose[].t", "pose[].p", "pose[].q", "poseSource",
     "hands", "hands.joints", "hands.rate", "hands.frames",
     "hands.frames[].t", "hands.frames[].l", "hands.frames[].r", "hands.frames[].lf", "hands.frames[].rf",
@@ -513,7 +762,7 @@ The names this document describes, checked against the code by `test/unit/schema
     "transcription.unclear", "transcription.raw", "transcription.error"
   ],
   "contribution": [
-    "id", "attribution", "timestamp", "layer", "consent", "cloudConsent", "audio", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
+    "id", "attribution", "timestamp", "updatedAt", "timeLayers", "perspectives", "stage", "consent", "cloudConsent", "audio", "durationMs", "levels", "levels.mean", "levels.peak", "levels.floor",
     "anchor", "anchor.x", "anchor.y", "anchor.z", "anchor.objectId",
     "anchor.by", "anchor.size", "anchor.background", "anchor.assetId", "anchor.itemGone",
     "anchor.original", "anchor.original.x", "anchor.original.y", "anchor.original.z", "anchor.original.objectId",
@@ -528,28 +777,46 @@ The names this document describes, checked against the code by `test/unit/schema
     "links", "links[].kind", "links[].asset", "links[].url", "links[].title"
   ],
   "context": [
-    "dc", "dcterms", "edm", "ore", "skos", "ebucore", "glossy",
-    "edm:aggregatedCHO", "edm:isShownBy", "edm:isShownAt", "edm:hasView", "edm:isRelatedTo", "edm:rights",
+    "dc", "dcterms", "edm", "ore", "skos", "ebucore", "glossy", "glossy:anchor",
+    "edm:aggregatedCHO", "edm:isShownBy", "edm:isShownAt", "edm:hasView", "edm:isRelatedTo", "edm:rights", "dc:subject",
     "dcterms:temporal", "dcterms:isPartOf", "dcterms:hasPart",
-    "glossy:replyTo", "glossy:nativeRecord"
+    "glossy:replyTo", "glossy:timeLayer", "glossy:perspective", "glossy:nativeRecord"
   ],
   "project": [
-    "id", "name", "createdAt", "updatedAt", "language", "uiLanguage", "script", "script.questions", "cloudFallback", "assets", "annotationCount"
+    "id", "name", "createdAt", "updatedAt", "language", "uiLanguage", "script", "script.questions", "cloudFallback", "assets", "timeLayers", "perspectives", "annotationCount"
   ],
   "asset": [
     "id", "project", "url", "type", "name", "sort", "createdAt",
     "transform", "transform.scale", "transform.rotX", "transform.rotY", "transform.rotZ",
     "transform.x", "transform.y", "transform.z", "transform.pointSize",
-    "visible", "options", "options.mode", "on", "relation"
+    "visible", "options", "options.mode", "on", "relation", "timeLayers", "perspectives", "noteId"
+  ],
+  "timeLayer": [
+    "id", "project", "name", "names", "period", "period.from", "period.to", "period.label", "sort"
+  ],
+  "perspective": [
+    "id", "project", "name", "names", "description", "sort"
   ],
   "step": [
     "n", "t", "at", "kind", "who", "request", "item", "before", "after", "undoes", "closes", "state", "cleared", "knew"
   ],
   "state": [
-    "name", "on", "relation", "pos", "rot", "scale", "visible"
+    "name", "on", "relation", "pos", "rot", "scale", "visible", "timeLayers", "perspectives"
   ],
   "chat": [
     "id", "project", "session", "role", "text", "audioUrl", "status", "created", "t0", "t1"
+  ],
+  "voiceFreeHead": [
+    "form", "schema", "exportedAt", "project", "withheldForConsent", "proposalsWithheld"
+  ],
+  "voiceFreeLeftOut": [
+    "audio", "levels", "levels.mean", "levels.peak", "levels.floor"
+  ],
+  "movementLeftOut": [
+    "anchor.original", "anchor.original.x", "anchor.original.y", "anchor.original.z", "anchor.original.objectId", "anchor.original.by", "anchor.original.size", "anchor.original.background",
+    "anchor.original.assetId", "pose", "pose[].t", "pose[].p", "pose[].q", "poseSource", "hands", "hands.joints",
+    "hands.rate", "hands.frames", "hands.frames[].t", "hands.frames[].l", "hands.frames[].r", "hands.frames[].lf", "hands.frames[].rf", "hands.filled",
+    "hands.filled.l", "hands.filled.r", "hands.filled.gaps", "hands.filled.maxGapMs"
   ]
 }
 ```
