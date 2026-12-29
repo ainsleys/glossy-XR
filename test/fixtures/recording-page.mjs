@@ -36,8 +36,8 @@ export const page = {
   listener: { context: { state: 'running', createMediaStreamSource: () => ({ connect: nothing, disconnect: nothing }), createAnalyser: () => ({ getByteTimeDomainData: (a) => a.fill(page.loudness) }) } },
   hud: { author: { value: 'First' }, consent: { checked: true }, layer: { value: 'default' }, rec: { classList }, level: { classList }, levelBar: { style: {} }, voiceStart: { checked: true }, status: {} },
   log: Object.assign((kind, data) => logged.push({ kind, ...data }), { session: 's' }), ls: { get: (k, d) => d, set: nothing }, project: { id: 'p' },
-  playingId: null, xrHands: {}, handsPresent: () => true, handsSummary: nothing, recordMode: () => page.mode, cloudOn: () => false, currentQuestion: () => null, qIndex: 0,
-  crosshair: { classList }, cursor: { userData: {}, scale: { setScalar: nothing }, position: new THREE.Vector3() }, talkMode: () => false,
+  playingId: null, headsetWorn: () => true, xrHands: {}, handsPresent: () => true, handsSummary: nothing, recordMode: () => page.mode, cloudOn: () => false, currentQuestion: () => null, qIndex: 0,
+  crosshair: { classList }, cursor: { userData: { edge: { material: {} } }, scale: { setScalar: nothing }, position: new THREE.Vector3() }, talkMode: () => false,
   T: text, say: nothing, setStatus: nothing, fmtDur: String, chatPanel: { messages: [], mesh: {} }, learned: {},
   markers: new Map(), aimPoint: () => ({ point: new THREE.Vector3() }), headAim: () => ({ plain: { point: new THREE.Vector3() }, about: { point: new THREE.Vector3() } }), nearObjects: () => null,
   ...(await import('../../client/src/config.js')), HAND_LOST_BUFFER_MS: BUFFER_MS, HAND_UNTRACKED_MS: 100, HAND_OPEN_MS: OPEN_MS, drawnTransforms: () => ({}), _from: new THREE.Vector3(), _probe: new THREE.Vector3(),
@@ -50,7 +50,7 @@ const names = {};                                              // module -> the 
 for (const [, list, from] of fs.readFileSync(capturePath, 'utf8').matchAll(/^import \{([^}]+)\} from '(\.\/[^']+)';/gm)) names[from] = list.split(',').map((n) => n.trim().split(' as ')[0]).filter(Boolean);
 // What capture.js takes from the page and these tests need no answer from. A name that is neither here nor in `page`, or that
 // the page's own module does not export, stops the tests: a misspelled import must not pass as a function that does nothing.
-const QUIET = new Set(['CHAT_MS_PER_WORD', 'CHAT_SHOW_MS', 'addMarker', 'aimRay', 'bloom', 'raycaster', 'refreshIdleStatus', 'speakVolume', 'statusLine', 'stepQuestion', 'stopAll', 'xrPanel']);
+const QUIET = new Set(['CHAT_MS_PER_WORD', 'CHAT_SHOW_MS', 'addMarker', 'aimRay', 'answerSaved', 'answerTo', 'awaitWords', 'bloom', 'drawsProposals', 'freshNote', 'onDerivedMark', 'onFreshNote', 'raycaster', 'refreshIdleStatus', 'speakVolume', 'statusLine', 'stepQuestion', 'stopAll', 'wordsCame', 'xrPanel']);
 function standIn(file, list) {
   const own = fs.readFileSync(new URL(file, capturePath), 'utf8');
   const exported = new Set([...own.matchAll(/^export (?:async )?(?:const|let|function|class) (\w+)/gm)].map((m) => m[1]).concat([...own.matchAll(/^export \{([^}]+)\}/gm)].flatMap((m) => m[1].split(',').map((n) => n.trim().split(' as ').pop()))));
@@ -60,7 +60,7 @@ function standIn(file, list) {
     return n in page ? `export const ${n} = globalThis.standIns.${n};` : `export const ${n} = () => {};`;
   }).join('\n'));
 }
-const swap = Object.fromEntries(['./api.js', './panel.js', './travel.js', './playback.js', './main.js', './config.js'].map((m) => [m, standIn(m, names[m])]));
+const swap = Object.fromEntries(['./api.js', './panel.js', './travel.js', './playback.js', './main.js', './config.js', './headset-off.js', './derived.js'].map((m) => [m, standIn(m, names[m])]));
 register('data:text/javascript,' + encodeURIComponent(`const swap = ${JSON.stringify(swap)};
 export const resolve = (specifier, context, next) => (context.parentURL?.endsWith('/capture.js') && swap[specifier] ? { url: swap[specifier], shortCircuit: true } : next(specifier, context));`));
 export const capture = await import(capturePath);

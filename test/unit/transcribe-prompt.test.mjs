@@ -18,10 +18,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createTranscriber, promptText, promptIds, retryOptions, PROMPT_MAX_TOKENS } from '../../server/transcribe.js';
+import { createTranscriber, promptText, promptIds, endPrompt, retryOptions, PROMPT_MAX_TOKENS } from '../../server/transcribe.js';
 
 const MODEL = process.env.GLOSSY_WHISPER_MODEL || 'onnx-community/whisper-base_timestamped';
 const CACHE = process.env.GLOSSY_MODEL_CACHE || path.join(os.homedir(), '.cache', 'glossy-xr', 'models');
@@ -51,11 +52,57 @@ test('prompt ids start with startofprev, end with the language and task tokens, 
   const ids = promptIds(tokenizer, ['lyre', 'censer'], 'en');
   assert.deepEqual(ids.slice(0, 1), [1]);
   assert.deepEqual(ids.slice(-3), [2, 3, 4]);
-  assert.equal(ids.length, 1 + ' lyre, censer'.length + 3);
+  assert.equal(ids.length, 1 + ' lyre, censer.'.length + 3);
   const long = promptIds(tokenizer, Array.from({ length: 20 }, (_, i) => `name${String.fromCharCode(97 + i)}`), 'en');
   assert.ok(long.length - 4 <= PROMPT_MAX_TOKENS, `prompt of ${long.length - 4} tokens`);
   assert.equal(promptIds(tokenizer, [], 'en'), null);
   assert.equal(promptIds(tokenizer, ['lyre'], 'xx'), null);        // no such language token
+});
+
+// Without the stop Whisper sometimes went on with the list of names before the remark, or in place of it.
+// The text between <|startofprev|> and the three start tokens, with the stand-in tokenizer above.
+const promptOf = (names) => {
+  const specials = { '<|startofprev|>': 1, '<|startoftranscript|>': 2, '<|en|>': 3, '<|transcribe|>': 4 };
+  const ids = promptIds({ encode: (s) => (s in specials ? [specials[s]] : [...s].map((c) => 100 + c.charCodeAt(0))) }, names, 'en');
+  return ids && String.fromCharCode(...ids.slice(1, -3).map((id) => id - 100));
+};
+
+test('the prompt ends with a full stop when there is one name', () => {
+  assert.equal(promptOf(['oil-lamp_2']), ' oil lamp.');
+});
+
+test('the prompt ends with a full stop when names were dropped to fit', () => {
+  const names = Array.from({ length: 20 }, (_, i) => `name${String.fromCharCode(97 + i)}`), text = promptOf(names);
+  assert.ok(text.length <= PROMPT_MAX_TOKENS, `prompt of ${text.length} tokens`);
+  assert.doesNotMatch(text, /namet/, 'no name was dropped; the list is too short for this test');
+  assert.match(text, /^ namea, nameb, .*name[a-z]\.$/);
+});
+
+test('no full stop is added to an empty prompt', () => {
+  assert.equal(endPrompt(promptText(['mesh_0'])), '');
+  assert.equal(promptOf([]), null);
+  assert.equal(promptOf(['mesh_0', 'group']), null);
+});
+
+test('the hosted backend sends the same text, and no prompt when no name is left', async (t) => {
+  const bodies = [];
+  const stub = http.createServer((req, res) => {
+    let body = ''; req.setEncoding('latin1'); req.on('data', (d) => { body += d; });
+    req.on('end', () => { bodies.push(body); res.setHeader('content-type', 'application/json'); res.end('{"text":"ok","words":[],"language":"english"}'); });
+  });
+  await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
+  t.after(() => stub.close());
+  // the backend is chosen when the module loads, so a second copy of it is loaded with these settings
+  const set = { GLOSSY_TRANSCRIBE: 'openai', GLOSSY_TRANSCRIBE_FALLBACK: '', OPENAI_API_KEY: 'made-up', OPENAI_BASE_URL: `http://127.0.0.1:${stub.address().port}` };
+  const before = Object.fromEntries(Object.keys(set).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, set);
+  t.after(() => { for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
+  const hosted = (await import('../../server/transcribe.js?hosted')).createTranscriber({ log: quiet });
+  await transcribe(hosted, CLIP, { language: 'en', names: ['censer_1', 'lyre-wall'] });
+  await transcribe(hosted, CLIP, { language: 'en', names: ['mesh_0'] });
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].match(/name="prompt"\r\n\r\n(.*)\r\n/)?.[1], 'censer, lyre wall.');
+  assert.doesNotMatch(bodies[1], /name="prompt"/);
 });
 
 test('the second decode of a repeating transcript forbids repeated trigrams and drops the prompt', () => {

@@ -20,7 +20,9 @@ const MAX_ERRORS = 10;                          // a refusal names at most this 
 const MAX_REMARKS = 5000, MAX_WORDS = 2000, MAX_TEXT = 20_000, MAX_MADE_BY = 8 * 1024;   // a file over one of these is refused; MAX_MADE_BY is in bytes of JSON
 const MAX_NAME = 200, MAX_PARTS = 100;          // a session, an id or a file name; the recordings of one session
 const MAX_TIME = 1e10, MAX_REMARK_MS = 600_000; // about 115 days on the page clock; ten minutes for one remark
-const MARGIN_MS = 500;                          // sound kept on either side of a remark
+const MAX_THINGS = 20;                          // the things one remark is about together
+const MAX_SAID = { part: 200, absent: 200, why: 500, guess: 200 };   // the short texts of a proposal, in characters
+const MARGIN_MS = 500;                         // sound kept on either side of a remark
 
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -66,7 +68,7 @@ export function checkProposals(file, projectId) {
   if (!Array.isArray(file.remarks)) return [...errors, 'remarks must be a list'];
   if (file.remarks.length > MAX_REMARKS) return [...errors, `remarks must be at most ${MAX_REMARKS}`];
 
-  const seen = new Set();
+  const seen = new Set(), ids = new Set(file.remarks.map((r) => r?.id).filter(isText));
   for (const [i, r] of file.remarks.entries()) {
     if (errors.length >= MAX_ERRORS) break;
     if (!isObject(r)) { errors.push(`remark ${i + 1}: must be an object`); continue; }
@@ -90,6 +92,15 @@ export function checkProposals(file, projectId) {
     optional(where, 'proposal.ranked', p.ranked, (v) => Array.isArray(v) && v.every(isText), 'a list of object ids');
     for (const k of ['asset', 'relation']) optional(where, `proposal.${k}`, p[k], (v) => typeof v === 'string' && v.length <= MAX_TEXT, 'text or null');
     optional(where, 'proposal.confidence', p.confidence, isNumber, 'a number');
+    // what the remark is about, more closely than one thing: all of it may be left out
+    const several = (v) => Array.isArray(v) && v.length >= 2 && v.length <= MAX_THINGS && v.every(isText);
+    optional(where, 'proposal.objects', p.objects, several, `a list of 2 to ${MAX_THINGS} object ids`);
+    if (several(p.objects) && !p.objects.includes(p.object)) errors.push(`${where}proposal.object must be one of proposal.objects`);
+    optional(where, 'proposal.main_told', p.main_told, (v) => typeof v === 'boolean', 'true or false');
+    optional(where, 'proposal.points', p.points, (v) => Array.isArray(v) && (v.length === 1 || v.length === 2), 'a list of 1 or 2 points');
+    if (Array.isArray(p.points)) p.points.slice(0, 2).forEach((at, n) => { if (!isObject(at) || !isText(at.on) || !Array.isArray(at.at) || at.at.length !== 3 || !at.at.every(isNumber)) errors.push(`${where}proposal.points[${n}] must have an object id on and three numbers at`); });
+    for (const [k, most] of Object.entries(MAX_SAID)) optional(where, `proposal.${k}`, p[k], (v) => typeof v === 'string' && v.length <= most, `text of at most ${most} characters`);
+    optional(where, 'proposal.carries_on', p.carries_on, (v) => ids.has(v), 'the id of a remark of this file');
   }
   return errors.slice(0, MAX_ERRORS);
 }

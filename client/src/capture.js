@@ -11,10 +11,12 @@ import * as THREE from 'three';
 import { HandTrace } from './hands.js';
 import { VoiceRecorder, SessionAudio } from './recorder.js';
 import { annotations as annotationsApi, chat as chatApi } from './api.js';
-import { T, say, setStatus, fmtDur, statusLine, chatPanel, xrPanel, CHAT_SHOW_MS, CHAT_MS_PER_WORD, learned } from './panel.js';
+import { T, say, setStatus, fmtDur, statusLine, chatPanel, xrPanel, CHAT_SHOW_MS, CHAT_MS_PER_WORD, learned, awaitWords, wordsCame } from './panel.js';
 import { _from, _probe } from './travel.js';
 import { MARKER_RADIUS, QUIET_PEAK, SILENT_PEAK } from './config.js';
-import { markers, addMarker, bloom, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus, headAim, nearObjects, stopAll, drawnTransforms } from './playback.js';
+import { markers, addMarker, bloom, freshNote, onFreshNote, aimPoint, aimRay, raycaster, playingId, refreshIdleStatus, headAim, nearObjects, stopAll, drawnTransforms, drawsProposals } from './playback.js';
+import { onDerivedMark, answerTo, answerSaved } from './derived.js';
+import { headsetWorn } from './headset-off.js';
 import { carry, carryDirection } from '../../shared/transform.js';
 import {
   VISITOR, scene, camera, rig, renderer, listener, hud, log, ls, project, xrHands,
@@ -118,7 +120,9 @@ let releasedEarly = false;           // trigger/button let go before the microph
 let recOpts = {};                    // { parent } for a reply
 // The always-on recording (see sessionCapture): its state, and what counts as a recording to the rest of the page.
 const VOICE_STOP_LEVEL = 0.06;   // VOICE_STOP, which is declared further down with the voice-start rule
-const sess = { spokeAt: 0, above: 0, quiet: 0, silent: 0, voiced: 0, low: 0, last: 0, hands: false, retryAt: 0, floor: 0, floorAt: 0, winAt: 0, winMin: 0, winMax: 0, heard: false, hold: false, vStop: VOICE_STOP_LEVEL, sampled: false, askedAt: 0 };   // sampled: this headset session's voice sample is logged; askedAt: when the panel first asked for the name (panel.js). main.js clears both at the session's start
+// hands: the wearer uses hands, in view or not, so the recording runs; keeps: a hand was tracked, so the session recording
+// goes on when controllers are picked up; clearAt: since when the headset has reported no controller (0 while it reports one).
+const sess = { spokeAt: 0, above: 0, quiet: 0, silent: 0, voiced: 0, low: 0, last: 0, hands: false, keeps: false, clearAt: 0, retryAt: 0, floor: 0, floorAt: 0, winAt: 0, winMin: 0, winMax: 0, heard: false, hold: false, vStop: VOICE_STOP_LEVEL, sampled: false };   // sampled: this headset session's voice sample is logged. main.js clears it at the session's start
 const headNote = (via) => via === 'mic' || via === 'session';   // a note that lands on what the head rested on
 const listening = () => recorder.isRecording && recOpts.via === 'session' && !sess.spokeAt;
 const noteRunning = () => recorder.isRecording && !listening();
@@ -307,7 +311,7 @@ function resetRecordingUi() {
 const pendingMarkers = new Set();
 function placeProvisional(anchor, assetId) {
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(MARKER_RADIUS, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, wireframe: true, fog: false }));
-  mesh.position.copy(anchor); mesh.userData.assetId = assetId;
+  mesh.position.copy(anchor); mesh.userData.assetId = assetId; mesh.visible = !drawsProposals();   // no spoken note is drawn beside proposed ones
   scene.add(mesh); pendingMarkers.add(mesh);
   lastPlacementMs = Math.round(performance.now() - releaseAt);
   return mesh;
@@ -340,12 +344,13 @@ async function endRecording(reason = 'release', { detach = false } = {}) {
   const hands = handTrace.stop();
   const peak = recPeak;                                      // the always-on recording starts again at once, and that resets recPeak
   const levels = voicedLevels();                             // and voiced
+  const answer = levels && answerTo(levels.t0, levels.t1);   // the proposed note whose card was up longest while the remark was spoken, if any (derived.js); a clip without a voice answers nothing
   const clip = await recorder.stop();
   resetRecordingUi();
   log('record:end', { reason, source: opts.via, durationMs: heldMs, hands: handsSummary(hands), about: headNote(opts.via) && !parentRec ? { object: objectId, first: opts.anchor?.objectId, rested: dwellAnchor()?.scores } : undefined });
-  // The first voice of a headset session in the always-on recording is a known sample of the wearer's voice (the panel
-  // asks for their name, unless a question is waiting), so later analysis can tell it from other voices. Whatever was said, it is logged once, and
-  // the clip goes on to be an ordinary note.
+  // The first voice of a headset session in the always-on recording is a known sample of the wearer's voice, so
+  // later analysis can tell it from other voices. Whatever was said, it is logged once, and the clip goes on to be an
+  // ordinary note.
   if (opts.via === 'session' && !sess.sampled && levels) { sess.sampled = true; log('session:voice-sample', levels); }
   if (!clip) { clearProvisional(provisional); saving = false; log('record:discarded', { reason: 'too short', source: opts.via, durationMs: heldMs }); return setStatus(''); }   // quietly: a slipped pinch is not worth a message (the wearer, 21 Oct)
   // Raising the wrist and lowering it again without a word left an empty note on the object (14 Dec 2026). The wrist
@@ -366,17 +371,27 @@ async function endRecording(reason = 'release', { detach = false } = {}) {
       });
       clearProvisional(provisional);
       const quiet = levelNode && peak < QUIET_PEAK;                 // the level meter never moved: likely the wrong input or a muted microphone
-      const saved = parentRec ? T('status.savedReply', { author: parentRec.author })
-        : T(objectId ? (hands ? 'status.savedOnWith' : 'status.savedOn') : hands ? 'status.savedWith' : 'status.saved', { dur: fmtDur(clip.durationMs), object: objectId });
       // The first save of a session says what the chime that comes with it means: in a worn session (18 Dec 2026) the
       // chime played four times and the wearer did not know what it was.
-      const line = quiet ? T('status.savedQuiet', { saved }) : saved;
-      setStatus(learned.chime ? line : T('status.savedChime', { saved: line }), { hold: quiet ? 5000 : headNote(opts.via) ? 4000 : 2000 });   // the wrist microphone's line is read after the hand comes down
+      const chimeKnown = learned.chime;
+      // The line for a note on this object. It is written again when the transcript comes, because the words may have moved
+      // the note to another thing (awaitWords in panel.js). In a pass over proposed notes no spoken note is drawn on a thing, and the line names none.
+      const savedLine = (object) => {
+        const saved = parentRec ? T('status.savedReply', { author: parentRec.author })
+          : T(object && !drawsProposals() ? (hands ? 'status.savedOnWith' : 'status.savedOn') : hands ? 'status.savedWith' : 'status.saved', { dur: fmtDur(clip.durationMs), object });
+        const line = quiet ? T('status.savedQuiet', { saved }) : saved;
+        return chimeKnown ? line : T('status.savedChime', { saved: line });
+      };
+      setStatus(savedLine(objectId), { hold: quiet ? 5000 : headNote(opts.via) ? 4000 : 2000 });   // the wrist microphone's line is read after the hand comes down
       learned.chime = true;
       log('record:saved', { id: rec.id, source: opts.via, durationMs: clip.durationMs, placementMs: lastPlacementMs, quiet: !!quiet, objectId, hands: handsSummary(rec.hands), reply: !!parentRec, question: q ? qIndex : undefined });
+      answerSaved(answer, rec.id);
       if (headNote(opts.via)) learned.note = true;
-      addMarker(rec);                  // local echo; server broadcast is deduped by id (the parent's reply count arrives as annotation:updated)
+      addMarker(rec);                 // local echo; server broadcast is deduped by id (the parent's reply count arrives as annotation:updated)
+      freshNote(rec.id);
       bloom(rec.id);
+      awaitWords(rec.id, savedLine(objectId), savedLine);
+      if (markers.has(rec.id)) wordsCame(markers.get(rec.id).record);   // the transcript may have overtaken the answer to the upload
       if (q) stepQuestion(1);
     } catch (e) {
       clearProvisional(provisional);
@@ -658,6 +673,7 @@ let voiceAbove = 0, voiceQuiet = 0, voiceArmed = true;   // armed: a quiet momen
 function voiceStart(now) {
   if (!renderer.xr.isPresenting || !handsPresent() || !hud.voiceStart.checked || !levelNode) return;
   if (recordMode() !== 'voice') return;                                                       // the wrist microphone or the pinch is the arming now
+  if (!headsetWorn()) { voiceAbove = 0; return; }                                            // a voice near a headset that was put down
   if (messaging) { voiceAbove = 0; return; }                                                 // talking to the laptop is not a clip
   if ('speechSynthesis' in window && speechSynthesis.speaking) { voiceAbove = 0; return; }   // the Ask voice is not the visitor
   if (playingId && !recorder.isRecording) { voiceAbove = 0; return; }                        // nor is a clip being listened to
@@ -675,8 +691,8 @@ function voiceStart(now) {
   else voiceAbove = 0;
 }
 
-// Always recording (the default with hands in a headset, 15 Dec 2026). Once a headset session has hands tracked,
-// two things run on the microphone. The whole session is recorded and sent to the server in pieces (SessionAudio),
+// Always recording (the default with hands in a headset, 15 Dec 2026). In a headset session with no controller,
+// whether or not a hand is in view, two things run on the microphone. The whole session is recorded and sent to the server in pieces (SessionAudio),
 // so nothing that was said is lost. And the page cuts live notes out of what it hears: a clip recorder is always
 // running, a voice makes its clip a note, and a pause of SESSION_PAUSE_MS ends the note and saves it on the thing
 // the head rested on while the person spoke. Nobody has to do anything to record. This replaced the wrist
@@ -688,7 +704,7 @@ function voiceStart(now) {
 // is that state. To the rest of the page a listening recorder is not a recording: hints show, notes can be played,
 // a question can be read aloud. It stands down while a note plays or the page speaks, so those are not taken for
 // the visitor.
-const SESSION_ROLL_MS = 2500, SESSION_PAUSE_MS = 2000, SESSION_MAX_MS = 90_000, SESSION_SILENT = 0.02, SESSION_SILENT_MS = 600, SESSION_VOICED_MS = 180, SESSION_DIP_MS = 350, SESSION_VOICE_WINDOW_MS = 1500, SESSION_LISTEN_MAX_MS = 8000, MIC_RETRY_MS = 5000, SESSION_FLOOR_RISE_S = 10, SESSION_STEADY_MS = 1200;
+const SESSION_ROLL_MS = 2500, SESSION_PAUSE_MS = 2000, SESSION_MAX_MS = 90_000, SESSION_SILENT = 0.02, SESSION_SILENT_MS = 600, SESSION_VOICED_MS = 180, SESSION_DIP_MS = 350, SESSION_VOICE_WINDOW_MS = 1500, SESSION_LISTEN_MAX_MS = 8000, MIC_RETRY_MS = 5000, SESSION_FLOOR_RISE_S = 10, SESSION_STEADY_MS = 1200, CONTROLLER_WAIT_MS = 1000;
 const sessionAudio = new SessionAudio(async (meta, blob) => {
   // The address is the project and session the part began in, not the ones current when a piece is sent.
   const url = `/api/projects/${meta.project}/session-audio/${meta.session}?part=${meta.part}&seq=${meta.seq}&t0=${meta.t0}&wall=${meta.wall}&mime=${encodeURIComponent(meta.mime)}`;
@@ -711,24 +727,75 @@ async function dropListening() {
   await recorder.stop();
   resetRecordingUi();
 }
+/** What the page itself still lacks before anything may be recorded: a project, a name, the consent box. '' when nothing is missing. */
+function recordingLacks() {
+  if (!project) return 'project';
+  const name = !!hud.author.value.trim(), consent = hud.consent.checked;
+  return name ? (consent ? '' : 'consent') : consent ? 'name' : 'nameAndConsent';
+}
+/**
+ * Why nothing of what the wearer says is being recorded in the always-recording mode in the headset, as the last part of
+ * a notRecording.* key, or '' while something is recorded: the whole session, a note, or a message to the laptop. The
+ * panel shows it (panel.js), so a wearer never talks to a page that keeps nothing without being told. It follows the rules
+ * of sessionCapture and changes none of them. The way in which speech begins a note has an answer only while the page is
+ * paused (headset-off.js) and speech would begin one otherwise (voiceStart). With pinch and hold and with the wrist
+ * microphone there is none: nothing records between two notes there, and a movement starts nothing.
+ */
+function notRecording() {
+  if (!renderer.xr.isPresenting || noteRunning()) return '';
+  const paused = !headsetWorn(), voice = recordMode() === 'voice';
+  if (recordMode() !== 'session' && !(voice && paused && hud.voiceStart.checked && handsPresent())) return '';
+  const lacks = recordingLacks();
+  if (lacks) return lacks;
+  if (micState === 'blocked') return 'micBlocked';
+  if (voice && micState !== 'ready') return 'mic';
+  if (paused) return controllersHeld() && !handsPresent() ? 'controller' : 'paused';   // with controllers a movement brings back no recording, and the trigger records during the pause too
+  if (micState === 'ready' && sessionAudio.on) return '';      // also with controllers picked up after hands: the session recording goes on
+  if (!sess.hands) return controllersHeld() ? 'controller' : 'starting';   // 'starting': the wait of CONTROLLER_WAIT_MS
+  if (micState !== 'ready') return 'mic';
+  return recorder.isRecording ? '' : 'starting';
+}
+const controllersHeld = () => [...(renderer.xr.getSession()?.inputSources || [])].some((src) => !src.hand && src.gamepad);
+/**
+ * The headset was put down, hidden, or slept (headset-off.js): no sound is kept from here on, only its level in the log. A note that
+ * is running is ended and saved, whatever began it, a message is ended and sent, and a listening clip is dropped. It does
+ * not wait for the next frame, because a hidden headset has none. The microphone itself stays open for when it goes on.
+ */
+function stopCapture(now) {
+  if (messaging) endMessage();
+  else if (listening()) dropListening();
+  else if (recorder.isRecording) { releaseAt = now; endRecording('headset-off'); }
+  sessionAudio.stop();
+}
 function sessionCapture(now) {
-  // May anything be recorded at all: a headset session, this mode, a project, a name and the consent box. Without
-  // them a note that is running is ended and saved, a listening clip is dropped, and the session recording stops.
-  const may = renderer.xr.isPresenting && recordMode() === 'session' && !!project && !!hud.author.value.trim() && hud.consent.checked;
+  // May anything be recorded at all: a headset session, this mode, a project, a name, the consent box, and the headset on
+  // somebody's head. Without them a note that is running is ended and saved, a listening clip is dropped, and the session
+  // recording stops.
+  const may = renderer.xr.isPresenting && recordMode() === 'session' && !recordingLacks() && headsetWorn();
   if (!may) {
-    sess.hands = false;
+    sess.hands = sess.keeps = false; sess.clearAt = 0;
     if (listening()) dropListening(); else if (recOpts.via === 'session' && recorder.isRecording) { releaseAt = now; endRecording('off'); }
     sessionAudio.stop();
     return;
   }
-  // It begins when hands are tracked and then goes on for the session: a headset
-  // that stops reporting the hands for a while must not stop the recording.
+  // It begins at once when a hand is tracked, and without any hand when the headset has reported no controller for
+  // CONTROLLER_WAIT_MS: a seated wearer's hands may rest in the lap, never in view. The wait is there because the headset
+  // may report its controllers only some time after the session starts. Then it goes on for the session: a headset that stops
+  // reporting the hands for a while must not stop the recording.
   // Controllers picked up in place of hands take it back: their trigger records, and a listening clip would be in its way.
-  // In talk mode the hands are not waited for: a wearer with the hands in the lap or out of view still talks.
-  const controllers = [...(renderer.xr.getSession()?.inputSources || [])].some((src) => !src.hand && src.gamepad);
-  if (handsPresent() || (talkMode() && !controllers)) sess.hands = true;
+  // The session recording goes on then if a hand was tracked before (sess.keeps). If none was, the wearer holds
+  // controllers that the headset reported late, and everything stops: a note that is running is ended and saved.
+  // In talk mode there is no wait: it begins at once when no controller is there.
+  const controllers = controllersHeld();
+  if (controllers) sess.clearAt = 0; else if (!sess.clearAt) sess.clearAt = now;
+  if (handsPresent() || (talkMode() && !controllers)) sess.hands = sess.keeps = true;
   else if (controllers) sess.hands = false;
-  if (!sess.hands) { if (listening()) dropListening(); return; }
+  else if (now - sess.clearAt > CONTROLLER_WAIT_MS) sess.hands = true;
+  if (!sess.hands) {
+    if (listening()) dropListening(); else if (!sess.keeps && recOpts.via === 'session' && recorder.isRecording) { releaseAt = now; endRecording('controllers'); }
+    if (!sess.keeps) sessionAudio.stop();
+    return;
+  }
   if (listening() && recOpts.projectId !== project.id) { dropListening(); return; }   // a clip begun in another project: its note would be thrown away
   const others = !!playingId || ('speechSynthesis' in window && (speechSynthesis.speaking || speechSynthesis.pending)) || !!messaging || sess.hold || talkHeld(now);   // sound that is not the visitor telling something
   if (!recorder.isRecording) {
@@ -794,7 +861,7 @@ function sessionCapture(now) {
 }
 
 // The cursor's two looks. 'record': the red cursor of a note being recorded. 'aim': while the always-on recording only
-// listens, a small dim grey mark where a note would go, so the wearer sees what the head is aimed at before speaking
+// listens, a small pale mark where a note would go, so the wearer sees what the head is aimed at before speaking
 // (16 Dec 2026: a first-time wearer took the target to be the exact centre of the view). null hides it.
 function cursorAs(kind) {
   if (cursor.userData.kind !== kind) {
@@ -802,6 +869,7 @@ function cursorAs(kind) {
     cursor.material = kind === 'aim' ? cursor.userData.aimMaterial : cursor.userData.recordMaterial;
     cursor.scale.setScalar(kind === 'aim' ? 0.5 : 1);
     cursor.renderOrder = kind === 'aim' ? 997 : 0;
+    const edge = cursor.userData.edge; edge.renderOrder = cursor.renderOrder - 1; edge.material.depthTest = kind !== 'aim';   // the dark edge is drawn first and the lines over it
   }
   cursor.visible = !!kind;
 }
@@ -816,11 +884,13 @@ function trackRecording() {
     // always-recording mode from when the voice begins, and with the wrist microphone for the whole clip.
     const head = headNote(recOpts.via) && !recOpts.parent;
     // The cursor sits where the note would go: on the thin object when the cone chose one (about), else where the ray
-    // hit. While only listening it is the aim mark, shown when hands are seen and something is aimed at, and hidden
-    // while a note plays or the chat board is open.
+    // hit. While only listening it is the aim mark, shown when something is aimed at, whether or not a hand is in view (a
+    // seated wearer's hands rest in the lap, out of sight), and hidden while a note plays or the chat board is open.
+    // It also keeps off a note that was just saved, since the head still rests there and the mark would cover the new note,
+    // and off the marks of proposed notes; it is hidden for as long as the head rests on one (derived.js).
     const { plain, about } = head ? headAim(anchorSource, listening() ? null : near) : { plain: aimPoint(anchorSource) };
     cursor.position.copy(head ? about.point : plain.point);
-    if (listening()) cursorAs(head && handsPresent() && !talkMode() && !playingId && !chatPanel.mesh.visible && (plain.hit || about.by === 'cone') ? 'aim' : null);
+    if (listening()) cursorAs(head && !talkMode() && !playingId && !chatPanel.mesh.visible && (plain.hit || about.by === 'cone') && !onFreshNote(cursor.position, MARKER_RADIUS * 0.75) && !onDerivedMark(cursor.position, MARKER_RADIUS * 0.75) ? 'aim' : null);
     if (head && dwellSample(about, levelNode ? measureLevel() : 1, performance.now()) && !listening() && recOpts.via === 'mic') {   // the wrist microphone's line names the thing the note is now about; the always-on line says only "talking…"
       recStatusBase = T('status.talkingAbout', { object: dwell.lead }); recSecs = -1;
     }
@@ -828,8 +898,9 @@ function trackRecording() {
   else if (anchorSource && !starting && !recorder.isRecording && recOpts.via === 'session' && !sess.spokeAt) resetRecordingUi();   // only listening: nothing was lost, and sessionCapture asks for the microphone again
   else if (anchorSource && !starting && !recorder.isRecording) { log('record:end', { reason: 'track-ended', source: recOpts.via }); resetRecordingUi(); say('status.micStoppedNothingSaved', {}, { hold: 3000 }); }   // the track ended under us (a hold, or the hover text replaces it in the same frame)
   // The listening clip is begun again every few seconds, and the aim mark stays through that. It goes when the
-  // always-on recording stops (sess.hands is cleared then), when the hands are lost, a note plays or the chat panel shows.
-  if (cursor.userData.kind === 'aim' && !(renderer.xr.isPresenting && recordMode() === 'session' && sess.hands && handsPresent() && !playingId && !chatPanel.mesh.visible)) cursorAs(null);
+  // always-on recording stops (sess.hands is cleared then, also when controllers are picked up: their trigger records where
+  // their own ray points, not where the head does), when a note plays or the chat panel shows.
+  if (cursor.userData.kind === 'aim' && !(renderer.xr.isPresenting && recordMode() === 'session' && sess.hands && !playingId && !chatPanel.mesh.visible)) cursorAs(null);
 }
 
 // play() in playback.js ends the always-on note before a clip plays and records the release time through this
@@ -841,5 +912,5 @@ export {
   starting, recOpts, sess, listening, noteRunning, lastPlacementMs, pendingMarkers,
   carryPoints, beginRecording, releaseRecording, endRecording, setReleaseAt, trackRecording,
   messaging, onChat, spoken, talkHeld, updateTalk, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
-  wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture, forgetWaiting,
+  wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture, stopCapture, recordingLacks, notRecording, forgetWaiting,
 };

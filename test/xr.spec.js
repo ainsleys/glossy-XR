@@ -281,7 +281,7 @@ test('a thumb swiped along the index finger steps and turns the person, on the c
   expect(moves[3][1]).toBe(1.2); expect(moves[4][1]).toBeGreaterThanOrEqual(1.2); expect(moves[5][1]).toBe(0); expect(moves.slice(6, 9).map((m) => m[1])).toEqual([30, 30, 15]);
 });
 
-// Hold mode (18 Dec 2026, the default): the thumb held on the index finger, read every frame from the joints
+// Hold mode (18 Dec 2026; chosen, no longer the default): the thumb held on the index finger, read every frame from the joints
 // (shared/thumb-hold.js). The emulated hands do not move their thumbs, so the page's dev handle puts a thumb position in
 // place of a hand's joints, as the microgesture handle injects a label. Positions are metres in the index finger's frame:
 // `along` from its first joint toward the tip, `across` to the side (toward the palm is -across on the right hand).
@@ -311,7 +311,7 @@ async function holdEvents(page, request, name) {
 }
 
 test('hold mode: the right thumb held toward the tip glides along the gaze and stops on release; tucked back toward the palm it glides back', async ({ page, request }) => {
-  await handsInHeadset(page, request, 'xr-hold-move', { recordMode: 'mic', locoHand: 'both' });   // hold is the default
+  await handsInHeadset(page, request, 'xr-hold-move', { recordMode: 'mic', locoMode: 'hold', locoHand: 'both' });
   expect(await page.evaluate(() => document.querySelector('#locoMode').value)).toBe('hold');
   await page.evaluate(() => { window.__xr.quaternion.set(0, 0.7426, 0, 0.6697); });   // toward the far corner, with open floor ahead
   await thumb(page, 'right', REST_R);
@@ -661,14 +661,14 @@ test('with controllers, the left thumbstick glides you where you look and the ri
 test('in the headset: the panel says how to travel, "closer" shows only on the way up, and the saved line is in plain words', async ({ page, request }) => {
   await openProject(page, request, 'xr-panel-words');
   await prepareRecording(page, 'Speaker');
-  await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; document.querySelector('#recordMode').value = 'mic'; });
+  await page.evaluate(() => { window.__xr.primaryInputMode = 'hand'; document.querySelector('#recordMode').value = 'mic'; document.querySelector('#locoMode').value = 'hold'; });
   await page.locator('#VRButton').click();
   await page.waitForFunction(() => window.__glossy.renderer.xr.isPresenting, null, { timeout: 15_000 });
   await expect.poll(() => page.evaluate(() => window.__glossy.wristMic.group.visible), { timeout: 10_000 }).toBe(true);
   await page.evaluate(() => { const d = window.__xr; d.position.set(0, 1.6, 0.6); const p = -0.35; d.quaternion.set(Math.sin(p / 2), 0, 0, Math.cos(p / 2)); d.hands.left.position.set(-0.3, 1.0, 0.4); });
   // the hint under the status line names both things a person can do
   await expect.poll(() => page.evaluate(() => window.__glossy.xrPanel.drawn.hint)).toContain(t('hint.leaveMic'));
-  expect(await page.evaluate(() => window.__glossy.xrPanel.drawn.hint)).toContain(t('hint.holdTravel'));   // hold is the default way to travel, and the hint is the one for the way in force
+  expect(await page.evaluate(() => window.__glossy.xrPanel.drawn.hint)).toContain(t('hint.holdTravel'));   // the hint is the one for the way in force
   // a left hand held in view, about 30 cm from the mouth and still: no request to bring the microphone closer
   await page.evaluate(() => window.__xr.hands.left.position.set(-0.2, 1.3, 0.3));
   await page.waitForTimeout(2500);
@@ -1099,7 +1099,7 @@ test('in the headset, always recording: a message said with a hold time stays on
   expect(await page.evaluate(() => window.__glossy.session.speaking)).toBe(true);
   // a push into the table while the note runs: "blocked" is held for its second. The head steps to 0.2 m first so the
   // table's edge (0.85 m on, less the body's 0.35 m) is within one push of about 1.1 m.
-  await page.evaluate(() => { window.__xr.position.set(0, 1.6, 0.2); const s = document.querySelector('#locoMode'); s.value = 'scooter'; s.dispatchEvent(new Event('change')); });   // the scooter: hold mode, the default, does not take swipes
+  await page.evaluate(() => { window.__xr.position.set(0, 1.6, 0.2); const s = document.querySelector('#locoMode'); s.value = 'scooter'; s.dispatchEvent(new Event('change')); });   // the scooter: hold mode and the side arrows do not take swipes
   await page.waitForTimeout(300);
   await page.evaluate(() => window.__glossy.microgesture('left', 'swipe-right'));
   const blocked = await panelKeeps(page, t('status.inTheWay'), 900);
@@ -1192,8 +1192,7 @@ test('in the headset: a failure replaces a held "saved" line, and a held line is
   const log = await panelLog.read(page);
   const failedAt = log.status.find(([, s]) => /^save failed/.test(s))[0];
   const next = log.panel.find(([t]) => t > failedAt);                       // the frame that drew the failure
-  expect(next[1]).toMatch(/^save failed/);
-  expect(next[1]).not.toMatch(/saved /);
+  expect(next[1]).toBe(`${t('notRecording.controller')} save failed: refused by the test`);   // with controllers the panel's first line says to hold the trigger; no "saved" line stands beside the failure
   fail = false;
   // a message held 8 s, then the interface language changes: the held line goes
   expect((await request.post(`${API}/api/projects/${project.id}/control`, { data: { action: 'say', args: { text: 'held for a while', holdMs: 8000 } } })).status()).toBe(202);
@@ -1903,10 +1902,10 @@ async function enterMuted(page, request, name, before) {
   return { project, mic, events, panel, hint };
 }
 
-test('in the headset, always recording: the panel asks for the name, and the first voice, one short word, is logged once as the wearer\'s voice sample', async ({ page, request }) => {
+test('in the headset, always recording: the first voice, one short word, is logged once as the wearer\'s voice sample', async ({ page, request }) => {
   test.setTimeout(90_000);
   const { project, mic, events, hint } = await enterMuted(page, request, 'xr-voice-sample');
-  await expect.poll(hint, { timeout: 10_000 }).toBe(t('hint.sayName'));   // alone in the hint rows
+  await expect.poll(hint, { timeout: 10_000 }).toContain(t('hint.leaveSession'));   // the panel asks for a remark, not for a name
 
   // the first voice is one short word: the microphone goes quiet about half a second after the voice began
   await mic(true);
@@ -1915,7 +1914,6 @@ test('in the headset, always recording: the panel asks for the name, and the fir
   await mic(false);
   await expect.poll(() => markerCount(page), { timeout: 10_000 }).toBe(1);   // an ordinary note
   await expect.poll(async () => (await events()).filter((e) => e.kind === 'session:voice-sample').length, { timeout: 10_000 }).toBe(1);
-  await expect.poll(hint, { timeout: 5000 }).not.toContain(t('hint.sayName'));   // the normal hint is back
 
   // a second voice is a note and no second sample
   await mic(true);
@@ -1941,7 +1939,7 @@ test('in the headset, always recording: the panel asks for the name, and the fir
   expect(first.levels).toMatchObject({ peak: s.peak, mean: s.mean, floor: s.floor });   // the note's levels are the sample's
 });
 
-test('in the headset, always recording: with an interview question waiting the panel does not ask for the name, and the first voice answers question 1', async ({ page, request }) => {
+test('in the headset, always recording: with an interview question waiting the panel says to answer aloud, and the first voice answers question 1', async ({ page, request }) => {
   test.setTimeout(90_000);
   const question = 'Where did the family eat in summer?';
   const { project, mic, events, panel, hint } = await enterMuted(page, request, 'xr-voice-sample-question', async (p) => {
@@ -1952,7 +1950,7 @@ test('in the headset, always recording: with an interview question waiting the p
   await expect.poll(async () => (await panel()).question, { timeout: 10_000 }).toBe(`1/2 · ${question}`);
   await expect.poll(hint, { timeout: 5000 }).toBe(t('hint.answerSession'));
   await page.waitForTimeout(1000);
-  expect(await hint()).not.toContain(t('hint.sayName'));
+  expect(await hint()).toBe(t('hint.answerSession'));            // and it stays
   await mic(true);
   await expect.poll(() => page.evaluate(() => window.__glossy.session.speaking), { timeout: 15_000 }).toBe(true);
   await page.waitForTimeout(1200);
@@ -1963,13 +1961,10 @@ test('in the headset, always recording: with an interview question waiting the p
   await expect.poll(async () => (await events()).filter((e) => e.kind === 'session:voice-sample').length, { timeout: 10_000 }).toBe(1);   // the sample is logged all the same
 });
 
-test('in the headset, always recording: the name prompt gives way to the usual hints after 30 s without a voice', async ({ page, request }) => {
-  test.setTimeout(90_000);
-  const { hint } = await enterMuted(page, request, 'xr-voice-sample-timeout');
-  await expect.poll(hint, { timeout: 10_000 }).toBe(t('hint.sayName'));
-  await expect.poll(hint, { timeout: 40_000, intervals: [1000] }).toContain(t('hint.leaveSession'));
-  expect(await hint()).not.toContain(t('hint.sayName'));
-  expect(await hint()).toContain(t('hint.holdTravel'));   // hold is the default way to travel
+test('in the headset, always recording: the usual hints stand from the start, before any voice', async ({ page, request }) => {
+  const { hint } = await enterMuted(page, request, 'xr-hints-from-the-start');
+  await page.evaluate(() => { document.querySelector('#locoMode').value = 'hold'; });
+  await expect.poll(hint, { timeout: 10_000 }).toBe(`${t('hint.leaveSession')} · ${t('hint.holdTravel')}`);   // the thumb hint belongs to the held thumb, which this test chooses
 });
 
 test('in the headset, always recording: a saved note carries the mean and peak level of its voiced part and the room\'s level, and so does its export', async ({ page, request }) => {

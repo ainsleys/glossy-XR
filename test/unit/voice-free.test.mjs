@@ -91,7 +91,7 @@ before(async () => {
   await log(SESSION_GONE, [['record:saved', { id: gone.id, durationMs: 1200 }], ['play:start', { id: gone.id }], ['xr:end', {}]]);
   await log(MOVED, [
     ['input:connected', { kind: 'hand', handedness: 'left' }], ['input:select', { hand: 'left', did: 'record' }], ['input:thumb', { hand: 'left', along: THUMB }], ['input:hold', { hand: 'right', off: THUMB }],
-    ['input:microgesture', { hand: 'left', thumb: { along: THUMB } }], ['move', { kind: 'step', by: WALK, gaze: [GAZE, 0] }], ['pinch', { hand: 'left', onMs: WALK }], ['record:start-unseen', { d: WALK }],
+    ['input:microgesture', { hand: 'left', thumb: { along: THUMB } }], ['move', { kind: 'step', by: WALK, gaze: [GAZE, 0] }], ['pinch', { hand: 'left', onMs: WALK }], ['record:start-unseen', { d: WALK }], ['xr:ended-by-page', PAUSE],
     ['a-kind:of-later', { wrist: WALK }], ['setting', { holdOnsetMs: { turn: WALK }, recordMode: 'pinch' }], ['control', { action: 'say', args: { at: GAZE } }],
     ['record:start', { source: 'pinch', question: { gaze: GAZE }, hands: { l: WALK } }], ['record:end', { reason: 'release', durationMs: 1200, reach: WALK, about: { rested: { stove: GAZE } } }],
     ['stats', { fps: 72, hands: { l: { seen: WALK, of: 72 } }, thumb: [[THUMB, 1]] }]]);
@@ -157,6 +157,7 @@ function found(text) {
   return hits;
 }
 
+const PAUSE = { why: 'gap', gapMs: WALK, visibility: 'visible' };              // what a line about a pause holds
 const MARKS = { HEAD, HAND, THUMB, WALK, GAZE, TRACE, AIMED };
 /** Every movement that a text holds: the marked numbers, and the keys that carry a movement. */
 function moved(text) {
@@ -196,6 +197,7 @@ test('without movement the log, the steps, the chat and the labels keep what was
   const [head, ...events] = lines(files.log.still.text);
   assert.equal(head.form, 'voice-and-movement-free'); assert.deepEqual(still('events').events, events);
   const of = (session) => events.filter((e) => e.session === session).map((e) => [e.kind, e.data]);
+  assert.deepEqual(free('events').events.find((e) => e.kind === 'xr:ended-by-page').data, PAUSE);   // without the voice alone it stays whole
   assert.deepEqual(of(MOVED), [['setting', { recordMode: 'pinch' }], ['control', { action: 'say' }], ['record:start', { source: 'pinch' }], ['record:end', { reason: 'release', durationMs: 1200 }], ['stats', { fps: 72 }]]);
   assert.deepEqual(of(SESSION), free('events').events.filter((e) => e.session === SESSION).map((e) => [e.kind, e.data]));
   const steps = still('steps').steps;
@@ -208,13 +210,22 @@ const src = path.join(ROOT, 'client/src'), kinds = new Set(fs.readdirSync(src).f
 test('every kind the page logs is either listed as no movement or named here as one', () => {
   const vf = createVoiceFree({ notes: [], still: true }), gone = [...kinds].filter((kind) => !vf.events([{ kind, data: null }]).length).sort();
   assert.ok(kinds.size > 40);
-  assert.deepEqual(gone, ['input:connected', 'input:disconnected', 'input:hold', 'input:ignored', 'input:microgesture', 'input:select', 'input:thumb', 'move', 'pinch', 'record:start-unseen', 'session:voice-sample']);
+  assert.deepEqual(gone, ['derived:answer', 'derived:look', 'input:connected', 'input:disconnected', 'input:hold', 'input:ignored', 'input:microgesture', 'input:select', 'input:thumb', 'move', 'pinch', 'record:paused', 'record:resumed', 'record:start-unseen', 'session:voice-sample', 'xr:ended-by-page']);
 });
 
 test('a kind that the page logs stays whole, also when people are called like the words in it', () => {
   const notes = [...new Set([...kinds].flatMap((kind) => kind.split(/[:-]/)))].map((author, i) => ({ id: `n${i}`, project: 'p', author, consent: true, createdAt: '2030-01-01T00:00:00.000Z' }));
   const vf = createVoiceFree({ notes }), told = [...kinds].filter((kind) => kind !== 'session:voice-sample');   // that one goes with the voice
   assert.deepEqual(vf.events(told.map((kind) => ({ kind, data: null }))).map((e) => e.kind), told);
+});
+
+test('the line that pairs a remark with a proposal stays whole without the voice, goes with a withdrawn note, and goes without movement', () => {
+  const note = (id, consent) => ({ id, project: 'p', author: 'Answer', consent, createdAt: '2030-01-01T00:00:00.000Z' });
+  const notes = [note('aaaaaaaa-0000-4000-8000-000000000001', true), note('bbbbbbbb-0000-4000-8000-000000000002', false)];
+  const list = notes.map((n, i) => ({ kind: 'derived:answer', session: 's', data: { id: `madeup01-${i}`, note: n.id, ms: 1200 } }));
+  const sessionOf = () => 's';
+  assert.deepEqual(createVoiceFree({ notes, sessionOf }).events(list).map((e) => [e.kind, e.data]), [['derived:answer', list[0].data]]);
+  assert.deepEqual(createVoiceFree({ notes, sessionOf, still: true }).events(list), []);
 });
 
 test('no voice-free file holds an address of a recording, a loudness, a name or a withdrawn note', () => {
@@ -305,7 +316,7 @@ test('the session log says who by a code and keeps what happened', () => {
   assert.equal(events[0].data.href, `/?project=${pid}&who=P2&talk=1`); assert.equal(events[5].data.href, '/?who=P5');   // after the withdrawn author and the reviewer
   assert.deepEqual(events[2].data, { presenting: true, fps: 72 }); assert.equal(events[3].data.message, 'could not load (recording) for P1');
   assert.deepEqual(events[4], full('events').find((e) => e.kind === 'record:saved' && e.data.id === notes.root.id));
-  assert.deepEqual(free('events').events, every); assert.equal(every.length, events.length + 14); assert.equal(free('events').form, 'voice-free');
+  assert.deepEqual(free('events').events, every); assert.equal(every.length, events.length + 15); assert.equal(free('events').form, 'voice-free');
   const { sessions, form } = free('sessions');
   assert.equal(form, 'voice-free'); assert.equal(sessions.find((s) => s.session === SESSION).href, `/?project=${pid}&who=P2&talk=1`);
 });
@@ -347,7 +358,7 @@ test('without the option every file has all of it, as the database holds it', as
   assert.equal(resource['dc:format'], 'audio/webm'); assert.equal(resource['dc:creator'], FIRST); assert.equal(graph[0]['glossy:form'], undefined);
   assert.equal(graph.find((n) => n['@id'].endsWith(`${notes.root.id}#aggregation`))['edm:isShownBy'], base + notes.root.audioUrl);
   assert.ok(Array.isArray(full('events')) && Array.isArray(full('sessions')) && Array.isArray(full('chat')));
-  assert.deepEqual(lines(files.log.full.text), full('events')); assert.equal(full('events').length, 24);
+  assert.deepEqual(lines(files.log.full.text), full('events')); assert.equal(full('events').length, 25);
   assert.deepEqual(Object.keys(full('steps')), ['steps', 'last']); assert.equal(lines(files.session.full.text)[0].wearer, FIRST); assert.equal(lines(files.labels.full.text).length, 2);
 });
 

@@ -128,6 +128,7 @@ test('a log line keeps every key that its kind is described with, but for those 
     'model:load': { asset: 'a1', type: 'obj', fetch: 1, parse: 2, index: 3, prepare: 95, draw: 4, total: 105, gap: 6, bytes: 7, vertices: 8, triangles: 9, meshes: 1, textures: 2, texture_max: 1024 },
     'record:blocked': { reason: 'still stopping', via: 'pinch', error: 'none', held: true },
     'record:late-start': { source: 'pinch', waitedMs: 180 },
+    'log:lost': { events: 100, error: 'HTTP 503' },
   }, gone = { 'record:late-start': ['waitedMs'] };                 // without movement: how long a hand held on
   const told = fs.readFileSync(path.join(ROOT, 'client/src/session-log.js'), 'utf8').split('\n');
   for (const [kind, data] of Object.entries(lines)) {
@@ -139,6 +140,21 @@ test('a log line keeps every key that its kind is described with, but for those 
     const { events } = await r.get('/events', query);
     assert.deepEqual(events.map((e) => [e.kind, e.data]), Object.entries(lines).map(([kind, data]) => [kind, Object.fromEntries(Object.entries(data).filter(([k]) => query === FREE || !gone[kind]?.includes(k)))]), query);
   }
+});
+
+test('what a proposal is about is stored whole; without the voice the speaker\'s words stay as words and the pipeline\'s own texts lose names, and without movement its points and those texts go', async () => {
+  const r = await room(), who = 'Kwibert Zaal'; await r.note(who);
+  const about = { object: 'lamp', objects: ['lamp', 'rug'], main_told: true, points: [{ on: 'lamp', at: [6.1237, 0.5, -2] }, { on: 'rug', at: [1, 0, -2] }], part: `the side of ${who}`, absent: `the chair of ${who}`, why: `${who} looked at the lamp`, guess: `whether ${who} meant the rug`, carries_on: `${who}-1` };
+  await r.note('Bo');                                                         // two letters: an id keeps them, a text does not
+  await r.remarks('s1', [{ id: `${who}-1` }, { id: 'r2', proposal: about }, { id: 'Bo-3' }, { id: 'r4', proposal: { carries_on: 'Bo-3' } }]);
+  const full = { kind: 'note', keep: true, ...about }, of = (doc) => doc.find((p) => p.id === 'r2').proposal;
+  assert.deepEqual(of(await r.get('/proposals')), full);
+  assert.deepEqual(of((await r.get('/export')).proposals), full);
+  const free = (await r.get('/export', FREE)).proposals, still = (await r.get('/export', STILL)).proposals;
+  assert.deepEqual(of(free), { ...full, why: 'P1 looked at the lamp', guess: 'whether P1 meant the rug', carries_on: 'P1-1' });
+  for (const list of [free, still]) for (const p of list.filter((x) => x.proposal.carries_on)) assert.ok(list.some((x) => x.id === p.proposal.carries_on), p.id);   // it still points at the remark
+  const { points, why, guess, ...stays } = full;
+  assert.deepEqual(of(still), { ...stays, carries_on: 'P1-1' });
 });
 
 test('an id and what points to it stay whole, also for an author who is called like one', async () => {

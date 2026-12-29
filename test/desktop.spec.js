@@ -441,6 +441,7 @@ test('approach previews a clip instead of playing it, autoplay is opt-in, the li
   // the commit is announced and held, even though the new marker sits under the crosshair
   await expect.poll(() => status(page)).toMatch(/^saved/);
   expect(await page.evaluate(() => window.__glossy.playingId)).toBeNull();
+  await expect(page.locator('#crosshair')).toHaveClass(/hover/);     // the page has seen it there, so the next step takes the crosshair off a note just saved
 
   // stand 2.5 m from the marker looking away: not near, nothing said
   const at = async (dy, dz, look) => page.evaluate(([dy, dz, look]) => {
@@ -448,6 +449,9 @@ test('approach previews a clip instead of playing it, autoplay is opt-in, the li
     g.camera.position.set(m.x, m.y + dy, m.z + dz); g.camera.lookAt(m.x, m.y + dy, m.z + dz + look); g.camera.updateMatrixWorld(true);
   }, [dy, dz, look]);
   await at(0.8, 2.5, 5);
+  // the crosshair leaves a note just saved: its mark keeps its full light
+  await expect(page.locator('#crosshair')).not.toHaveClass(/hover/);
+  expect(await page.evaluate(() => { const { material, userData } = [...window.__glossy.markers.values()][0].mesh; return { glow: material.emissiveIntensity, fresh: !!userData.freshAt }; })).toEqual({ glow: 1, fresh: true });
   await expect.poll(() => page.evaluate(() => window.__glossy.nearId)).toBeNull();
   await expect.poll(() => status(page), { timeout: 4000 }).toBe('');
   // walk within a metre, still looking away: previewed and lit, not played
@@ -456,7 +460,8 @@ test('approach previews a clip instead of playing it, autoplay is opt-in, the li
   await expect.poll(() => status(page)).toMatch(/^near: Tester · today · 1\.\ds.*click it to play$/);
   await page.waitForTimeout(600);
   expect(await page.evaluate(() => window.__glossy.playingId)).toBeNull();
-  expect(await page.evaluate(() => [...window.__glossy.markers.values()][0].mesh.material.emissiveIntensity)).toBeGreaterThan(0.5);
+  const glow = () => page.evaluate(() => [...window.__glossy.markers.values()][0].mesh.material.emissiveIntensity);
+  await expect.poll(glow, { timeout: 6000 }).toBe(0.6);              // once it has settled, lit as a note that is near
   // autoplay on: the same approach plays the clip
   await page.evaluate(() => { document.getElementById('settingsPanel').open = true; });
   await page.check('#autoplay');
@@ -471,6 +476,34 @@ test('approach previews a clip instead of playing it, autoplay is opt-in, the li
   await page.click('#annList li .del');
   await expect.poll(() => markerCount(page)).toBe(0);
   expect(await listAnnotations(request, project.id)).toHaveLength(0);
+});
+
+test('a mark the crosshair has left loses its light at the next frame, also when an update of its note comes before that frame', async ({ page, request }) => {
+  const project = await openProject(page, request, 'left-then-updated');
+  await prepareRecording(page, 'Tester');
+  await lockPointer(page);
+  await aimCamera(page, [0.4, 1.6, 0.6], [0.4, 0.79, -1.2]);
+  await recordWithMouse(page, 1200);
+  const [a] = await listAnnotations(request, project.id);
+  const mark = () => page.evaluate(() => { const g = window.__glossy, m = [...g.markers.values()][0], u = m.mesh.userData; return { glow: m.mesh.material.emissiveIntensity, aimedAt: !!u.hover, fresh: !!u.freshAt }; });
+  await aimAtMarker(page, a.id);
+  await expect.poll(mark, { timeout: 10_000 }).toEqual({ glow: 1, aimedAt: true, fresh: false });   // settled: only the crosshair keeps it bright
+  // no frame is drawn from here until __drawAgain: the page's requests for one are kept
+  await page.evaluate(() => {
+    const ask = window.requestAnimationFrame.bind(window), kept = window.__kept = [];
+    window.requestAnimationFrame = (f) => kept.push(f);
+    window.__drawAgain = () => { window.requestAnimationFrame = ask; kept.splice(0).forEach((f) => ask(f)); };
+  });
+  await expect.poll(() => page.evaluate(() => window.__kept.length)).toBeGreaterThan(0);
+  const frames = await page.evaluate(() => window.__glossy.frames);
+  await aimCamera(page, [0.4, 1.6, 0.6], [0.4, 1.6, 5]);
+  // the server sends an update of the note as it does when the words are there
+  expect((await request.patch(`${API}/api/projects/${project.id}/annotations/${a.id}`, { data: { language: 'tr' } })).ok()).toBe(true);
+  await expect.poll(() => page.evaluate((id) => window.__glossy.markers.get(id).record.language, a.id)).toBe('tr');
+  expect(await page.evaluate(() => window.__glossy.frames), 'a frame was drawn before the update came').toBe(frames);
+  await page.evaluate(() => window.__drawAgain());
+  await expect.poll(() => page.evaluate(() => window.__glossy.frames)).toBeGreaterThan(frames);
+  expect(await mark()).toEqual({ glow: 0.35, aimedAt: false, fresh: false });
 });
 
 test('an armed erase in the list lapses after a pause', async ({ page, request }) => {

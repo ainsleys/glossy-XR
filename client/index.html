@@ -80,6 +80,10 @@
       body.visitor #annList .del, body.visitor #annList .retry { display: none; }
       #visitorHelp { font-size: 12px; color: #aaa; margin-top: 8px; }
       #interviewPanel .row button { flex: 1 1 0; }
+      /* why nothing would be recorded in the headset, just above the enter button (three.js puts that 20 px from the bottom) */
+      #enterNote { position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 10; width: max-content; max-width: min(560px, calc(100vw - 48px)); box-sizing: border-box;
+                   padding: 10px 16px; border-radius: 8px; background: rgba(0,0,0,.85); color: #ffb52e; font-size: 18px; font-weight: 600; line-height: 1.35; text-align: center; pointer-events: none; }
+      #enterNote[hidden] { display: none; }
       #crosshair { position: fixed; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; pointer-events: none; z-index: 5; }
       #crosshair::before, #crosshair::after { content: ''; position: absolute; background: rgba(255,255,255,.8); }
       #crosshair::before { left: 8px; top: 0; width: 2px; height: 18px; }
@@ -179,8 +183,9 @@
           <option value="ours">this page (tracked joints)</option>
           <option value="meta">the headset (microgestures)</option>
         </select>
-        <label for="locoMode" title="Hold: the right thumb held toward the index fingertip glides you where you were looking, drawn back and tucked toward the palm glides you back; the left thumb held off its rest turns you. A small bar beside each index finger shows the reading. The headset's swipe labels are not used. Scooter: a forward swipe is a push along the gaze that fades. Steps: each forward swipe is one metre along the gaze.">Moving</label>
+        <label for="locoMode" title="Arrows: with the head turned well to one side an arrow comes up there; look at it and pinch with the right hand to turn a quarter turn. No thumb gesture moves or turns you. Hold: the right thumb held toward the index fingertip glides you where you were looking, drawn back and tucked toward the palm glides you back; the left thumb held off its rest turns you. A small bar beside each index finger shows the reading. The headset's swipe labels are not used. Scooter: a forward swipe is a push along the gaze that fades. Steps: each forward swipe is one metre along the gaze.">Moving</label>
         <select id="locoMode">
+          <option value="arrows">arrows: look aside, pinch the arrow to turn</option>
           <option value="hold">hold: right thumb moves, left thumb turns</option>
           <option value="scooter">scooter: swipes push you where you look</option>
           <option value="steps">one step per swipe</option>
@@ -256,6 +261,7 @@
         </div>
       </details>
     </div>
+    <div id="enterNote" role="status" hidden></div>
     <div id="crosshair" hidden></div>
     <script type="module" src="/src/main.js"></script>
   </body>

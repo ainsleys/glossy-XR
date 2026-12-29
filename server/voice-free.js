@@ -17,14 +17,17 @@ export const FORMS = { voice: 'voice-free', movement: 'voice-and-movement-free' 
 const keys = (s) => s.split(' ');
 const OF_NOTE = ['pose', 'poseSource', 'hands', 'nearObjects'];               // the samples, what they are, and the angles to the head ray
 const OF_REMARK = keys('id project session t0 t1 text words blind proposal madeBy loadedAt rev inFile revealed state review blindReview');
-const OF_PROPOSAL = keys('kind keep object ranked asset relation confidence');
+// Not here: `points`, which may be where a head or a hand pointed, and `why` and `guess`, in which a pipeline may tell what they did.
+const OF_PROPOSAL = keys('kind keep object ranked asset relation confidence objects main_told part absent carries_on');
 const OF_STEP = keys('n t at kind who request item before after undoes text closes stays state cleared');
 const OF_STATE = keys('name on relation pos rot scale visible timeLayers perspectives');              // where a thing of the room is, not a person
 const OF_GROUP = keys('id project name names period description sort'), OF_PERIOD = keys('from to label');   // a time layer or a perspective of the project
 const OF_SESSION = keys('session started ended events ua visitor viewport href');
-// The session log. Not here, because each tells what a head or a hand did: input:*, move, pinch, record:start-unseen.
+// The session log. Not here, because each tells what a head or a hand did: input:*, move, pinch, derived:look,
+// derived:answer (which proposed note's card was up longest while a remark was spoken), record:start-unseen,
+// record:paused, record:resumed, xr:ended-by-page.
 const OF_EVENT = {
-  'session:start': keys('ua visitor viewport href'), 'session:end': [], 'project:open': keys('id name assets'), 'xr:start': [], 'xr:end': [],
+  'session:start': keys('ua visitor viewport href'), 'session:end': [], 'project:open': keys('id name assets'), 'xr:start': [], 'xr:end': [], 'xr:visibility': ['state'], 'page:visibility': ['state'], 'trace:failed': keys('frames error'), 'trace:lost': ['frames'], 'log:lost': keys('events error'),
   'model:load': keys('asset type fetch parse index prepare draw total gap bytes vertices triangles meshes textures texture_max'),
   'fog:timeout': ['id'], 'fog:refused': keys('id why'), 'fog:splats': ['covered'], error: keys('message source'), 'consent:reset': ['project'],
   'mic:ready': ['via'], 'mic:error': ['error'], 'mic:ended': ['recording'], 'mic:settings': keys('echoCancellation noiseSuppression autoGainControl channelCount sampleRate labelKind agc'),
@@ -33,17 +36,17 @@ const OF_EVENT = {
   'session-audio:start': keys('part t0 mime'), 'session-audio:lost': keys('part seq error'), 'transcribe:fallback': keys('id from to reason error'),
   'chat:open': [], 'chat:listen': ['via'], 'chat:sent': keys('id ms'), 'chat:received': ['id'], 'chat:discarded': keys('reason ms'), 'chat:cap': ['ms'],
   'chat:spoken': keys('id ms'), 'chat:spoken-failed': keys('id error'), 'chat:spoken-stuck': keys('id context'),
-  'play:start': ['id'], 'play:stop': keys('id reason'), 'question:ask': keys('index result'), 'question:step': ['index'], stats: keys('presenting recording fps'), control: ['action'],
+  'play:start': ['id'], 'play:stop': keys('id reason'), 'derived:unknown-thing': keys('id thing'), 'derived:no-place': ['id'], 'question:ask': keys('index result'), 'question:step': ['index'], stats: keys('presenting recording fps'), control: ['action'],
 };
 
 const OF_FRAME = { t: 'number', push: 'number', head: 7, rig: 4, l: 'numbers', r: 'numbers', lray: 6, rray: 6 };   // a frame of a trace
-const MOVES = /^(input:[a-z]+|move|pinch|record:start-unseen|setting|session:voice-sample)$/;   // the kinds the page writes besides those of OF_EVENT
+const MOVES = /^(input:[a-z]+|move|pinch|derived:look|derived:answer|record:start-unseen|record:paused|record:resumed|xr:ended-by-page|setting|session:voice-sample)$/;   // the kinds the page writes besides those of OF_EVENT
 const STEP_KINDS = new Set(keys('add move hide show remove undo heard say ask confirm end'));
 const BY_ROOM = new Set(keys('add move hide show remove undo'));               // steps that only the server writes, with an asset's state in `before` and `after`
 
 const SOUND = new Set(['audio', 'audiourl', 'audio_url', 'clip', 'levels', 'level', 'loudness', 'loudness_db', 'rms', 'peak', 'mean']);   // keys, in lower case
 const WORDS = new Set(['text', 'transcript', 'words', 'w', 'prompt']);        // what somebody said or asked: no name is looked for in it
-const IDS = new Set(['id', 'session', 'project', 'item', 'parent', 'assetId', 'remark', 'request']);
+const IDS = new Set(['id', 'session', 'project', 'item', 'parent', 'assetId', 'remark', 'request', 'carries_on']);
 const RECORDING = [/\/(session-)?audio(\/|\?|$)/i, /\/proposals\/[^/]+\/audio\b/i, /data:(audio|video)\//i];
 const SOUND_FILE = /\.(webm|weba|ogg|oga|opus|spx|m4a|m4b|m4r|mp3|mp2|mpga|wav|wave|aac|ac3|flac|aiff?|aifc|wma|amr|caf|mka|mp4|m4v|mov|mkv|avi|ogv|wmv|flv|mpe?g|3gp|3g2)(?![\p{L}\p{N}])/iu;
 const ROOM_VIDEO = /\.(webm|mp4|mov)(?![\p{L}\p{N}])/iu;                       // the endings a video in the room can have (MODEL_TYPES in server/index.js)
@@ -206,8 +209,11 @@ export function createVoiceFree({ notes, others = [], assets = [], pastTies = []
   const plain = (o) => (!still ? o : !isObject(o) ? null : Object.fromEntries(Object.entries(o).filter(([, v]) => ['string', 'boolean'].includes(typeof v))));
   const eventData = (e) => (e.kind === 'setting' ? plain(e.data) : only(e.data, OF_EVENT[e.kind] || [], { viewport: numbers(2) }));
   const WORD = { w: (v) => typeof v === 'string', t: Number.isFinite, t1: Number.isFinite };
+  const isNames = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
+  /** What a proposal holds of the speaker's own words, beside the remark's text. */
+  const saidIn = (o) => Object.fromEntries(['part', 'absent'].filter((k) => typeof o?.[k] === 'string').map((k) => [k, words(o[k])]));
   const remark = (p) => (still ? {
-    ...only(p, OF_REMARK), madeBy: plain(p.madeBy), proposal: only(p.proposal, OF_PROPOSAL, { ranked: (v) => Array.isArray(v) && v.every((x) => typeof x === 'string') }),
+    ...only(p, OF_REMARK), madeBy: plain(p.madeBy), proposal: only(p.proposal, OF_PROPOSAL, { ranked: isNames, objects: isNames }),
     ...(Array.isArray(p.words) ? { words: p.words.map((w) => only(w, ['w', 't', 't1'], WORD)) } : {}),
   } : p);
   /** A question of the script: its text and the translations of it are words, any other key is not. */
@@ -278,7 +284,7 @@ export function createVoiceFree({ notes, others = [], assets = [], pastTies = []
     },
     /** The proposals that may be given out: none of a session that holds a withdrawn or an erased note. */
     openProposals: (list) => list.filter((p) => !closed.has(p.project) || (closed.get(p.project) !== null && !closed.get(p.project).has(plainly(p.session)))),
-    proposal: (p) => ({ ...walk(remark(p)), ...asStored(p, ['project', 'state']), text: words(p.text), proposal: { ...walk(remark(p).proposal), kind: p.proposal.kind }, review: review(p.review), blindReview: review(p.blindReview) }),
+    proposal: (p) => ({ ...walk(remark(p)), ...asStored(p, ['project', 'state']), text: words(p.text), proposal: { ...walk(remark(p).proposal), ...saidIn(p.proposal), kind: p.proposal.kind }, review: review(p.review), blindReview: review(p.blindReview) }),
     label: (l) => ({ ...label(l), later: label(l.later) }),
     /** The session log without the voice samples and without the lines that name a withdrawn or an erased note. */
     events: (list) => list.filter((e) => e.kind !== 'session:voice-sample' && !speaksOfGone(e.data))
