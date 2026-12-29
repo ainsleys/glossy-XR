@@ -62,6 +62,41 @@ test('a value of the wrong type, a stretch that ends before it begins and an id 
   assert.deepEqual(second(remark('r1')), ['remark 2 (r1): id is used twice in this file']);
 });
 
+const spot = (on = 'lamp', at = [1, 0.5, -2]) => ({ on, at });
+test('a file that says more closely what each remark is about has no faults', () => {
+  const about = [
+    { objects: ['lamp', 'table', 'rug'], main_told: true }, { objects: ['table', 'lamp'], main_told: false }, { points: [spot()] },
+    { part: 'the upper half', points: [spot()], why: 'it says upper', guess: 'which side' }, { object: 'wall', absent: 'clock', points: [spot('wall')] },
+    { object: 'wall', absent: 'long shelf', points: [spot('wall'), spot('floor', [0, 0, 0])] }, { object: 'wall', absent: 'clock' }, { carries_on: 'r0' },
+    { objects: null, main_told: null, points: null, part: null, absent: null, why: null, guess: null, carries_on: null },
+    { objects: Array.from({ length: 20 }, (_, i) => (i ? `t${i}` : 'lamp')), part: 'x'.repeat(200), absent: 'x'.repeat(200), why: 'x'.repeat(500), guess: 'x'.repeat(200), shape: 'a key of its own' },
+  ];
+  assert.deepEqual(checkProposals(file({}, about.map((p, i) => remark(`r${i}`, {}, p))), 'p1'), []);
+});
+for (const [what, proposal, fault] of [
+  ['objects that is no list', { objects: 'lamp' }, 'proposal.objects must be a list of 2 to 20 object ids'],
+  ['objects with one thing', { objects: ['lamp'] }, 'proposal.objects must be a list of 2 to 20 object ids'],
+  ['objects with 21 things', { objects: Array.from({ length: 21 }, (_, i) => (i ? `t${i}` : 'lamp')) }, 'proposal.objects must be a list of 2 to 20 object ids'],
+  ['objects with a number in it', { objects: ['lamp', 5] }, 'proposal.objects must be a list of 2 to 20 object ids'],
+  ['an object that is not among the objects', { objects: ['table', 'rug'] }, 'proposal.object must be one of proposal.objects'],
+  ['objects without an object', { object: null, objects: ['table', 'rug'] }, 'proposal.object must be one of proposal.objects'],
+  ['main_told that is no yes or no', { objects: ['lamp', 'rug'], main_told: 'lamp' }, 'proposal.main_told must be true or false'],
+  ['points that is no list', { points: spot() }, 'proposal.points must be a list of 1 or 2 points'],
+  ['points without a point', { points: [] }, 'proposal.points must be a list of 1 or 2 points'],
+  ['three points', { points: [spot(), spot(), spot()] }, 'proposal.points must be a list of 1 or 2 points'],
+  ['a point that is nothing', { points: [spot(), null] }, 'proposal.points[1] must have an object id on and three numbers at'],
+  ['a point on nothing', { points: [{ at: [1, 2, 3] }] }, 'proposal.points[0] must have an object id on and three numbers at'],
+  ['a point without a place', { points: [{ on: 'lamp' }] }, 'proposal.points[0] must have an object id on and three numbers at'],
+  ['a place of two numbers', { points: [spot('lamp', [1, 2])] }, 'proposal.points[0] must have an object id on and three numbers at'],
+  ['a place with a text in it', { points: [spot('lamp', [1, 2, '3'])] }, 'proposal.points[0] must have an object id on and three numbers at'],
+  ...[['part', 200], ['absent', 200], ['why', 500], ['guess', 200]].flatMap(([k, most]) => [
+    [`${k} that is no text`, { [k]: 5 }, `proposal.${k} must be text of at most ${most} characters`],
+    [`${k} that is too long`, { [k]: 'x'.repeat(most + 1) }, `proposal.${k} must be text of at most ${most} characters`],
+  ]),
+  ['a remark that carries on one the file does not have', { carries_on: 'r9' }, 'proposal.carries_on must be the id of a remark of this file'],
+  ['carries_on that is no text', { carries_on: 1 }, 'proposal.carries_on must be the id of a remark of this file'],
+]) test(`refused: ${what}`, () => assert.deepEqual(second(remark('r2', {}, proposal)), [`remark 2 (r2): ${fault}`]));
+
 test('a words entry without a text w or a number t is refused by its place', () => {
   const good = { w: 'the', t: 1000 };
   assert.deepEqual(second(remark('r2', { words: [good, { ...good, t1: 1200 }] })), []);

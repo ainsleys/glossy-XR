@@ -36,13 +36,13 @@ import { t, num, plural, LANGS, STRINGS } from '../../shared/strings.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import {
   EYE_HEIGHT, walkRay, _from, _probe, _fwd, collidables, floorBelow, headWorld,
-  updateSticks, updateGlide, updateCruise, pollMicrogestures, updateDesktopMove, resetPush,
+  beginFacing, endFacing, updateFacing, updateArrows, arrowPinch, arrowRelease, forgetArrowPinch, updateSticks, updateGlide, updateCruise, pollMicrogestures, updateDesktopMove, resetPush,
   traceTick, tracer, thumbTrail, queuedMicro, holdDev, updateHold,
 } from './travel.js';
 import {
   LANG_OVERRIDE, LANG, T, applyHtmlStrings, setLANG, forgetHint,
   statusLine, fill, setStatus, say, esc, fmtDur, whenOf, linksOf, describeRecord,
-  xrPanel, chatPanel, learned, forgetLearned, forgetHeld, updateXrPanel, renderHint,
+  xrPanel, chatPanel, learned, forgetLearned, forgetHeld, wordsCame, updateXrPanel, renderHint,
 } from './panel.js';
 import {
   micState, readyMic, reopenMic, level, levelNode, measureLevel, updateLevel, recorder,
@@ -51,11 +51,13 @@ import {
   messaging, onChat, spoken, updateTalk, beginMessage, endMessage, toggleMessage, updateMessage, aimChat, aimSign, openChat,
   wristMic, updateWristMic, handTrace, voiceStart, sessionAudio, sessionCapture, forgetWaiting,
 } from './capture.js';
+import { watchHeadset, updateHeadsetOff } from './headset-off.js';
+import { derivedGroup, readDerived, updateDerived, derivedNow } from './derived.js';
 import { LAYERS, MARKER_RADIUS, PLAY_DISTANCE, DEFAULT_TRANSFORM } from './config.js';
 import {
   markers, markerGroup, fullDistance, updateFullDistance, addMarker, removeMarker, clearMarkers, updateCount, recolour,
   applyLayerFilter, shown, toDrawn, placeAgain, moveNotes, refreshNotes, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
-  armDelete, pickForPinch, hoverId, updateHover, forgetHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
+  armDelete, pickForPinch, hoverId, updateHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
   forgetBands, raycaster, aimRay, aimMarker, aimPoint, playsNotes, inView,
 } from './playback.js';
 
@@ -78,6 +80,8 @@ const handsSummary = (h) => h?.frames?.length ? { frames: h.frames.length, ms: h
 // hidden, the project's script is asked without a toggle, and nothing can be
 // erased from this page. It is a presentation setting, not access control.
 const VISITOR = new URLSearchParams(location.search).get('mode') === 'visitor';
+// ?derived=1: in the headset the page draws the project's proposed notes, and no spoken ones (client/src/derived.js).
+const DERIVED = new URLSearchParams(location.search).get('derived') === '1';
 document.body.classList.toggle('visitor', VISITOR);
 log.begin({ visitor: VISITOR });
 const hud = {
@@ -87,7 +91,7 @@ const hud = {
   t: { scale: $('tScale'), rotX: $('tRotX'), rotY: $('tRotY'), rotZ: $('tRotZ'), x: $('tX'), y: $('tY'), z: $('tZ'), pointSize: $('tPointSize') },
   zUp: $('zUp'), autoFit: $('autoFit'), resetFit: $('resetFit'), saveTransform: $('saveTransform'), selectedName: $('selectedName'),
   walk: $('walk'), autoplay: $('autoplay'), voiceStart: $('voiceStart'), talkMode: $('talkMode'), locoHand: $('locoHand'), locoMode: $('locoMode'), holdTurn: $('holdTurn'), turnSmooth: $('turnSmooth'), turnRepeat: $('turnRepeat'), holdOnsetTurn: $('holdOnsetTurn'), holdOnsetMove: $('holdOnsetMove'), holdStrafe: $('holdStrafe'), speakVolume: $('speakVolume'), recordMode: $('recordMode'), micAgc: $('micAgc'), thumbSource: $('thumbSource'), ghostStyle: $('ghostStyle'), ghostTrail: $('ghostTrail'), reviewLink: $('reviewLink'), language: $('language'), cloudFallback: $('cloudFallback'), consentText: $('consentText'), timeAll: $('timeAll'), year: $('year'), yearLabel: $('yearLabel'), periodBands: $('periodBands'),
-  uiLanguage: $('uiLanguage'), interview: $('interview'), visitorLink: $('visitorLink'), question: $('question'), level: $('level'), levelBar: $('levelBar'), hint: $('hint'), prevQ: $('prevQ'), askQ: $('askQ'), nextQ: $('nextQ'), scriptText: $('scriptText'), saveScript: $('saveScript'),
+  uiLanguage: $('uiLanguage'), interview: $('interview'), visitorLink: $('visitorLink'), question: $('question'), level: $('level'), levelBar: $('levelBar'), hint: $('hint'), enterNote: $('enterNote'), prevQ: $('prevQ'), askQ: $('askQ'), nextQ: $('nextQ'), scriptText: $('scriptText'), saveScript: $('saveScript'),
 };
 applyHtmlStrings();
 const ls = { get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
@@ -132,9 +136,9 @@ hud.speakVolume.value = String(Number.isFinite(storedVolume) ? Math.min(1, Math.
 hud.speakVolume.addEventListener('change', () => { ls.set('glossy.speakVolume', hud.speakVolume.value); log('setting', { speakVolume: Number(hud.speakVolume.value) }); });
 const speakVolume = () => Number(hud.speakVolume.value);
 if (pageq.get('name')?.trim()) { hud.author.value = pageq.get('name').trim().slice(0, 80); ls.set('glossy.author', hud.author.value); forgetLearned(); }   // as the field's change handler
-// Hold (18 Dec 2026) is the default for new visitors: the thumb held on the index finger, read from the joints. A stored
+// The side arrows (28 Dec 2026) are the default for new visitors: they turn, and no thumb gesture moves anybody. A stored
 // choice is kept.
-hud.locoMode.value = ls.get('glossy.locoMode', 'hold');
+hud.locoMode.value = ls.get('glossy.locoMode', 'arrows');
 if (hud.locoMode.value === 'vehicle') hud.locoMode.value = 'scooter';   // the 21 Oct morning's name
 hud.locoMode.addEventListener('change', () => { ls.set('glossy.locoMode', hud.locoMode.value); resetPush(); log('setting', { locoMode: hud.locoMode.value }); });
 hud.holdTurn.value = ls.get('glossy.holdTurn', 'along') === 'across' ? 'across' : 'along';
@@ -170,8 +174,9 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
 renderer.xr.setReferenceSpaceType('local-floor');
-renderer.xr.addEventListener('sessionstart', () => { log('xr:start'); fog.warmUp(); forgetLearned(); sess.sampled = false; sess.askedAt = 0; });   // each headset session asks for one voice sample
-renderer.xr.addEventListener('sessionend', () => { log('xr:end'); resetPush(); forgetHeld(); });
+renderer.xr.addEventListener('sessionstart', () => { log('xr:start'); beginFacing(); fog.warmUp(); forgetLearned(); sess.sampled = false; readDerived(); });   // each headset session logs one voice sample
+renderer.xr.addEventListener('sessionend', () => { log('xr:end'); resetPush(); endFacing(); forgetHeld(); });
+watchHeadset();
 document.body.appendChild(renderer.domElement);
 const vrButton = VRButton.createButton(renderer, { optionalFeatures: ['hand-tracking'] });   // hands, when the headset tracks them, are part of a clip
 document.body.appendChild(vrButton);
@@ -581,7 +586,7 @@ hud.assetFile.addEventListener('change', async () => {
   if (!project || !hud.assetFile.files.length) return;
   const files = [...hud.assetFile.files];
   const main = files.find((f) => SUPPORTED_EXTENSIONS.includes('.' + f.name.split('.').pop().toLowerCase()));
-  if (!main) return setStatus('pick a ' + SUPPORTED_EXTENSIONS.join(' ') + ' file');
+  if (!main) return setStatus('pick a ' + SUPPORTED_EXTENSIONS.join(' ') + ' file', { failed: true });
   hud.uploadProgress.hidden = false; hud.uploadProgress.value = 0;
   try {
     const extra = { step: JSON.stringify({ who: WHO.person }) };
@@ -589,7 +594,7 @@ hud.assetFile.addEventListener('change', async () => {
     const asset = await assetsApi.upload(project.id, main, files.filter((f) => f !== main), (p) => { hud.uploadProgress.value = p; }, extra);
     setStatus('uploaded ' + main.name);
     selectedId = asset.id;                                  // project:updated loads it
-  } catch (e) { setStatus('upload failed: ' + e.message); }
+  } catch (e) { setStatus('upload failed: ' + e.message, { failed: true }); }
   hud.uploadProgress.hidden = true; hud.assetFile.value = '';
 });
 
@@ -674,9 +679,10 @@ async function openProject(id) {
   hud.exportLink.href = `/api/projects/${id}/export`;
   hud.edmLink.href = `/api/projects/${id}/export?format=edm`;
   const langQ = LANG_OVERRIDE ? `&lang=${LANG_OVERRIDE}` : '';   // a kiosk's ?lang= survives a reload and goes with the visitor link
-  history.replaceState(null, '', `?project=${id}${VISITOR ? '&mode=visitor' : ''}${langQ}`);
+  history.replaceState(null, '', `?project=${id}${VISITOR ? '&mode=visitor' : ''}${DERIVED ? '&derived=1' : ''}${langQ}`);
   hud.visitorLink.href = `?project=${id}&mode=visitor${langQ}`;
   hud.reviewLink.href = `/review.html?project=${id}`;
+  readDerived({ opened: true });                            // before the log goes over to this project: a look that ends here was at a proposal of the one before
   log.setProject(id); log('project:open', { id, name: project.name, assets: (project.assets || []).length });
   chatPanel.messages.length = 0; chatApi.list(id).then((rows) => { for (const m of rows.slice(-20)) onChat(m, { history: true }); }).catch(() => {});
   selectedId = null;
@@ -714,14 +720,14 @@ hud.language.addEventListener('change', async () => {
   try {
     project = await projectsApi.update(project.id, { language: hud.language.value || null });
     setStatus(hud.language.value ? 'transcription language: ' + hud.language.value : 'transcription language: detect');
-  } catch (e) { hud.language.value = project.language || ''; setStatus('language not saved: ' + e.message); }
+  } catch (e) { hud.language.value = project.language || ''; setStatus('language not saved: ' + e.message, { failed: true }); }
 });
 hud.uiLanguage.addEventListener('change', async () => {
   if (!project) return;
   try {
     project = await projectsApi.update(project.id, { uiLanguage: hud.uiLanguage.value });
     setStatus('interface language: ' + project.uiLanguage);
-  } catch (e) { hud.uiLanguage.value = project.uiLanguage || 'en'; setStatus('interface language not saved: ' + e.message); }
+  } catch (e) { hud.uiLanguage.value = project.uiLanguage || 'en'; setStatus('interface language not saved: ' + e.message, { failed: true }); }
   projectToHud();
 });
 hud.cloudFallback.addEventListener('change', async () => {
@@ -729,7 +735,7 @@ hud.cloudFallback.addEventListener('change', async () => {
   try {
     project = await projectsApi.update(project.id, { cloudFallback: hud.cloudFallback.checked });
     setStatus(project.cloudFallback ? 'unclear clips go to the cloud transcriber, for contributors who consent to it' : 'transcription stays local');
-  } catch (e) { setStatus('cloud setting not saved: ' + e.message); }
+  } catch (e) { setStatus('cloud setting not saved: ' + e.message, { failed: true }); }
   projectToHud();
 });
 // The consent label follows the project: with the cloud fallback on it names the
@@ -821,6 +827,10 @@ hud.newProject.addEventListener('click', async () => {
 // ---- annotations in the scene ---------------------------------------------
 // The markers are in client/src/playback.js. Their group joins the scene here.
 scene.add(markerGroup);
+if (DERIVED) {
+  scene.add(derivedGroup);           // the marks of proposed notes, beside the markers and in no list that anything aims at
+  for (const change of ['sessionstart', 'sessionend']) renderer.xr.addEventListener(change, refreshNotes);   // the spoken notes go while the headset draws proposed ones, and come back
+}
 hud.layer.addEventListener('change', () => { applyLayerFilter(); renderList(); });
 
 hud.timeAll.addEventListener('change', applyTime);
@@ -830,11 +840,15 @@ let focusId = new URLSearchParams(location.search).get('focus'), assetsReady = f
 
 // ---- recording -------------------------------------------------------------
 // The recording code is in client/src/capture.js. Its cursor is made and joins the scene here.
-// The same mesh is the aim mark while the always-on recording listens (cursorAs in capture.js): grey, dim, half the size,
+// The same mesh is the aim mark while the always-on recording listens (cursorAs in capture.js): pale, half the size,
 // and drawn over the surface it sits on.
 const cursor = new THREE.Mesh(new THREE.SphereGeometry(MARKER_RADIUS * 1.2, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff3333, wireframe: true }));
 cursor.userData.recordMaterial = cursor.material;
-cursor.userData.aimMaterial = new THREE.MeshBasicMaterial({ color: 0xb0b0b0, wireframe: true, transparent: true, opacity: 0.5, depthTest: false, depthWrite: false, fog: false });
+cursor.userData.aimMaterial = new THREE.MeshBasicMaterial({ color: 0xf2f2f2, wireframe: true, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false, fog: false });
+// Behind the lines, in both looks, a dark ball a little larger, whose rim is a dark edge around the mark. The pale lines
+// alone could not be seen on a white thing, nor the red ones on a red thing. On a dark thing the lines show and the edge does not.
+cursor.userData.edge = new THREE.Mesh(new THREE.SphereGeometry(MARKER_RADIUS * 1.5, 24, 16), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.6, depthWrite: false, fog: false }));
+cursor.add(cursor.userData.edge);
 cursor.userData.kind = null;
 cursor.visible = false;
 clearOfFog(cursor, { over: true });
@@ -869,6 +883,7 @@ for (let i = 0; i < 2; i++) {
       if (aimSign(ctrl)) { select('chat:open'); return openChat(); }
       return select('nothing');
     }
+    if (arrowPinch(ctrl)) return select('arrow');                                      // the head is on a side arrow: the pinch is for turning (travel.js), whatever the hand's ray is on
     if (messaging && onPanel) { select('message:end'); return toggleMessage(); }       // a pinch on the panel while a message records sends it
     if (aimSign(ctrl)) { select('chat:open'); return openChat(); }                   // the unread-message sign on the status panel opens the chat panel, and does nothing else
     // A note under the ray comes before the chat panel, which hangs in front of everything. Over the panel only a note
@@ -879,9 +894,10 @@ for (let i = 0; i < 2; i++) {
     if (!handsPresent() || recordMode() === 'pinch') { select('record'); beginRecording(ctrl); }   // with hands, the pinch records only when that is the chosen way
     else select('nothing');
   });
+  ctrl.addEventListener('disconnected', () => forgetArrowPinch(ctrl));
   ctrl.addEventListener('disconnected', () => forgetWaiting(ctrl));   // a press that waits for the recorder: a hand or controller that goes, and may come back, has not held it all the time
   ctrl.addEventListener('connected', (e) => { ctrl.userData.handedness = e.data?.handedness; ctrl.userData.kind = e.data?.hand ? 'hand' : 'controller'; });
-  ctrl.addEventListener('selectend', () => { select('release'); releaseRecording(ctrl); });
+  ctrl.addEventListener('selectend', () => { select('release'); if (!arrowRelease(ctrl)) releaseRecording(ctrl); });
   ctrl.addEventListener('connected', (e) => log('input:connected', { kind: e.data?.hand ? 'hand' : 'controller', handedness: e.data?.handedness, profiles: (e.data?.profiles || []).slice(0, 3) }));
   ctrl.addEventListener('disconnected', (e) => log('input:disconnected', { kind: e.data?.hand ? 'hand' : 'controller', handedness: e.data?.handedness }));
   ctrl.addEventListener('squeezestart', () => {
@@ -1036,7 +1052,8 @@ const net = connect({
     applyLayerFilter();
     m.mesh.visible = shown(a);
     renderList();
-    if (hoverId === a.id) { forgetHover(); updateHover(); }
+    wordsCame(a);                    // the wearer's own fresh note: its words go to the headset panel
+    if (hoverId === a.id || nearId === a.id) refreshIdleStatus();   // a label of the note shows its words too; whether the aim is still on it is for the next frame (updateHover), which also takes the light off a mark it has left
   },
   onProjectUpdated: (p, step) => {      // step: { n, item, hides }, when a change of the room is why the project is sent
     heard.set(p.id, p);
@@ -1047,7 +1064,9 @@ const net = connect({
     if (wait) drawnSteps.wait(wait);
   },
   onProjectsChanged: refreshProjectList,
-  onStatus: (s) => { connection++; forgetSent(); say('status.' + s); if (s === 'connected' && project) catchUp(project.id); },
+  onProposalsLoaded: (f) => { if (f.project === project?.id) readDerived(); },
+  onProposal: (p) => { if (p.project === project?.id) readDerived(); },   // a review or a reopen of one
+  onStatus: (s) => { connection++; forgetSent(); say('status.' + s); if (s === 'connected' && project) { catchUp(project.id); readDerived(); } },   // a load without the connection was not heard
 });
 
 // dev-only handle for poking at the scene from the console
@@ -1072,7 +1091,7 @@ if (import.meta.env.DEV) window.__glossy = {
   ghost, viewpoint: { get visible() { return viewpoint.visible; }, get headShown() { return viewpoint.headShown; }, get position() { return viewpoint.position; }, get forward() { return viewpoint.forward; } }, xrHands, get handsPresent() { return handsPresent(); }, log, microgesture: (hand, gesture) => queuedMicro.push([hand, gesture]),
   thumbHold: (side, sample) => holdDev.inject(side, sample), get hold() { return holdDev.state(); },
   chat: { get spoken() { return { count: spoken.count, lastId: spoken.lastId, playing: !!spoken.sound, volume: spoken.sound ? spoken.sound.getVolume() : null }; }, begin: beginMessage, end: endMessage, toggle: toggleMessage, get listening() { return !!messaging; }, get messages() { return chatPanel.messages; }, panel: chatPanel },
-  wristMic, tracer, fog,
+  wristMic, tracer, fog, get derived() { return derivedNow(); },
   handRay: (side) => { const c = xrControllers.find((x) => x.userData.handedness === side && x.visible); if (!c) return null; aimRay(c); return [...raycaster.ray.origin.toArray(), ...raycaster.ray.direction.toArray()]; },   // the ray the page aims with, for comparing with the trace
   debugHead() { headWorld(); const xr = renderer.xr.getCamera(); const d1 = new THREE.Vector3(); xr.getWorldDirection(d1); const d2 = new THREE.Vector3(); camera.getWorldDirection(d2); const d3 = new THREE.Vector3(); camera.updateWorldMatrix(true, false); camera.getWorldDirection(d3); return { fwd: [+_fwd.x.toFixed(3), +_fwd.z.toFixed(3)], xrCam: [+d1.x.toFixed(3), +d1.z.toFixed(3)], userCam: [+d2.x.toFixed(3), +d2.z.toFixed(3)], userCamUpdated: [+d3.x.toFixed(3), +d3.z.toFixed(3)], rigYaw: +((rig.rotation.y * 180) / Math.PI).toFixed(1), xrParent: xr.parent?.type || null, camParent: camera.parent?.type || null }; },
 };
@@ -1096,11 +1115,15 @@ renderer.setAnimationLoop(() => {
   frames++;
   loadTiming.frameStart();
 
+  updateHeadsetOff();
+  updateFacing();
+  updateArrows(performance.now());
   updateDesktopMove(dt);
 
   trackRecording();
   updateHover();
   scaleMarkers();
+  updateDerived(performance.now());
   updateLevel();
   updateXrPanel();
   renderHint();
@@ -1160,6 +1183,6 @@ window.addEventListener('resize', () => {
 
 // Read by the modules split out of this file (travel.js, panel.js, capture.js, playback.js). Live bindings: they see the current values.
 export { renderer, camera, rig, room, loaded, xrHands, hud, log, project, lock, keys, captured };
-export { VISITOR, recordMode, talkMode, speakVolume, handsPresent, questions, currentQuestion, qIndex };
+export { VISITOR, DERIVED, recordMode, talkMode, speakVolume, handsPresent, questions, currentQuestion, qIndex };
 export { scene, listener, ls, handsSummary, cloudOn, stepQuestion, crosshair, cursor };
 export { assetsRoot, xrControllers, ghost, viewpoint };

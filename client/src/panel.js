@@ -8,10 +8,12 @@
 import * as THREE from 'three';
 import { unclearReason } from '../../shared/text.js';
 import { t, num, plural, LANGS } from '../../shared/strings.js';
-import { recorder, micState, noteRunning, listening, sess, starting, level, messaging, talkHeld } from './capture.js';
+import { recorder, micState, noteRunning, listening, sess, starting, level, messaging, talkHeld, recordingLacks, notRecording } from './capture.js';
+import { endedForHeadsetOff, headsetWorn } from './headset-off.js';
 import { hoverId, nearId, playingId, refreshIdleStatus } from './playback.js';
+import { derivedMarksDrawn } from './derived.js';
 import {
-  hud, renderer, camera, VISITOR, captured, recordMode, handsPresent, questions, currentQuestion, qIndex, project,
+  hud, renderer, camera, VISITOR, DERIVED, captured, recordMode, handsPresent, questions, currentQuestion, qIndex, project,
 } from './main.js';
 
 // Interface language for what a contributor reads (shared/strings.js): ?lang=
@@ -48,20 +50,47 @@ const fill = (vars = {}) => Object.fromEntries(Object.entries(vars).map(([k, v])
 // A line that reports a failure (ERROR_KEYS) clears the held line, so a "saved" line does not stay above "save failed" or
 // "microphone stopped; nothing saved". The held line is also forgotten when the language changes, a project opens or the
 // headset session ends (forgetHeld).
-let panelHeld = null;   // { text, at, until }
+let panelHeld = null;   // { text, failed, at, until }
 const PANEL_READ_MS = 2500;
-// The keys whose line says that something failed, was refused or was not kept.
-const ERROR_KEYS = new Set(['status.disconnected', 'status.micBlocked', 'status.micBlockedShort', 'status.micEnded', 'status.micStoppedNothingSaved', 'status.noProject', 'status.noName', 'status.noConsent', 'status.saveFailed', 'status.projectChanged', 'status.nothingHeard', 'status.messageFailed']);
-function forgetHeld() { panelHeld = null; }
-const setStatus = (t, { hold = 0, idle = false } = {}) => {
+// The colour of a line that says that nothing is recorded, or that something failed: a green line is taken for a save.
+const WARN_COLOR = '#ffb52e';
+let statusFailed = false;   // the status line tells of a failure: it is one of ERROR_KEYS, or was set with `failed`
+// The keys whose line says that something failed, was refused or was not kept, or that the page may no longer record. It is
+// drawn in WARN_COLOR. A line without a key that says so is set with `failed`.
+const ERROR_KEYS = new Set(['consent.reset', 'status.disconnected', 'status.micBlocked', 'status.micBlockedShort', 'status.micEnded', 'status.micStoppedNothingSaved', 'status.noProject', 'status.noName', 'status.noConsent', 'status.saveFailed', 'status.projectChanged', 'status.nothingHeard', 'status.messageFailed']);
+// The words of a note the wearer just saved. The panel shows them under the note's "saved" line as soon as the transcript
+// comes, from any distance and for WORDS_MS, whatever the status line says meanwhile. awaited: notes saved here whose
+// transcript has not come: id -> { said, the line shown at the save; savedLine, the same line for any object; at }. The
+// server may have moved the note to a thing that its words name, so the line is written again with the thing the note is on
+// now. A transcript later than WORDS_WAIT_MS is not news any more. ownWords: the words to show, { id, said, saved, text,
+// until }, each for its whole time, one note after the other. They are forgotten where the held line is.
+const WORDS_MS = 5000, WORDS_WAIT_MS = 60_000;
+const awaited = new Map(), ownWords = [];
+function awaitWords(id, said, savedLine) { if (renderer.xr.isPresenting) awaited.set(id, { said, savedLine, at: performance.now() }); }
+function wordsCame(record) {
+  const a = awaited.get(record.id), text = spokenText(record);
+  if (!a || !text) return;
+  awaited.delete(record.id);
+  if (performance.now() - a.at < WORDS_WAIT_MS) ownWords.push({ id: record.id, said: a.said, saved: a.savedLine(record.anchor.objectId), text: '“' + snippet(text) + '”', until: 0 });
+}
+/** The words to show now, or null. Their time begins when they are first asked for. */
+function wordsNow() {
+  const now = performance.now();
+  while (ownWords.length && ownWords[0].until && now >= ownWords[0].until) ownWords.shift();
+  if (ownWords.length && !ownWords[0].until) ownWords[0].until = now + WORDS_MS;
+  return ownWords[0] || null;
+}
+function forgetHeld() { panelHeld = null; awaited.clear(); ownWords.length = 0; }
+const setStatus = (t, { hold = 0, idle = false, failed = false } = {}) => {
   if (idle && performance.now() < statusHeldUntil) return false;
   hud.status.textContent = t; statusLine = null;
+  statusFailed = failed; hud.status.style.color = failed ? WARN_COLOR : '';
   statusHeldUntil = hold ? performance.now() + hold : 0;
-  if (hold && t) panelHeld = { text: t, at: performance.now(), until: performance.now() + Math.max(hold, PANEL_READ_MS) };
+  if (hold && t) panelHeld = { text: t, failed, at: performance.now(), until: performance.now() + Math.max(hold, PANEL_READ_MS) };
   if (hold) setTimeout(refreshIdleStatus, hold + 20);   // then let hover or approach text take over
   return true;
 };
-const say = (key, vars, opts) => { if (ERROR_KEYS.has(key)) panelHeld = null; if (setStatus(T(key, fill(vars)), opts)) statusLine = { key, vars }; };
+const say = (key, vars, opts) => { const failed = ERROR_KEYS.has(key); if (failed) { panelHeld = null; ownWords.length = 0; } if (setStatus(T(key, fill(vars)), { ...opts, failed })) statusLine = { key, vars }; };
 
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmtDur = (ms) => (ms ? T('list.seconds', { n: num(ms / 1000, 1, LANG) }) : '');
@@ -123,25 +152,30 @@ const xrPanel = (() => {
     mesh.rotation.x = THREE.MathUtils.lerp(-PANEL_TILT, PANEL_TILT, k);
   }
   const wrap = (text, max) => { const lines = []; let cur = ''; for (const w of String(text).split(/\s+/)) { const t = cur ? cur + ' ' + w : w; if (cur && ctx.measureText(t).width > max) { lines.push(cur); cur = w; } else cur = t; } if (cur) lines.push(cur); return lines; };
-  // status: { held, current, sign }. held is a line said with a hold time that the current line has replaced; it is drawn
-  // first, in the status colour even while a note records, and takes at most HELD_ROWS rows. sign is a small grey row
+  // status: { notice, held, current, sign }. notice says that nothing is being recorded, and why: it is the first line, in
+  // letters as large as the question's, in WARN_COLOR, and it never goes for want
+  // of room. held is a line said with a hold time that the current line has replaced; it is drawn
+  // first, in the status colour even while a note records, and takes at most HELD_ROWS rows. heldFailed and failed: the
+  // held or the current line tells of a failure, and is drawn in WARN_COLOR, also while a note records. sign is a small grey row
   // after the status, such as the listening sign. When there is no room for everything, rows go in this order: the sign,
   // the hint (a whole line at a time from the end), the held line, the question. The current status line never goes.
   // drawn: the rows last drawn, as { kind, l }, so a test reads what is on the panel and not only what was asked for.
+  // saved and words: the "saved" line of a note the wearer just left, and under it the words the page heard. They are the
+  // last to go for want of room.
   const HELD_ROWS = 2;
   let drawn = [];
   // signTarget: where the sign row is drawn, in canvas pixels from the top, while it carries the unread-message sign
   // (signKeep). Only then is the row a pick target (aimSign in capture.js). signHot draws it brighter.
   let signTarget = null;
-  function draw(question, { held = '', current = '', sign = '', signKeep = false, signHot = false } = {}, hint = '', recording = false, level = 0) {
+  function draw(question, { notice = '', saved = '', words = '', held = '', heldFailed = false, current = '', failed = false, sign = '', signKeep = false, signHot = false } = {}, hint = '', recording = false, level = 0) {
     bar.visible = recording && level > 0;
     if (bar.visible) bar.scale.x = Math.min(1, level);
-    const key = [question, held, current, sign, signKeep ? 'K' : '', signHot ? 'H' : '', hint, recording ? 'R' : ''].join('\n');
+    const key = [question, notice, saved, words, held, current, sign, signKeep ? 'K' : '', signHot ? 'H' : '', hint, recording ? 'R' : '', heldFailed ? 'h' : '', failed ? 'f' : ''].join('\n');
     if (key === shown) return;
     shown = key;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     signTarget = null;
-    if (!question && !held && !current && !sign && !hint) { drawn = []; mesh.visible = false; tex.needsUpdate = true; return; }
+    if (!question && !notice && !words && !held && !current && !sign && !hint) { drawn = []; mesh.visible = false; tex.needsUpdate = true; return; }
     // The lines stack from the top and the dark background is drawn only behind them, so one line of status covers one
     // line's worth of the view (14 Dec 2026: the panel hid the thing being talked about). Every text wraps, so no line
     // is cut at the side edge.
@@ -149,9 +183,12 @@ const xrPanel = (() => {
     const lines = (text, font, max = Infinity) => { ctx.font = font; return text ? wrap(text, W).slice(0, max) : []; };
     const Q = '600 46px system-ui, sans-serif', S = '40px system-ui, sans-serif', G = '34px system-ui, sans-serif', H = '30px system-ui, sans-serif';
     const parts = {
+      notice: lines(notice, Q).map((l) => ({ kind: 'notice', l, font: Q, color: WARN_COLOR, h: 56 })),
       question: lines(question, Q, 3).map((l) => ({ kind: 'question', l, font: Q, color: '#fff', h: 56 })),
-      held: lines(held, S, HELD_ROWS).map((l) => ({ kind: 'held', l, font: S, color: '#9f9', h: 50 })),
-      current: lines(current, S).map((l) => ({ kind: 'status', l, font: S, color: recording ? '#ff6b6b' : '#9f9', h: 50 })),
+      saved: lines(saved, S, HELD_ROWS).map((l) => ({ kind: 'held', l, font: S, color: '#9f9', h: 50 })),
+      words: lines(words, S, 2).map((l) => ({ kind: 'words', l, font: S, color: '#fff', h: 50 })),
+      held: lines(held, S, HELD_ROWS).map((l) => ({ kind: 'held', l, font: S, color: heldFailed ? WARN_COLOR : '#9f9', h: 50 })),
+      current: lines(current, S).map((l) => ({ kind: 'status', l, font: S, color: failed ? WARN_COLOR : recording ? '#ff6b6b' : '#9f9', h: 50 })),
       sign: lines(sign, G, 1).map((l) => ({ kind: 'sign', l, font: G, color: signHot ? '#fff' : signKeep ? '#9fd3ff' : '#8a9bb0', h: 46 })),
       hint: lines(hint, H, 3).map((l) => ({ kind: 'hint', l, font: H, color: '#9ab', h: 38 })),
     };
@@ -159,9 +196,9 @@ const xrPanel = (() => {
     const high = () => Object.values(parts).flat().reduce((n, r) => n + r.h, 0) + (parts.hint.length ? 12 : 0) + pad;
     // The listening sign goes first. The unread-message sign goes last, after the question: it is the only way back to a
     // reply that has hidden.
-    for (const k of signKeep ? ['hint', 'held', 'question', 'sign'] : ['sign', 'hint', 'held', 'question']) while (parts[k].length && high() > canvas.height) parts[k].pop();
+    for (const k of signKeep ? ['hint', 'held', 'question', 'saved', 'words', 'sign'] : ['sign', 'hint', 'held', 'question', 'saved', 'words']) while (parts[k].length && high() > canvas.height) parts[k].pop();
     while (parts.current.length > 1 && high() > canvas.height) parts.current.pop();   // a status line taller than the whole panel: its end goes
-    const rows = [...parts.question, ...parts.held, ...parts.current, ...parts.sign];
+    const rows = [...parts.notice, ...parts.question, ...parts.saved, ...parts.words, ...parts.held, ...parts.current, ...parts.sign];
     const all = parts.hint.length ? [...rows, { gap: 12 }, ...parts.hint] : rows;
     drawn = all.filter((r) => !r.gap).map(({ kind, l }) => (kind === 'sign' && signKeep ? { kind, l, target: true, hot: signHot } : { kind, l }));
     const height = Math.min(canvas.height, all.reduce((n, r) => n + (r.h || r.gap), 0) + pad);
@@ -183,7 +220,7 @@ const xrPanel = (() => {
     tex.needsUpdate = true; mesh.visible = true;
   }
   // rows: what is drawn, by kind, each kind's rows joined with a space (the text as wrapped back together).
-  const byKind = () => Object.fromEntries(['question', 'held', 'status', 'sign', 'hint'].map((k) => [k, drawn.filter((r) => r.kind === k).map((r) => r.l).join(' ')]));
+  const byKind = () => Object.fromEntries(['notice', 'question', 'held', 'words', 'status', 'sign', 'hint'].map((k) => [k, drawn.filter((r) => r.kind === k).map((r) => r.l).join(' ')]));
   return { mesh, bar, draw, place, get above() { return above; }, height: canvas.height, get signTarget() { return signTarget && { ...signTarget }; }, get text() { return shown; }, get rows() { return drawn.map((r) => ({ ...r })); }, get drawn() { return byKind(); }, get held() { return panelHeld && { ...panelHeld }; } };
 })();
 // The chat panel: a second board in the headset, above the status panel,
@@ -249,7 +286,7 @@ const chatPanel = (() => {
   return { mesh, messages, draw, shownAt: -Infinity, showMs: CHAT_SHOW_MS, unread: 0, signHot: false, get hot() { return hot; }, set hot(v) { hot = v; } };
 })();
 
-const SAY_NAME_MS = 30_000;
+const THUMB_MODES = new Set(['hold', 'scooter', 'steps']);   // the values of the setting locoMode in which a thumb on the index finger moves or turns the wearer
 // What this visitor has already done once (turn: a turn; back: a move backward; play: a note played with a pinch), and
 // blocked: travel forward has been stopped by something in the way (set in travel.js), and chime: the save chime has
 // played once, with the line that says what it means (capture.js). Reset by forgetLearned when the name changes or the headset session starts.
@@ -264,15 +301,27 @@ function updateXrPanel() {
   if (chatPanel.mesh.visible) chatPanel.draw(messaging ? 'listening' : sending ? 'transcribing' : 'idle', chatPanel.hot);
   const qs = questions(), q = currentQuestion();
   const question = q ? `${qIndex + 1}/${qs.length} · ${q.text}` : qs.length && qIndex >= qs.length ? T('hint.allAnswered') : '';
-  const hands = handsPresent();
+  // The always-on recording also runs with no hand in view, and never while only controllers are held (sess.hands in
+  // sessionCapture). The hints for hands stand then too: without this a question would say to hold a trigger.
+  const hands = handsPresent() || (recordMode() === 'session' && sess.hands);
   const act = T(hands ? (recordMode() === 'session' ? 'hint.answerSession' : recordMode() === 'mic' ? 'hint.answerMic' : recordMode() === 'voice' && hud.voiceStart.checked ? 'hint.answerVoice' : 'hint.answerPinch') : 'hint.answerTrigger');
-  let hint = q ? (VISITOR && !hands ? T('hint.squeezeThen', { act }) : act) : hands ? T(recordMode() === 'session' ? 'hint.leaveSession' : recordMode() === 'mic' ? 'hint.leaveMic' : recordMode() === 'voice' && hud.voiceStart.checked ? 'hint.leaveVoice' : 'hint.leavePinch') : '';
+  // While nothing is recorded no line may say or imply that words are kept, so the hints that ask for speech wait. With
+  // controllers the trigger does record, during a pause too, and its hint stays.
+  const off = notRecording(), mute = !!off && off !== 'controller';
+  const deaf = recordMode() === 'voice' && !headsetWorn();   // speech begins no note during a pause, so the line that says to speak to open the microphone waits too
+  let hint = mute ? '' : q ? (VISITOR && !hands ? T('hint.squeezeThen', { act }) : act) : hands ? T(recordMode() === 'session' ? (!DERIVED ? 'hint.leaveSession' : derivedMarksDrawn() ? 'hint.leaveDerived' : 'hint.leaveDerivedNoMarks') : recordMode() === 'mic' ? 'hint.leaveMic' : recordMode() === 'voice' && hud.voiceStart.checked ? 'hint.leaveVoice' : 'hint.leavePinch') : '';
+  // In a pass over proposed notes (derived.js) no spoken note is drawn, so the hint there does not say that one is kept on a thing.
+  // It speaks of a pink mark only while marks are drawn: there may be no proposals, none to keep, or none read yet.
   // A hint is for the first time. Once this visitor has left a note, or has travelled, that sentence goes, and the
   // panel is then empty unless something is happening. While a note is being recorded there is no hint at all.
   if (!q && hands && (recordMode() === 'mic' || recordMode() === 'session') && learned.note) hint = '';
-  const holdMode = hud.locoMode.value === 'hold', loco0 = hud.locoHand.value;
+  // A hint about the thumb shows only in a way of moving that the thumb drives (THUMB_MODES), never in one this list does
+  // not know. With the arrows nothing is asked of the thumb, and the line about the arrows stands in the same place.
+  const moving = hud.locoMode.value, thumbs = THUMB_MODES.has(moving);
+  const holdMode = moving === 'hold', loco0 = hud.locoHand.value;
   const holdMoves = loco0 === 'both' || loco0 === 'right', holdTurns = loco0 === 'both' || loco0 === 'left';   // hold mode: the right thumb moves, the left turns
-  if (!q && hands && loco0 !== 'off' && !learned.travel && (!holdMode || holdMoves)) hint += (hint ? ' · ' : '') + T(holdMode ? 'hint.holdTravel' : 'hint.travel');   // nothing else in the headset says how to go further than the play area
+  if (!q && hands && thumbs && loco0 !== 'off' && !learned.travel && (!holdMode || holdMoves)) hint += (hint ? ' · ' : '') + T(holdMode ? 'hint.holdTravel' : 'hint.travel');   // nothing else in the headset says how to go further than the play area
+  if (!q && hands && moving === 'arrows' && !learned.turn) hint += (hint ? ' · ' : '') + T('hint.arrowTurn');
   // One tip at a time, at the moment it is useful, until the visitor has done the thing once: playing when a note is
   // near or aimed at, going back once travel forward has been blocked, turning once the visitor has travelled. A tip is
   // shown alone in the hint rows, so no other hint is cut off in the middle by it. Which thumb does what depends on who
@@ -282,27 +331,26 @@ function updateXrPanel() {
   const backHand = loco === 'both' || loco === 'left' ? 'left' : loco === 'right' && !meta ? 'right' : '';
   const tip = q || !hands ? ''
     : !learned.play && (hoverId || nearId) ? T('hint.play')
+    : !thumbs ? ''
     : holdMode ? (learned.blocked && !learned.back && holdMoves ? T('hint.holdBack') : (learned.travel || !holdMoves) && !learned.turn && holdTurns ? T('hint.holdTurn') : '')   // with only the left hand set to act there is no travel to wait for
     : learned.blocked && !learned.back && backHand ? T('hint.back', { hand: T('status.hand.' + backHand) })
     : learned.travel && !learned.turn && meta && (loco === 'both' || loco === 'right') ? T('hint.turn') : '';
   if (tip) hint = tip;
-  // The name prompt, for the voice sample (capture.js), alone in the hint rows and above a tip: only when the always-on recording may record (the condition
-  // sessionCapture uses) and no question is waiting, so a first answer is not spoken as a name. It shows until the
-  // first voice is logged, or for SAY_NAME_MS, so the travel and note hints come back for someone who stays silent.
-  // The sample is logged whenever the first voice comes, prompt or not.
-  if (!q && hands && recordMode() === 'session' && !sess.sampled && project && hud.author.value.trim() && hud.consent.checked) {
-    const now = performance.now();
-    if (!sess.askedAt) sess.askedAt = now;
-    if (now - sess.askedAt < SAY_NAME_MS) hint = T('hint.sayName');
-  }
   if (noteRunning()) hint = '';
-  if (micState !== 'ready' && !noteRunning()) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
+  if (mute || (deaf && micState === 'ended')) { /* the notice says what is missing */ }
+  else if (micState !== 'ready' && !noteRunning()) hint = T(micState === 'blocked' ? 'hint.micBlocked' : micState === 'ended' ? 'hint.micEnded' : 'hint.micNotAllowed');
   else if (!hud.consent.checked && !noteRunning()) hint = T('hint.consentNeeded');   // an open microphone, but the box was unticked when the label changed
-  const current = hud.status.textContent, held = panelHeld && performance.now() < panelHeld.until && panelHeld.text !== current ? panelHeld.text : '';
+  let current = hud.status.textContent, held = panelHeld && performance.now() < panelHeld.until && panelHeld.text !== current ? panelHeld.text : '';
+  // The words of a note just saved, under its "saved" line, which takes the place of the line shown at the save. A label of
+  // that same note (near or aimed at) carries the words already, so then the label stands without them. It does not name the
+  // thing the note is on, so when the words have moved the note the "saved" line stays above the label. The hints wait meanwhile.
+  let own = wordsNow();
+  if (own && ['status.near', 'status.hoverPlay'].includes(statusLine?.key) && (hoverId || nearId) === own.id) own = own.saved === own.said ? null : { ...own, text: '' };
+  if (own) { hint = ''; if (current === own.said) current = ''; if (held === own.said) held = ''; }
   // The sign row: the unread-message sign while it shows, else the listening sign.
   const unread = !chatPanel.mesh.visible && chatPanel.unread > 0 ? T(plural('status.chatUnread', chatPanel.unread), { n: chatPanel.unread }) : '';
   const listen = listeningSign() ? T('status.alwaysListening') : '';
-  xrPanel.draw(question, { held, current, sign: unread || listen, signKeep: !!unread, signHot: !!unread && chatPanel.signHot }, hint, hud.rec.classList.contains('on'), level);
+  xrPanel.draw(question, { notice: off ? T('notRecording.' + off) : '', saved: own?.saved, words: own?.text, held, heldFailed: !!panelHeld?.failed, current, failed: statusFailed, sign: unread || listen, signKeep: !!unread, signHot: !!unread && chatPanel.signHot }, hint, hud.rec.classList.contains('on'), level);
 }
 
 // The sign that the always-on recording is listening: shown while it may record and nobody is speaking, on its own row
@@ -324,6 +372,7 @@ function listeningSign() {
 // headset, where the panel carries its own hints.
 let shownHint = null;
 function renderHint() {
+  renderEnterNote();
   let h = '';
   if (renderer.xr.isPresenting) h = '';
   else if (recorder.isRecording || starting) h = T('hint.release');
@@ -333,12 +382,25 @@ function renderHint() {
   if (h !== shownHint) { shownHint = h; hud.hint.textContent = h; }
 }
 
+// The line above the enter button on the flat page: that the page ended the last headset session, and what is missing for
+// anything to be recorded in the headset. Read once a
+// frame from the fields themselves, so it follows each letter typed; the page is written only when the line changes. There
+// is no line without an enter button that shows: in a browser with no headset main.js hides the button.
+let shownEnterNote = '';
+function renderEnterNote() {
+  const button = document.getElementById('VRButton'), lacks = recordingLacks() || (micState === 'blocked' ? 'micBlocked' : '');
+  const why = [endedForHeadsetOff(), lacks].filter(Boolean);   // that the page ended the last headset session comes first, and stands until the next one
+  const line = button && button.style.display !== 'none' && !renderer.xr.isPresenting ? why.map((w) => T('notRecording.page.' + w)).join(' ') : '';
+  if (line === shownEnterNote) return;
+  shownEnterNote = line; hud.enterNote.textContent = line; hud.enterNote.hidden = !line;
+}
+
 // setLang() in main.js switches the interface language and clears the drawn hint through these (main.js cannot assign them).
-function setLANG(lang) { LANG = lang; panelHeld = null; }   // a held line in the old language goes
+function setLANG(lang) { LANG = lang; forgetHeld(); }   // a held line in the old language goes
 function forgetHint() { shownHint = null; }
 
 export {
   LANG_OVERRIDE, LANG, T, applyHtmlStrings, setLANG, forgetHint,
   statusLine, fill, setStatus, say, esc, fmtDur, whenOf, linksOf, describeRecord,
-  xrPanel, chatPanel, CHAT_SHOW_MS, CHAT_MS_PER_WORD, learned, forgetLearned, forgetHeld, updateXrPanel, renderHint,
+  xrPanel, chatPanel, CHAT_SHOW_MS, CHAT_MS_PER_WORD, learned, forgetLearned, forgetHeld, awaitWords, wordsCame, updateXrPanel, renderHint,
 };

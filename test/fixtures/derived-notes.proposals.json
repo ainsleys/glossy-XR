@@ -1,0 +1,60 @@
+{
+  "schema": "glossy-xr/proposals/0",
+  "created": "2030-01-01T08:00:00Z",
+  "project": "set by the test that loads the file",
+  "session": "madeup01",
+  "audio": { "file": "madeup01-0.webm", "t0": 0 },
+  "made_by": { "method": "written by hand for the tests" },
+  "remarks": [
+    {
+      "id": "one-thing", "t0": 1000, "t1": 6000,
+      "text": "this pot was for the soup on Sundays and nobody was allowed to lift the lid before the bell rang",
+      "proposal": { "kind": "note", "keep": true, "object": "pot", "ranked": ["pot", "table"], "confidence": 0.9, "why": "names the pot" }
+    },
+    {
+      "id": "same-thing-again", "t0": 7000, "t1": 9000,
+      "text": "it has a new handle",
+      "proposal": { "kind": "note", "keep": true, "object": "pot", "confidence": 0.5, "why": "goes on about the pot", "guess": "whether it means the lid", "carries_on": "one-thing" }
+    },
+    {
+      "id": "part", "t0": 10000, "t1": 13000,
+      "text": "up here on the top shelf we hid the biscuits",
+      "proposal": { "kind": "note", "keep": true, "object": "cupboard", "part": "the top shelf", "points": [{ "on": "cupboard", "at": [1.6, 1.5, -2.45] }], "confidence": 0.8 }
+    },
+    {
+      "id": "absent-spot", "t0": 14000, "t1": 16000,
+      "text": "a clock used to hang there and it was always late",
+      "proposal": { "kind": "note", "keep": true, "object": "wall-north", "absent": "clock", "points": [{ "on": "wall-north", "at": [0.3, 2.0, -3] }], "confidence": 0.7 }
+    },
+    {
+      "id": "absent-stretch", "t0": 17000, "t1": 20000,
+      "text": "a long bench ran from here all the way to there",
+      "proposal": { "kind": "note", "keep": true, "object": "wall-north", "absent": "long bench", "points": [{ "on": "wall-west", "at": [-3, 1.1, -1.4] }, { "on": "wall-north", "at": [-1.1, 1.1, -3] }], "confidence": 0.6 }
+    },
+    {
+      "id": "absent-nowhere", "t0": 21000, "t1": 23000,
+      "text": "somewhere on that side we had a birdcage",
+      "proposal": { "kind": "note", "keep": true, "object": "wall-east", "absent": "birdcage", "confidence": 0.4, "guess": "where on the wall" }
+    },
+    {
+      "id": "several-one-told", "t0": 24000, "t1": 27000,
+      "text": "the cup belongs with the jug and the plate over there",
+      "proposal": { "kind": "note", "keep": true, "object": "cup", "objects": ["cup", "jug", "plate"], "main_told": true, "confidence": 0.8 }
+    },
+    {
+      "id": "several-alike", "t0": 28000, "t1": 31000,
+      "text": "the table and the chest and the cupboard came on the same cart",
+      "proposal": { "kind": "note", "keep": true, "object": "table", "objects": ["table", "chest", "cupboard"], "main_told": false, "confidence": 0.8 }
+    },
+    {
+      "id": "not-kept", "t0": 32000, "t1": 33000,
+      "text": "hold on a moment",
+      "proposal": { "kind": "aside", "keep": false, "object": "table" }
+    },
+    {
+      "id": "unknown-thing", "t0": 34000, "t1": 36000,
+      "text": "the piano was sold in spring",
+      "proposal": { "kind": "note", "keep": true, "object": "piano", "confidence": 0.3 }
+    }
+  ]
+}

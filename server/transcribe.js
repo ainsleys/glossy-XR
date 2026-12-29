@@ -113,8 +113,16 @@ export function promptText(names) {
 }
 
 /**
+ * The names as they are sent, ended with a full stop; '' stays ''. Without the stop the list reads as an unfinished
+ * sentence, and Whisper sometimes goes on with it: "and wooden table." came before the remark, or in place of it.
+ */
+export function endPrompt(text) {
+  return text ? `${text}.` : '';
+}
+
+/**
  * The decoder start for a prompted clip: <|startofprev|>, the tokens of the
- * names, then the usual <|startoftranscript|> <|xx|> <|transcribe|>. Names are
+ * names and a full stop, then the usual <|startoftranscript|> <|xx|> <|transcribe|>. Names are
  * dropped from the end until their tokens fit in PROMPT_MAX_TOKENS. Returns
  * null when there are no names or the tokenizer lacks one of the special tokens.
  */
@@ -125,7 +133,7 @@ export function promptIds(tokenizer, names, language) {
   if ([prev, start, lang, task].some((id) => id === null || id === undefined)) return null;
   const list = promptText(names).split(', ').filter(Boolean);
   while (list.length) {
-    const ids = encode(' ' + list.join(', '));
+    const ids = encode(' ' + endPrompt(list.join(', ')));       // the stop goes on after names are dropped, so it is always the last token
     if (ids.length <= PROMPT_MAX_TOKENS) return [prev, ...ids, start, lang, task];
     list.pop();
   }
@@ -234,7 +242,7 @@ function openaiBackend() {
       fd.append('response_format', 'verbose_json');
       fd.append('timestamp_granularities[]', 'word');
       if (language) fd.append('language', language);
-      const prompt = promptText(names);
+      const prompt = endPrompt(promptText(names));
       if (prompt) fd.append('prompt', prompt);                     // the API's own prompt field does what the local decoder start does
       const res = await fetch(`${base}/audio/transcriptions`, { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: fd });
       if (!res.ok) throw new Error(`openai ${res.status}: ${(await res.text()).slice(0, 200)}`);

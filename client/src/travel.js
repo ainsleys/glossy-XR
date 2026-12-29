@@ -10,9 +10,14 @@ import { SlideDetector } from '../../shared/thumb-slide.js';
 import { HandHold, HOLD } from '../../shared/thumb-hold.js';
 import { thumbInFingerFrame } from '../../shared/thumb-joystick.js';
 import { STRINGS } from '../../shared/strings.js';
+import { headingOf, inScene, turnedAbout, faced, unfaced, NO_TURNS, withTurn, withoutTurns } from '../../shared/heading.js';
+import { SIDES, SideArrows, TurnGap, TURN_BY, arrowPlace, aimedAt, shortWay } from '../../shared/side-arrows.js';
+import { ArrowMarks } from './arrows.js';
 import { JOINTS } from './hands.js';
 import { say, T, learned } from './panel.js';
-import { renderer, camera, rig, room, loaded, xrHands, xrControllers, hud, log, project, lock, keys, captured, scene } from './main.js';
+import { headsetWorn } from './headset-off.js';
+import { TraceSender } from './trace-sender.js';
+import { renderer, camera, rig, room, loaded, xrHands, xrControllers, hud, log, project, lock, keys, captured, scene, handsPresent } from './main.js';
 
 // ---- walking: floor-following and wall collision (desktop) ----------------
 const EYE_HEIGHT = 1.6, BODY_RADIUS = 0.35, STEP_UP = 0.4;
@@ -150,6 +155,132 @@ function headWorld() {
   if (_fwd.lengthSq() < 1e-6) _fwd.set(0, 0, -1);
   _fwd.normalize();
 }
+// The headset's own pose in the play area, from this frame, or null. three.js's joint camera sits a few centimetres behind
+// the eyes (it holds both eyes' views), so a turn about that camera slides the wearer's seat.
+function viewerPose() {
+  if (!renderer.xr.isPresenting) return null;
+  const space = renderer.xr.getReferenceSpace();
+  return (space && renderer.xr.getFrame()?.getViewerPose(space)?.transform) || null;
+}
+const rigArea = () => ({ x: rig.position.x, z: rig.position.z, yaw: rig.rotation.y });
+function setRigArea(a) { rig.position.x = a.x; rig.position.z = a.z; rig.rotation.y = a.yaw; }
+/** The play area after a turn by `deg` (positive left) about the vertical through the head. */
+function rigTurned(deg) {
+  const pose = viewerPose();
+  if (!pose) headWorld();
+  return turnedAbout(rigArea(), pose ? inScene(rigArea(), pose.position) : { x: _head.x, z: _head.z }, THREE.MathUtils.degToRad(deg));
+}
+// Facing. A wearer on a fixed chair cannot turn the body, and the headset's floor has a forward of its own. So when a
+// headset session begins, the page turns the play area about the head until the head looks the way the play area faced:
+// the scene's forward. It does so once, on the first frame whose pose has a heading, and again after the
+// headset's own recentre. Nothing else asks for it, so a long look to the side changes nothing.
+// `seat` is the head as the play area was last faced for it. A recentre takes that facing out first: the next one then
+// starts from the way the wearer's body faced and not from the turned play area. `turns` adds up what every turn of the
+// session changed in the play area, the facings among them, and the end of the session takes that sum off. Outside a
+// headset session the play area then always faces the scene's forward (a yaw of 0), and stands where it stood before the
+// session, moved by the steps and glides alone. Where the head is when the session ends plays no part: the headset may
+// have been put down away from the chair.
+const facing = { due: false, seat: null, turns: NO_TURNS };
+/** Every turn of the play area is counted here, before it is made. No glide may be running then: its end would undo the turn. */
+function countTurn(to) { facing.turns = withTurn(facing.turns, rigArea(), to); }
+function turnArea(to) { countTurn(to); setRigArea(to); }
+function takeFacingOut() {
+  settleGlide();
+  if (facing.seat) turnArea(unfaced(rigArea(), facing.seat));
+  facing.seat = null;
+}
+function beginFacing() {
+  facing.due = true;
+  renderer.xr.getReferenceSpace()?.addEventListener('reset', () => { facing.due = true; });   // each session has a reference space of its own
+}
+function endFacing() {
+  facing.due = false; clearArrows(); settleGlide();
+  setRigArea(withoutTurns(rigArea(), facing.turns));
+  facing.turns = NO_TURNS; facing.seat = null;
+}
+/** First in the animation loop, before anything on the frame reads where the head or a hand is. */
+function updateFacing() {
+  if (!facing.due) return;
+  clearArrows();
+  const pose = viewerPose(), heading = pose && headingOf(pose.orientation);
+  if (heading === null) return;                            // no pose yet, or the head points straight up or down: a later frame has it
+  facing.due = false;
+  takeFacingOut();
+  facing.seat = { x: pose.position.x, z: pose.position.z, heading };
+  turnArea(faced(rigArea(), facing.seat));
+  rig.updateMatrixWorld(true);                             // the rays of this frame are cast before three.js brings the matrices up to date
+}
+/**
+ * The wearer in the scene on this frame: { eye, look, forward }. `look` is the way the head points and `forward` the level
+ * way the body faces. Null outside a headset session and until the play area was faced.
+ */
+function bodyFacing() {
+  const pose = facing.seat && viewerPose();
+  if (!pose) return null;
+  const { x, y, z, w } = pose.orientation, { heading } = facing.seat;
+  return {
+    eye: new THREE.Vector3(pose.position.x, pose.position.y, pose.position.z).applyMatrix4(rig.matrixWorld),
+    look: new THREE.Vector3(0, 0, -1).applyQuaternion(new THREE.Quaternion(x, y, z, w)).transformDirection(rig.matrixWorld),
+    forward: new THREE.Vector3(-Math.sin(heading), 0, -Math.cos(heading)).transformDirection(rig.matrixWorld),
+  };
+}
+// The side arrows (locoMode 'arrows', the default since 28 Dec 2026: slides of the thumb along the index finger are often
+// misread, and an arrow shows what it does and needs no gesture but the pinch). A head turned well to one side of the body's forward brings up an arrow on that side
+// (shared/side-arrows.js). A pinch of the hand that plays notes, begun and ended with the head on the arrow, turns the
+// play area a quarter turn at once, about the head. The arrow turns with the play area, so it is still under the head's
+// aim, and another pinch turns again. No thumb gesture moves or turns anything in this mode.
+const arrows = { rules: new SideArrows(), gap: new TurnGap(), marks: null, at: { left: null, right: null }, on: null, press: null, turns: [] };
+const _look = new THREE.Vector3(), _lookQ = new THREE.Quaternion();
+function clearArrows() {
+  arrows.rules.clear(); arrows.on = null; arrows.press = null; arrows.turns.length = 0;
+  for (const side of SIDES) { arrows.at[side] = null; arrows.marks?.stand(side, null); }
+}
+/** Controllers are held and no hand is seen: no arrow shows then, because the trigger records and the thumbstick turns. */
+const onlyControllers = () => !handsPresent() && [...(renderer.xr.getSession()?.inputSources || [])].some((src) => !src.hand && src.gamepad);
+/** Once a frame, after updateFacing and before anything reads where the head or a hand is. */
+function updateArrows(now) {
+  if (!renderer.xr.isPresenting || hud.locoMode.value !== 'arrows' || !facing.seat || onlyControllers()) return clearArrows();
+  const pose = viewerPose();
+  if (!pose) return;
+  arrows.marks ||= new ArrowMarks(rig);
+  // the pinches that ended since the last frame: a turn needs the head's pose, which can be read only inside a frame
+  for (const side of arrows.turns.splice(0)) {
+    settleGlide();
+    turnArea(rigTurned(TURN_BY[side]));
+    rig.updateMatrixWorld(true);
+    learned.turn = true;
+    log('move', { kind: 'turn', by: TURN_BY[side], arrow: true });
+  }
+  const forward = THREE.MathUtils.radToDeg(facing.seat.heading), heading = headingOf(pose.orientation), head = pose.position;
+  if (heading !== null) {                                  // straight up or down has no side: what shows stays
+    const shown = arrows.rules.read(shortWay(THREE.MathUtils.radToDeg(heading) - forward), head, now);
+    for (const side of SIDES) {
+      if (!!shown[side] === !!arrows.at[side]) continue;
+      arrows.at[side] = shown[side] && arrowPlace(shown[side], forward, side);
+      arrows.marks.stand(side, arrows.at[side], forward);
+    }
+  }
+  const { x, y, z, w } = pose.orientation;
+  _look.set(0, 0, -1).applyQuaternion(_lookQ.set(x, y, z, w));
+  arrows.on = SIDES.find((side) => arrows.at[side] && aimedAt(arrows.at[side], arrows.rules.shown[side], head, _look)) ?? null;
+  arrows.marks.light(arrows.on);
+}
+/** A pinch begins. True when the head is on an arrow: the pinch is then the arrow's, and nothing else may act on it. */
+function arrowPinch(source) {
+  if (!arrows.on) return false;
+  arrows.press = { source, side: arrows.on };
+  return true;
+}
+/** A pinch ends. True when it was an arrow's. It turns when the head is still on that arrow. */
+function arrowRelease(source) {
+  if (arrows.press?.source !== source) return false;
+  const { side } = arrows.press;
+  arrows.press = null;
+  if (arrows.on === side && arrows.gap.take(performance.now())) arrows.turns.push(side);
+  return true;
+}
+/** The hand went out of sight during its pinch: the pinch turns nothing. */
+function forgetArrowPinch(source) { if (arrows.press?.source === source) arrows.press = null; }
 function startGlide(toPos, toRotY) { glide = { fromPos: rig.position.clone(), toPos, fromRot: rig.rotation.y, toRot: toRotY, t0: performance.now() }; }
 function updateGlide() {
   if (!glide) return;
@@ -185,11 +316,9 @@ function stepRig(sign, metres = STEP_M) {
 /** Turn in place: the rig rotates about the vertical axis through the head, so the person pivots where they stand. */
 function turnRig(deg) {
   settleGlide();
-  headWorld();
-  const a = THREE.MathUtils.degToRad(deg), c = Math.cos(a), s = Math.sin(a);
-  const dx = rig.position.x - _head.x, dz = rig.position.z - _head.z;
-  const to = new THREE.Vector3(_head.x + dx * c + dz * s, rig.position.y, _head.z - dx * s + dz * c);
-  startGlide(to, rig.rotation.y + a);
+  const to = rigTurned(deg);
+  countTurn(to);
+  startGlide(new THREE.Vector3(to.x, rig.position.y, to.z), to.yaw);
   learned.turn = true;
   log('move', { kind: 'turn', by: deg });
 }
@@ -279,6 +408,7 @@ let lastIntent = null;                                  // { hand, intent, at }
 function onThumbIntent(hand, intent, source) {
   if (intent === 'none') return;                                             // an across swipe: logged, not a command
   if (hud.locoMode.value === 'hold') return;                                 // hold mode reads the held thumb (updateHold); labels and slides are logged only
+  if (hud.locoMode.value === 'arrows') return;                               // the side arrows turn (updateArrows), and no thumb gesture does anything
   const which = hud.locoHand.value;
   if (which === 'off' || (which !== 'both' && which !== hand)) { say('status.thumb', { hand: () => T('status.hand.' + hand), intent: () => (STRINGS.en['status.intent.' + intent] ? T('status.intent.' + intent) : intent) }, { hold: 1200 }); return; }
   // The wearer slides out slowly and snaps back fast; the headset reports the snap as the opposite swipe
@@ -361,10 +491,11 @@ function sampleThumb(now) {
 //   push   the scooter's speed, m/s
 // Positions are rounded to millimetres, directions to three decimals, quaternions to four.
 const TRACE_HZ = 20;
-const tracer = { on: new URLSearchParams(location.search).get('trace') !== '0', frames: [], last: 0, lastPost: 0, posted: 0, failed: 0 };
+const tracer = { on: new URLSearchParams(location.search).get('trace') !== '0', last: 0, sender: new TraceSender({ log: (...a) => log(...a), session: () => log.session }) };
 const _tp = new THREE.Vector3(), _tq = new THREE.Quaternion(), _td = new THREE.Vector3();
 function traceTick(now) {
-  if (!tracer.on || !renderer.xr.isPresenting || !project) return;
+  tracer.sender.tick(now);                                 // also while nothing is gathered: frames from before a pause or the session's end may still wait
+  if (!tracer.on || !renderer.xr.isPresenting || !project || !headsetWorn()) return;
   if (now - tracer.last < 1000 / TRACE_HZ) return;
   tracer.last = now;
   const cam = renderer.xr.getCamera();
@@ -373,13 +504,7 @@ function traceTick(now) {
   // the input source of that handedness is the hand. Its world matrix is brought up to date here, as getWorldPosition does for the joints.
   const ray = (side, joints) => { if (!joints) return null; const c = xrControllers.find((x) => x.userData.handedness === side && x.visible); if (!c) return null; c.updateWorldMatrix(true, false); _tp.setFromMatrixPosition(c.matrixWorld); _td.set(0, 0, -1).transformDirection(c.matrixWorld); return [+_tp.x.toFixed(3), +_tp.y.toFixed(3), +_tp.z.toFixed(3), +_td.x.toFixed(3), +_td.y.toFixed(3), +_td.z.toFixed(3)]; };
   const l = one('left'), r = one('right');
-  tracer.frames.push({ t: Math.round(now), head: [+cam.position.x.toFixed(3), +cam.position.y.toFixed(3), +cam.position.z.toFixed(3), +cam.quaternion.x.toFixed(4), +cam.quaternion.y.toFixed(4), +cam.quaternion.z.toFixed(4), +cam.quaternion.w.toFixed(4)], rig: [+rig.position.x.toFixed(3), +rig.position.y.toFixed(3), +rig.position.z.toFixed(3), +rig.rotation.y.toFixed(4)], l, r, lray: ray('left', l), rray: ray('right', r), push: +push.toFixed(2) });
-  if (now - tracer.lastPost >= 1000 && tracer.frames.length) {
-    tracer.lastPost = now;
-    const frames = tracer.frames; tracer.frames = [];
-    fetch(`/api/projects/${project.id}/traces`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: log.session, frames }), keepalive: true })
-      .then((r) => { if (r.ok) tracer.posted += frames.length; else tracer.failed += frames.length; }).catch(() => { tracer.failed += frames.length; });
-  }
+  tracer.sender.add(project.id, { t: Math.round(now), head: [+cam.position.x.toFixed(3), +cam.position.y.toFixed(3), +cam.position.z.toFixed(3), +cam.quaternion.x.toFixed(4), +cam.quaternion.y.toFixed(4), +cam.quaternion.z.toFixed(4), +cam.quaternion.w.toFixed(4)], rig: [+rig.position.x.toFixed(3), +rig.position.y.toFixed(3), +rig.position.z.toFixed(3), +rig.rotation.y.toFixed(4)], l, r, lray: ray('left', l), rray: ray('right', r), push: +push.toFixed(2) });
 }
 // The detector itself is shared/thumb-slide.js (pure, unit-tested on made-up strokes).
 const slide = { left: new SlideDetector(), right: new SlideDetector() };
@@ -511,13 +636,7 @@ function holdOnset(which) {
   return Number.isFinite(v) && v >= 0 ? v : which === 'turn' ? HOLD.turnOnsetMs : HOLD.onsetMs;
 }
 /** Turn about the vertical through the head at once (the smooth turn: a glide per frame would lag behind). */
-function turnNow(deg) {
-  headWorld();
-  const a = THREE.MathUtils.degToRad(deg), c = Math.cos(a), s = Math.sin(a);
-  const dx = rig.position.x - _head.x, dz = rig.position.z - _head.z;
-  rig.position.set(_head.x + dx * c + dz * s, rig.position.y, _head.z - dx * s + dz * c);
-  rig.rotation.y += a;
-}
+function turnNow(deg) { settleGlide(); turnArea(rigTurned(deg)); }
 function updateHold(dt, now) {
   if (!holdOn() || !renderer.xr.isPresenting) { if (hold.move) endHoldMove(); if (hold.side) endHoldSide(); hideBars(); return; }
   hold.frames++;
@@ -707,7 +826,7 @@ const holdDev = {
 function resetPush() { push = 0; resetHold(); }
 
 export {
-  EYE_HEIGHT, walkRay, _from, _probe, _fwd, collidables, floorBelow, walkMove, headWorld,
-  updateSticks, updateGlide, updateCruise, pollMicrogestures, updateDesktopMove, resetPush,
+  EYE_HEIGHT, walkRay, _from, _probe, _fwd, collidables, floorBelow, walkMove, headWorld, viewerPose, bodyFacing,
+  beginFacing, endFacing, updateFacing, updateArrows, arrowPinch, arrowRelease, forgetArrowPinch, updateSticks, updateGlide, updateCruise, pollMicrogestures, updateDesktopMove, resetPush,
   traceTick, tracer, thumbTrail, queuedMicro, holdDev, updateHold,
 };

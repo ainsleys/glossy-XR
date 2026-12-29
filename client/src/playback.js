@@ -13,12 +13,12 @@ import { GENERIC_NAME } from '../../shared/name-words.js';   // exporters' names
 import { carry, isPlaced } from '../../shared/transform.js';
 import { describeHands } from './hands.js';
 import { annotations as annotationsApi } from './api.js';
-import { MARKER_RADIUS, PLAY_DISTANCE, NEAR_VIEW_DEG, NEAR_KEEP_DEG, BLOOM_MS, DELETE_ARM_MS, MAX_FULL, OLD_AFTER_DAYS } from './config.js';
+import { MARKER_RADIUS, PLAY_DISTANCE, NEAR_VIEW_DEG, NEAR_KEEP_DEG, BLOOM_MS, FRESH_MS, FRESH_SIZE, DELETE_ARM_MS, MAX_FULL, OLD_AFTER_DAYS } from './config.js';
 import { LANG, T, say, setStatus, statusLine, esc, fmtDur, whenOf, linksOf, describeRecord } from './panel.js';
 import { recOpts, starting, noteRunning, endRecording, setReleaseAt, messaging, spoken } from './capture.js';
 import {
   scene, camera, renderer, listener, hud, log, VISITOR, project, loaded, room, assetsRoot, xrControllers, crosshair,
-  captured, handsPresent, recordMode, ghost, viewpoint,
+  captured, handsPresent, recordMode, ghost, viewpoint, DERIVED,
 } from './main.js';
 
 // ---- annotations in the scene ---------------------------------------------
@@ -43,7 +43,8 @@ function markerColor(record) {
   return new THREE.Color().setHSL(0.08 + 0.52 * t, old ? 0.3 : 0.75, old ? 0.45 : 0.55);
 }
 function recolour(m) { const c = markerColor(m.record); m.mesh.material.color.copy(c); m.mesh.material.emissive.copy(c); }
-const RING_GEO = new THREE.RingGeometry(MARKER_RADIUS * 1.5, MARKER_RADIUS * 1.8, 28);
+const RING_OUT = 1.8;                             // the ring's outer edge, in radii of the ball
+const RING_GEO = new THREE.RingGeometry(MARKER_RADIUS * 1.5, MARKER_RADIUS * RING_OUT, 28);
 const RING_MAT = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false, fog: false });
 let fullDistance = 4.5;                           // set from the scene's size in updateFullDistance()
 // How far a marker may be and still draw in full: half the scene's diagonal,
@@ -97,7 +98,9 @@ function onShownItem(record) {
   const id = record.anchor.assetId;
   return !id || !!loaded.get(id)?.group.visible;
 }
-const shown = (record) => inTime(record) && onShownItem(record);
+/** Whether the page draws proposed notes now (derived.js). Beside them it draws no spoken note; it still has them all. */
+const drawsProposals = () => DERIVED && renderer.xr.isPresenting;
+const shown = (record) => !drawsProposals() && inTime(record) && onShownItem(record);
 /** Models came, went, or were shown or hidden: their notes with them. */
 function refreshNotes() {
   applyLayerFilter();
@@ -338,7 +341,7 @@ function scaleMarkers() {
     for (const m of ranked) { if (fullSet.size >= MAX_FULL || m.dist > fullDistance) break; fullSet.add(m.record.id); }
     const cutoff = Date.now() - OLD_AFTER_DAYS * 86400e3;
     for (const m of markers.values()) {
-      const full = fullSet.has(m.record.id) || m.mesh.userData.playing || m.mesh.userData.hover || m.dist < PLAY_DISTANCE * 1.5;
+      const full = fullSet.has(m.record.id) || m.mesh.userData.playing || m.mesh.userData.hover || !!m.mesh.userData.freshAt || m.dist < PLAY_DISTANCE * 1.5;
       m.mesh.userData.full = full;
       const old = Date.parse(m.record.createdAt) < cutoff;
       m.mesh.material.opacity = (m.mesh.userData.layerActive === false ? 0.25 : full ? 1 : 0.35) * (old ? 0.8 : 1);
@@ -356,12 +359,38 @@ function scaleMarkers() {
     const ring = mesh.userData.ring;
     if (ring) { ring.visible = full && mesh.visible; if (ring.visible) ring.quaternion.copy(tmpQ); }
     if (mesh.userData.reply) mesh.scale.multiplyScalar(0.75);
-    if (mesh.userData.bloomUntil) {                                        // commit cue: swell and settle
+    if (mesh.userData.freshAt) growFresh(mesh, now);
+    else if (mesh.userData.bloomUntil) {                                   // commit cue: swell and settle
       const left = (mesh.userData.bloomUntil - now) / BLOOM_MS;
       if (left <= 0) { delete mesh.userData.bloomUntil; if (!mesh.userData.playing && !mesh.userData.hover) mesh.material.emissiveIntensity = mesh.userData.near ? 0.6 : 0.35; }
       else mesh.scale.multiplyScalar(1 + 1.2 * Math.sin((1 - left) * Math.PI));
     }
   }
+}
+
+// A note the wearer just saved must be found at a glance from a chair, also on a thing across the room, where a mark of the
+// usual size is a grey dot. So for FRESH_MS it is drawn larger and bright, and then it settles to the look of any other
+// note. This takes the place of the short swell of bloom(), which is over before the eye comes to it; the glow that bloom()
+// gives stays until the note settles.
+const FRESH_IN_MS = 200, FRESH_OUT_MS = 800;
+function freshNote(id) { const m = markers.get(id); if (m) m.mesh.userData.freshAt = performance.now(); }
+function growFresh(mesh, now) {
+  const u = mesh.userData, age = now - u.freshAt;
+  if (age >= FRESH_MS) { delete u.freshAt; delete u.bloomUntil; mesh.material.emissiveIntensity = u.playing || u.hover ? 1.0 : u.near ? 0.6 : 0.35; return; }
+  const k = THREE.MathUtils.smoothstep(age, 0, FRESH_IN_MS) * (1 - THREE.MathUtils.smoothstep(age, FRESH_MS - FRESH_OUT_MS, FRESH_MS));
+  mesh.scale.multiplyScalar(1 + (FRESH_SIZE - 1) * k);
+}
+/** Whether a mark of this radius at `point` would cover or touch a fresh note, as seen from the head. */
+const _eye = new THREE.Vector3(), _toPoint = new THREE.Vector3(), _toFresh = new THREE.Vector3();
+function onFreshNote(point, radius) {
+  camera.getWorldPosition(_eye); _toPoint.copy(point).sub(_eye);
+  for (const { mesh } of markers.values()) {
+    if (!mesh.userData.freshAt || !mesh.visible) continue;
+    _toFresh.copy(mesh.position).sub(_eye);
+    const wide = Math.atan2(radius, _toPoint.length()) + Math.atan2(mesh.scale.x * MARKER_RADIUS * RING_OUT, _toFresh.length());
+    if (_toPoint.angleTo(_toFresh) < wide) return true;
+  }
+  return false;
 }
 
 // The commit cue for a clip that was just saved: the marker blooms and a short
@@ -452,7 +481,7 @@ async function deleteAnnotation(id) {
     await annotationsApi.remove(project.id, id);   // server broadcasts annotation:deleted, which removes the marker
     removeMarker({ id });
     setStatus('deleted');
-  } catch (e) { setStatus('delete failed: ' + e.message); }
+  } catch (e) { setStatus('delete failed: ' + e.message, { failed: true }); }
 }
 
 // Hover: the marker under the crosshair (desktop) or under the ray of the hand or controller that plays (XR).
@@ -502,7 +531,7 @@ function updateHover() {
   else if (captured()) id = aimMarker(camera);
   if (id === hoverId) return;
   const prev = markers.get(hoverId);
-  if (prev) { prev.mesh.userData.hover = false; prev.mesh.material.emissiveIntensity = prev.mesh.userData.playing ? 1.0 : 0.35; }
+  if (prev) { prev.mesh.userData.hover = false; prev.mesh.material.emissiveIntensity = prev.mesh.userData.playing || prev.mesh.userData.bloomUntil ? 1.0 : 0.35; }   // bloomUntil: just saved, and bright until it settles
   hoverId = id;
   const cur = markers.get(id);
   if (cur) { cur.mesh.userData.hover = true; if (!cur.mesh.userData.playing) cur.mesh.material.emissiveIntensity = 1.0; }
@@ -617,8 +646,8 @@ function renderList() {
     li.querySelector('.play').addEventListener('click', () => play(record.id));
     li.querySelector('.who').addEventListener('click', () => focusMarker(record.id));
     li.querySelector('.del').addEventListener('click', () => armDelete(record.id, 'click ✕ again to erase this clip'));
-    li.querySelector('.retry')?.addEventListener('click', () => annotationsApi.transcribe(project.id, record.id).catch((e) => setStatus('retry failed: ' + e.message)));
-    li.querySelector('.asHeard')?.addEventListener('click', () => annotationsApi.transcribe(project.id, record.id, { language: tr.heard }).then(() => setStatus('transcribing again as ' + langName(tr.heard))).catch((e) => setStatus('retry failed: ' + e.message)));
+    li.querySelector('.retry')?.addEventListener('click', () => annotationsApi.transcribe(project.id, record.id).catch((e) => setStatus('retry failed: ' + e.message, { failed: true })));
+    li.querySelector('.asHeard')?.addEventListener('click', () => annotationsApi.transcribe(project.id, record.id, { language: tr.heard }).then(() => setStatus('transcribing again as ' + langName(tr.heard))).catch((e) => setStatus('retry failed: ' + e.message, { failed: true })));
     li.addEventListener('mouseenter', () => { const m = markers.get(record.id); if (m) m.mesh.material.emissiveIntensity = 0.9; });
     li.addEventListener('mouseleave', () => { const m = markers.get(record.id); if (m && !m.mesh.userData.playing) m.mesh.material.emissiveIntensity = 0.35; });
     ul.appendChild(li);
@@ -702,17 +731,18 @@ function assetOf(o) {
   while (o && o.parent !== assetsRoot) o = o.parent;
   if (o) for (const [id, e] of loaded) if (e.group === o) return id;
 }
+/**
+ * The name of the thing an object belongs to, as a note has it in `objectId`: the mesh's own name, unless it is a generic
+ * exporter name (mesh_0, Object_12, node3…), in which case the asset's name.
+ */
+function objectIdOf(o) {
+  const { name } = namedNode(o);
+  if (name && !GENERIC_NAME.test(name)) return name;
+  let g = o; while (g && g.parent !== assetsRoot) g = g.parent;
+  return g?.name ? g.name.replace(/\.[^.]+$/, '') : name || undefined;    // asset file name without extension
+}
 function aimResult(hit, source) {
-  if (hit) {
-    // name the thing that was hit: the mesh's own name, unless it is a generic
-    // exporter name (mesh_0, Object_12, node3…), in which case the asset's name
-    let name = namedNode(hit.object).name;
-    if (!name || GENERIC_NAME.test(name)) {
-      let g = hit.object; while (g && g.parent !== assetsRoot) g = g.parent;
-      if (g?.name) name = g.name.replace(/\.[^.]+$/, '');                 // asset file name without extension
-    }
-    return { point: hit.point.clone(), objectId: name || undefined, assetId: assetOf(hit.object) };
-  }
+  if (hit) return { point: hit.point.clone(), objectId: objectIdOf(hit.object), assetId: assetOf(hit.object) };
   const ahead = source === camera ? FALLBACK_AHEAD.camera : FALLBACK_AHEAD.controller;
   return { point: raycaster.ray.at(ahead, new THREE.Vector3()), objectId: undefined };
 }
@@ -787,6 +817,14 @@ function objectIndex() {
     e.box.getBoundingSphere(e.sphere);
   }
   return objects;
+}
+
+/** The thing that notes would name `id`: { box, nodes, background }, or null when nothing that is shown has that name. A splat or a point cloud is one thing, without nodes. */
+function thingNamed(id) {
+  const parts = objectIndex().list.filter((e) => objectIdOf(e.node) === id);
+  if (parts.length) return { box: parts.reduce((b, e) => b.union(e.box), new THREE.Box3()), nodes: parts.map((e) => e.node), background: parts.some((e) => e.background) };
+  for (const e of loaded.values()) if (e.model && e.model.kind !== 'mesh' && e.group.visible && e.group.name.replace(/\.[^.]+$/, '') === id) return { box: e.model.box.clone().applyMatrix4(e.group.matrixWorld), nodes: [], background: false };
+  return null;
 }
 
 // The point of a box nearest a ray (a half-line) in angle as seen from the ray's origin. Each point of the ray has a
@@ -930,14 +968,14 @@ function nearObjects(near) {
 
 let playStartedAt = 0;
 
-// main.js clears the hovered marker (an updated record) and the drawn period bands (a new interface language)
-// through these, because it cannot assign bindings that playback.js owns.
-function forgetHover() { hoverId = null; }
+// main.js clears the drawn period bands (a new interface language) through this, because it cannot assign bindings that
+// playback.js owns.
 function forgetBands() { shownBands = null; }
 
 export {
   markers, markerGroup, fullDistance, updateFullDistance, addMarker, removeMarker, clearMarkers, updateCount, recolour,
-  applyLayerFilter, shown, toDrawn, drawnTransforms, placeAgain, moveNotes, refreshNotes, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, playingId, playStartedAt, stopAll, play,
-  armDelete, pickForPinch, hoverId, updateHover, forgetHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
+  applyLayerFilter, shown, drawsProposals, toDrawn, drawnTransforms, placeAgain, moveNotes, refreshNotes, updateYearBounds, applyTime, scaleMarkers, tmpV, bloom, freshNote, onFreshNote, playingId, playStartedAt, stopAll, play,
+  armDelete, pickForPinch, hoverId, updateHover, nearId, setNear, refreshIdleStatus, focusMarker, renderList,
   forgetBands, raycaster, aimRay, aimMarker, aimPoint, headAim, nearObjects, playsNotes, inView,
+  objectIndex, thingNamed, aimTargets, isIn as belongsTo,
 };

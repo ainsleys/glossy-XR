@@ -452,7 +452,7 @@ An image goes by its id. The review page names a photograph that is attached to 
 
 **Erased notes.** Of an erased note the server keeps no record, no recording and no words. What it can still know is the line of the session log in which the page said that it saved the note, with the note's id and the session. As long as that line is there, the rule for a withdrawn note holds: the lines with that id are left out, and so are the proposals and labels of that session. What the server cannot do: when the log has no such line, because the note did not come from the page or the line was lost, the remarks of that session stay, and they may hold the note's words. The author's name is then unknown too, unless another note, a review or a page's address has it, and stays where a program wrote it. A photograph that was attached to the note stays in the room, by its id.
 
-**What the option does not do.** It does not read the words: transcripts, their word lists, corrected texts, chat messages, and of a question its `text` and the translations of it (`tr`, `text_tr`), and the names, periods and descriptions of the project's time layers and perspectives, which are its content. Words can name people, the speaker included. Read them before publishing. With `voice=0` alone the movement of the head and the hands stays. In both forms so do the times, the length of a clip and the pauses between its words. A video in the room stays by its address, whatever its sound holds. The id of a note is also the name of its recording on the server, without the ending, and `edm:isShownAt` opens the note's page. The file holds no voice, but a reader who can reach the server can still get one there.
+**What the option does not do.** It does not read the words: transcripts, their word lists, corrected texts, a proposal's `part` and `absent`, chat messages, and of a question its `text` and the translations of it (`tr`, `text_tr`), and the names, periods and descriptions of the project's time layers and perspectives, which are its content. Words can name people, the speaker included. Read them before publishing. With `voice=0` alone the movement of the head and the hands stays. In both forms so do the times, the length of a clip and the pauses between its words. A video in the room stays by its address, whatever its sound holds. The id of a note is also the name of its recording on the server, without the ending, and `edm:isShownAt` opens the note's page. The file holds no voice, but a reader who can reach the server can still get one there.
 
 An address or a file name of one of the server's own recordings is no word: in all of these `(recording)` takes its place. The name of another sound file, or of an address elsewhere, stays in words as somebody typed it. A key called `text`, `transcript`, `words`, `w` or `prompt` in what a page or a program sent, such as a step's `text`, a header's `prompt` or the `text` in a logged `control`, counts as words too: names in it stay.
 
@@ -510,7 +510,7 @@ A contribution in the voice-free form has every field of the table under "Native
 
 ### Without movement
 
-`movement=0` works by a list of what may stay. The list holds at every depth: a listed key has a single value, or the shape that is given for it (`viewport` two numbers; `pos` and `rot` three; `words` a list of `w`, `t` and `t1`; `ranked` a list of ids), and what has another shape is left out, or null where an object belongs. The samples of a body can come under any key, so an event, a key of a remark or a key of a step that is not on the list is left out, also one that a page or a program adds later. The lists are at the top of `server/voice-free.js`.
+`movement=0` works by a list of what may stay. The list holds at every depth: a listed key has a single value, or the shape that is given for it (`viewport` two numbers; `pos` and `rot` three; `words` a list of `w`, `t` and `t1`; `ranked` and `objects` lists of ids), and what has another shape is left out, or null where an object belongs. The samples of a body can come under any key, so an event, a key of a remark or a key of a step that is not on the list is left out, also one that a page or a program adds later. The lists are at the top of `server/voice-free.js`.
 
 **The line.** Where a note is stays, because a note without a place is not a note: `anchor.x`, `.y`, `.z`, the object and the asset, their size, and `anchor.by`. The place of a note is often the point at which the head or the hand pointed. The point is kept. The ray, the head's place and the angles are not in the file. No direction is kept: the scene draws a note from its place alone. That something happened, and when, stays. How a hand or a head did it goes. So the time and the source of a recording stay (`source: "pinch"` says how it was begun), and the pinch itself, with its hand and its length, goes.
 
@@ -519,10 +519,11 @@ A contribution in the voice-free form has every field of the table under "Native
 | A note: the head's path (`pose`), the hands (`hands`), the place before the words moved it (`anchor.original`) | Left out, as listed below. |
 | EDM | No `glossy:gesture`. The provenance sentence says that the movement is left out, and no longer whether a headset was worn. |
 | A session's trace | 400, the list of traces too. |
-| The session log: `input:*` (swipes, held thumbs, selections, hands coming and going), `move`, `pinch`, `record:start-unseen` | The events are left out, and so is any kind that is not on the list. |
+| The session log: `input:*` (swipes, held thumbs, selections, hands coming and going), `move`, `pinch`, `derived:look` (which proposed note the head was on), `derived:answer` (whose card was up longest while a remark was spoken), `record:start-unseen`, `record:paused`, `record:resumed`, `xr:ended-by-page` (whether the head was still, and in `gapMs` and `visibility` how long no frame had come, in milliseconds and from the start of the headset session when none came in it, and the headset session's visibility at that moment) | The events are left out, and so is any kind that is not on the list. |
 | The session log: the other events | Listed keys with single values only. Gone are `thumb` and `hands` in `stats`, `hands` and `about` (where the head rested) in `record:end`, `placementMs`, `waitedMs` (how long a hand held on) in `record:late-start`, the arguments of `control`, and the numbers in `setting`, such as the waiting times of the thumb. |
 | Time layers and perspectives, and the lists that name them | They hold no movement and stay. A key of one that this document does not name is left out. |
 | Steps: `knew`, any other key of a program's own, the header | Left out; the header keeps `session`. `before` and `after` of a step that the server did not write, an `end` step among them, are null, because a place there can be anybody's. In a `state` list, of a step of any kind, a thing keeps `pos`, `rot` and `scale` only when all three are what the server itself noted of a thing of the room, now or in a step; else it keeps `name`, `on`, `relation`, `visible`, `timeLayers` and `perspectives`. The place, turn and size of the room's things stay, and so does `t`, the time at which a page drew a change: it tells what the page did, not the wearer. |
+| Proposals: `points`, `why` and `guess` | Left out. A point may be where a head or a hand pointed, and the two texts may tell what they did. |
 | Proposals: keys that this document does not name | Left out. Of `madeBy` only texts and yes-or-no values stay. |
 | The project's script | Texts and yes-or-no values stay. |
 | The chat, the labels, the list of sessions | They hold no movement. Nothing changes. |
@@ -642,7 +643,7 @@ EDM has no place for the scene coordinates, the stage, the recording mode, the i
 
 ## Session trace
 
-While a headset presents, the page posts a trace of the body at 20 Hz (`POST /api/projects/:id/traces`, about once a second). The server appends each frame as one line of NDJSON to `<data>/traces/<project>/<session>.ndjson`; `GET /api/projects/:id/traces` lists the files and `GET /api/projects/:id/traces/:session` returns one. The frames are written by `traceTick` in `client/src/travel.js`; the server stores them as sent. A frame is not an annotation and is not in the export. Numbers are rounded to millimetres for positions, three decimals for directions and four for quaternion components.
+While a headset presents, the page posts a trace of the body at 20 Hz (`POST /api/projects/:id/traces`, about once a second). While the recording is paused because the headset seems to be put down or is hidden (README, "Recording with hands in a headset"), no frame is written, so the trace has a gap there. The server appends each frame as one line of NDJSON to `<data>/traces/<project>/<session>.ndjson`; `GET /api/projects/:id/traces` lists the files and `GET /api/projects/:id/traces/:session` returns one. The frames are written by `traceTick` in `client/src/travel.js`; the server stores them as sent. Frames that did not arrive are sent again with a later batch (`client/src/trace-sender.js`), and the page keeps up to a minute of them. When the page is hidden or goes away it sends the frames that wait at once, and those of a send still under way once more. So frames may stand out of order in the file, and one may stand in it more than once: each time that the server stored it and the answer was lost, and each time that it went again in such a last send. Order them by `t` and keep one of each. A frame is not an annotation and is not in the export. Numbers are rounded to millimetres for positions, three decimals for directions and four for quaternion components.
 
 | Key | Type | Null or absent | Meaning |
 |---|---|---|---|
@@ -654,6 +655,12 @@ While a headset presents, the page posts a trace of the body at 20 Hz (`POST /ap
 | `lray` | number[6] | null when the left hand is not tracked; absent in traces written before 15 Dec 2026 | The left hand's target ray `[ox, oy, oz, dx, dy, dz]` in scene space: origin in metres and unit direction. It is the ray the page aims with (the input source's target-ray pose). |
 | `rray` | number[6] | as `lray`, for the right hand | The right hand's target ray, as `lray`. |
 | `push` | number | never | The scooter's speed, metres per second. |
+
+## Session log
+
+The page posts what happened in it in batches (`POST /api/projects/:id/events`), and `GET /api/projects/:id/events` gives the lines in the order in which the server stored them. The kinds and their keys are at the top of `client/src/session-log.js`. Each line has `t`, the page clock in milliseconds, and `at`, the time of day, both from the moment it was written, and `received`, when the server stored it.
+
+A batch that did not arrive is sent again with the next one, the oldest lines first. So `received` can be long after `at`. A line stands in the log twice when the server stored its batch and the answer was lost or came after 8 s. The copies have the same `session`, `t`, `at`, `kind` and `data`, and a new `id` and `received`: keep one of each, and order the lines of a session by `t`. The page keeps up to 1200 lines that wait. When there are more, the oldest go, and lines that the server refuses are not sent again. A `log:lost` line then says how many (`events`) and with which `error`, once for each run of failures, when a send works again or when the page goes away. Lines that wait when the page goes away are sent once more, as far as the browser takes them (64 KiB). They do not wait for a send that is still under way at that moment, so they may be stored before its lines. What does not fit, and what waits in a page that the system closes without notice, is lost with no line about it.
 
 ## Proposals
 
@@ -678,6 +685,37 @@ Times are milliseconds on the page clock, the clock of the session trace's `t`. 
 ```
 
 The server refuses a file (400, with the remark and the field named, and nothing stored) when the `schema` or the `project` is another, when `session` is missing, when a recording in `audio` lacks `file` or `t0`, or when a remark lacks `id`, `t0`, `t1`, `text`, `proposal.kind` or `proposal.keep`. `kind` is `note`, `placement`, `aside`, `to_other` or `fragment`. Everything else may be left out. `audio` is one recording or, for a session in several parts, a list of them; a remark's sound is cut from the part with the latest `t0` that is not after the remark's start. An entry of `words` must have a text `w` and a number `t`; `t1`, when it ends, may be left out. The limits are 8 MB for the file, 8 KB for `made_by` as JSON, 5,000 remarks, 2,000 words and 20,000 characters of text for a remark, 100 recordings, and 200 characters for a session, an id or a recording's file name. `t0` and `t1` are from 0 to 10,000,000,000, and a remark is at most 600,000 ms long. Keys not named here are not checked; those of a remark are stored with it. A remark's `id` must be unique in the project: a file that uses the id of another session's remark is refused (409).
+
+A proposal can say more closely what the remark is about. These keys of `proposal` may all be left out. An object id is the name of a thing in the scene, as in `anchor.objectId`; the server cannot know which names a scene has, so it does not look for them.
+
+| Key of `proposal` | Holds | Refused when |
+|---|---|---|
+| `objects` | The things spoken of together. `object` is the main one of them, or the first. | It is not a list of 2 to 20 texts, or `object` is not in it. |
+| `main_told` | Whether the words single out `object` among `objects`. It says nothing without `objects`. | It is not true or false. |
+| `points` | A spot, or the two ends of a stretch: `[{ "on": "<object id>", "at": [x, y, z] }]`, in the frame of a note's `anchor`. | It is not a list of 1 or 2, or one of them lacks the text `on` or the three numbers `at`. |
+| `part` | The speaker's own words for a part of `object`, such as "up here". | It is not text, or is over 200 characters. |
+| `absent` | A short name for a thing that is not in the scene. `object` is then the wall, the floor or the thing at which it stood. | As `part`. |
+| `why` | One line on why the pipeline proposes this. | It is not text, or is over 500 characters. |
+| `guess` | What the pipeline could not tell and guessed. | As `part`. |
+| `carries_on` | The id of the remark that this one goes on from, when it is about the same thing without naming it. That is meant to be an earlier one. The server only looks for the id in the file: it also takes a later remark's, and the remark's own. | The file has no remark with that id. |
+
+An earlier version of the server stored these eight keys without looking at them. So a file that it took may be refused now, under the same `schema`, for the reasons in the third column. A remark that was stored then stays as it is, and a page that draws proposals in the headset leaves it out when `text`, `object`, `objects`, `points`, `part` or `absent` has another shape.
+
+The keys together say which shape a proposal has:
+
+| The remark is about | Keys |
+|---|---|
+| one thing | `object` |
+| a spot on a thing | `object`, and `points` with one point |
+| a part of a thing | `object`, `part`, and `points` when the spot is known |
+| several things together | `objects`, `object`, `main_told` |
+| a thing that is not there, at a spot | `absent`, `object`, and `points` with one point |
+| a thing that is not there, along a stretch | `absent`, `object`, and `points` with two points |
+| a thing that is not there, at no known spot | `absent`, `object` |
+
+A page that draws proposals in the headset (README, "Proposals") puts a mark exactly at each of the `points` that is on a thing of the scene, also where two of them are so close that a head cannot choose between their marks, and where the thing has another proposal's mark. Only the place of a mark without a point is the page's own choice, and that mark keeps clear of the others. Of `objects`, a thing without a point gets no mark when another proposal's mark already stands for it, except the main one when `main_told` is true: that one always has its own, larger mark.
+
+The session log of that page has four kinds that name a remark of the file by its `id`. `derived:unknown-thing`, `{id, thing}`, says that the scene does not have a thing that the proposal names, so there is no mark for it. `derived:no-place`, `{id}`, says that a remark which is to be kept has no mark at all, because it names no thing and has no point. Each is written once while the project is open. `derived:look`, `{id, ms}`, says how long the head was on its marks. `derived:answer`, `{id, note, ms}`, pairs what the wearer said with the proposal it answers: `note` is the id of the annotation that the wearer's remark was saved as, `id` the remark whose card was up longest between the first and the last sound of the voice, and `ms` how long that was. The time that the head is on a mark before its card comes up counts in `derived:look` and not here: the wearer could not read the words yet. There is no such line for a remark during which no card was up for 300 ms, for one in which the page heard no voice, or for one that was not saved. The line stays in the log when its note is withdrawn or erased later. The pairing goes by the head alone, not by the words. In the voice-free form all four stay, but for a `derived:answer` whose note was withdrawn or erased; without movement `derived:look` and `derived:answer` are left out, because they tell where the head was.
 
 A remark with `blind: true` is judged before its proposal is shown: its card has the words, the sound and an empty form until then.
 

@@ -4,9 +4,11 @@
 //
 // Keys are readable ids with a prefix for where the text appears: consent.*,
 // status.* (the status line, also on the headset panel), hint.* (the key hint
-// and the headset panel's hints), chat.* (the headset chat panel), list.* (the
-// clip list and clip descriptions) and html.* (fixed page text). Operator
-// panels, logs and the server stay English and are not here.
+// and the headset panel's hints), notRecording.* (why nothing is recorded: the
+// first line of the headset panel, and notRecording.page.* beside the enter
+// button), chat.* (the headset chat panel), list.* (the clip list and clip
+// descriptions) and html.* (fixed page text). Operator panels, logs and the
+// server stay English and are not here.
 //
 // Variables are {name}. In Turkish a variable takes a postposition ("{object}
 // üzerinde"), never a case suffix, because the suffix depends on the word that
@@ -75,6 +77,7 @@ export const STRINGS = {
     'status.chatReceived': 'a reply has arrived',
     'status.listening': 'listening to you…',
     'status.alwaysListening': '● listening',
+    'status.recordingAgain': 'recording again',
     'status.chatUnread.one': '{n} message · aim here and pinch to read',
     'status.chatUnread.other': '{n} messages · aim here and pinch to read',
     'status.nothingHeard': 'nothing heard',
@@ -93,6 +96,24 @@ export const STRINGS = {
     'status.aimToReply': 'aim at a marker to reply to it',
     'status.empty': 'nothing recorded here yet — hold the mouse button on the scene and speak',
     'status.emptyVisitor': 'nothing has been recorded here yet: you could be first',
+    'notRecording.project': 'Not recording: no project is open. Leave VR, choose one on the page, and enter again.',
+    'notRecording.name': 'Not recording: no name is filled in on the page. Leave VR, fill it in, and enter again.',
+    'notRecording.consent': 'Not recording: the consent box on the page is not ticked. Leave VR, tick it, and enter again.',
+    'notRecording.nameAndConsent': 'Not recording: no name is filled in on the page and the consent box is not ticked. Leave VR, do both, and enter again.',
+    'notRecording.controller': 'Not recording: hold the trigger and speak to record.',
+    'notRecording.micBlocked': 'Not recording: the microphone is blocked. Leave VR, allow it in the browser, and enter again.',
+    'notRecording.mic': 'Not recording yet: the microphone is not open. If this line stays, leave VR and allow it in the browser.',
+    'notRecording.starting': 'Not recording yet: the recording is starting.',
+    'notRecording.paused': 'Recording paused: the headset seems to be put down. It goes on when you move.',
+    'notRecording.page.headsetOff': 'The recording ended because the headset seemed to be put down. Press Enter VR to go on.',
+    'notRecording.page.framesStopped': 'The recording ended because the headset stopped showing this page. Press Enter VR to go on.',
+    'notRecording.page.vrHeadsetOff': 'The headset session ended because the headset seemed to be put down. Press Enter VR to go on.',
+    'notRecording.page.vrFramesStopped': 'The headset session ended because the headset stopped showing this page. Press Enter VR to go on.',
+    'notRecording.page.project': 'Nothing will be recorded in VR: no project is open. Choose one first.',
+    'notRecording.page.name': 'Nothing will be recorded in VR: no name is filled in. Fill in your name first.',
+    'notRecording.page.consent': 'Nothing will be recorded in VR: the consent box is not ticked.',
+    'notRecording.page.nameAndConsent': 'Nothing will be recorded in VR: no name is filled in and the consent box is not ticked.',
+    'notRecording.page.micBlocked': 'Nothing will be recorded in VR: the microphone is blocked. Allow it in the browser first.',
 
     'hint.allAnswered': 'all questions answered',
     'hint.answerMic': 'raise the microphone on your left wrist to answer',
@@ -102,14 +123,16 @@ export const STRINGS = {
     'hint.squeezeThen': 'squeeze: hear the question · {act}',
     'hint.leaveMic': 'look at something, raise the microphone on your left wrist, speak, lower it to save',
     'hint.leaveSession': 'look at something and talk about it; what you say is kept as a note on it',
+    'hint.leaveDerived': 'look at a pink mark and say whether it is right; what you say is recorded',
+    'hint.leaveDerivedNoMarks': 'what you say is recorded; the notes you speak are not shown here',
     'hint.answerSession': 'speak to answer',
-    'hint.sayName': 'say your name to begin',
     'hint.travel': 'to move, slide a thumb forward along your index finger; you go where you look',
     'hint.turn': 'to turn, slide your right thumb along your index finger: toward the tip turns you right, toward the knuckle left',
     'hint.back': 'to go back, slide your {hand} thumb back along your index finger, toward the knuckle',
     'hint.holdTravel': 'to move, hold your right thumb toward the tip of your index finger; you go the way you were looking',
     'hint.holdBack': 'to back up, draw your right thumb back along your index finger and under it, toward your palm',
     'hint.holdTurn': 'to turn, hold your left thumb still toward the tip of your index finger to go right, or toward the knuckle to go left; the turn begins after about a second and a half',
+    'hint.arrowTurn': 'to turn, look to one side and pinch the arrow that appears there',
     'hint.play': 'point your right hand at a note and pinch to hear it',
     'hint.leaveVoice': 'speak to record where you are looking · or pinch and hold to record',
     'hint.leavePinch': 'pinch and hold to record where you are looking',
@@ -244,6 +267,7 @@ export const STRINGS = {
     'status.chatReceived': 'yanıt geldi',
     'status.listening': 'sizi dinliyorum…',
     'status.alwaysListening': '● dinliyorum',
+    'status.recordingAgain': 'yeniden kaydediliyor',
     'status.chatUnread.one': '{n} mesaj · okumak için buraya doğrultup çimdikleyin',
     'status.chatUnread.other': '{n} mesaj · okumak için buraya doğrultup çimdikleyin',
     'status.nothingHeard': 'hiçbir şey duyulmadı',
@@ -262,6 +286,24 @@ export const STRINGS = {
     'status.aimToReply': 'yanıtlamak için bir işareti hedefleyin',
     'status.empty': 'burada henüz kayıt yok — sahnede fare tuşunu basılı tutup konuşun',
     'status.emptyVisitor': 'burada henüz kayıt yok: ilk siz olabilirsiniz',
+    'notRecording.project': "Kayıt yapılmıyor: açık proje yok. VR'dan çıkın, sayfada bir proje seçin, sonra yeniden girin.",
+    'notRecording.name': "Kayıt yapılmıyor: sayfada ad yazılmamış. VR'dan çıkın, adınızı yazın, sonra yeniden girin.",
+    'notRecording.consent': "Kayıt yapılmıyor: sayfadaki onay kutusu işaretli değil. VR'dan çıkın, kutuyu işaretleyin, sonra yeniden girin.",
+    'notRecording.nameAndConsent': "Kayıt yapılmıyor: sayfada ad yazılmamış ve onay kutusu işaretli değil. VR'dan çıkın, ikisini de tamamlayın, sonra yeniden girin.",
+    'notRecording.controller': 'Kayıt yapılmıyor: kaydetmek için tetiği basılı tutup konuşun.',
+    'notRecording.micBlocked': "Kayıt yapılmıyor: mikrofon engellendi. VR'dan çıkın, tarayıcıda mikrofona izin verin, sonra yeniden girin.",
+    'notRecording.mic': "Henüz kayıt yapılmıyor: mikrofon açık değil. Bu yazı kaybolmazsa VR'dan çıkıp tarayıcıda mikrofona izin verin.",
+    'notRecording.starting': 'Henüz kayıt yapılmıyor: kayıt başlatılıyor.',
+    'notRecording.paused': 'Kayıt duraklatıldı: VR gözlüğü çıkarılmış görünüyor. Hareket ettiğinizde kayıt devam eder.',
+    'notRecording.page.headsetOff': 'VR gözlüğü çıkarılmış göründüğü için kayıt sona erdi. Devam etmek için Enter VR düğmesine basın.',
+    'notRecording.page.framesStopped': 'VR gözlüğü bu sayfayı göstermeyi bıraktığı için kayıt sona erdi. Devam etmek için Enter VR düğmesine basın.',
+    'notRecording.page.vrHeadsetOff': 'VR gözlüğü çıkarılmış göründüğü için VR oturumu sona erdi. Devam etmek için Enter VR düğmesine basın.',
+    'notRecording.page.vrFramesStopped': 'VR gözlüğü bu sayfayı göstermeyi bıraktığı için VR oturumu sona erdi. Devam etmek için Enter VR düğmesine basın.',
+    'notRecording.page.project': "VR'da hiçbir şey kaydedilmeyecek: açık proje yok. Önce bir proje seçin.",
+    'notRecording.page.name': "VR'da hiçbir şey kaydedilmeyecek: ad yazılmamış. Önce adınızı yazın.",
+    'notRecording.page.consent': "VR'da hiçbir şey kaydedilmeyecek: onay kutusu işaretli değil.",
+    'notRecording.page.nameAndConsent': "VR'da hiçbir şey kaydedilmeyecek: ad yazılmamış ve onay kutusu işaretli değil.",
+    'notRecording.page.micBlocked': "VR'da hiçbir şey kaydedilmeyecek: mikrofon engellendi. Önce tarayıcıda mikrofona izin verin.",
 
     'hint.allAnswered': 'tüm sorular yanıtlandı',
     'hint.answerMic': 'yanıtlamak için sol bileğinizdeki mikrofonu kaldırın',
@@ -271,14 +313,16 @@ export const STRINGS = {
     'hint.squeezeThen': 'soruyu dinlemek için kavrama tuşuna basın · {act}',
     'hint.leaveMic': 'bir şeye bakın, sol bileğinizdeki mikrofonu kaldırın, konuşun, kaydetmek için indirin',
     'hint.leaveSession': 'bir şeye bakın ve onun hakkında konuşun; söyledikleriniz o şeyin üzerine not olarak kaydedilir',
+    'hint.leaveDerived': 'pembe bir işarete bakın ve doğru olup olmadığını söyleyin; söyledikleriniz kaydedilir',
+    'hint.leaveDerivedNoMarks': 'söyledikleriniz kaydedilir; konuşarak bıraktığınız notlar burada gösterilmez',
     'hint.answerSession': 'yanıtlamak için konuşun',
-    'hint.sayName': 'başlamak için adınızı söyleyin',
     'hint.travel': 'ilerlemek için başparmağınızı işaret parmağınız boyunca ileri kaydırın; baktığınız yöne gidersiniz',
     'hint.turn': 'dönmek için sağ başparmağınızı işaret parmağınız boyunca kaydırın: uca doğru sağa, boğuma doğru sola dönersiniz',
     'hint.back': 'geri gitmek için {hand} başparmağınızı işaret parmağınız boyunca geriye, boğuma doğru kaydırın',
     'hint.holdTravel': 'ilerlemek için sağ başparmağınızı işaret parmağınızın ucuna doğru tutun; baktığınız yöne gidersiniz',
     'hint.holdBack': 'geri gitmek için sağ başparmağınızı işaret parmağınız boyunca geriye ve altına, avucunuza doğru çekin',
     'hint.holdTurn': 'dönmek için sol başparmağınızı sağa dönmek için işaret parmağınızın ucuna, sola dönmek için boğumuna doğru kıpırdatmadan tutun; dönüş yaklaşık bir buçuk saniye sonra başlar',
+    'hint.arrowTurn': 'dönmek için bir yana bakın ve orada beliren oku çimdikleyin',
     'hint.play': 'dinlemek için sağ elinizle bir notu gösterip çimdikleyin',
     'hint.leaveVoice': 'baktığınız yere kayıt bırakmak için konuşun · ya da çimdikleyip tutun',
     'hint.leavePinch': 'baktığınız yere kayıt bırakmak için çimdikleyip tutun',
@@ -421,6 +465,7 @@ export const TR_REVIEWED = {
   'status.chatReceived': '5b1d6d1d',
   'status.listening': '7aec1b16',
   'status.alwaysListening': '64a21d72',
+  'status.recordingAgain': '8d00027d',
   'status.chatUnread.one': '8f6cefb1',
   'status.chatUnread.other': '8f6cefb1',
   'status.nothingHeard': '4d5cfa35',
@@ -439,6 +484,24 @@ export const TR_REVIEWED = {
   'status.aimToReply': '282aafce',
   'status.empty': 'be32cb85',
   'status.emptyVisitor': '81deb761',
+  'notRecording.project': 'a5bbea65',
+  'notRecording.name': '6c410f7f',
+  'notRecording.consent': '6d7faaff',
+  'notRecording.nameAndConsent': '124e3b0d',
+  'notRecording.controller': 'bf9d9447',
+  'notRecording.micBlocked': '018171bf',
+  'notRecording.mic': '3eb23d34',
+  'notRecording.starting': 'a03c7c1a',
+  'notRecording.paused': '6728f8df',
+  'notRecording.page.headsetOff': '5afeb4b6',
+  'notRecording.page.framesStopped': '55bef1ea',
+  'notRecording.page.vrHeadsetOff': '17e5d5ed',
+  'notRecording.page.vrFramesStopped': '63a87109',
+  'notRecording.page.project': '22bd8c1d',
+  'notRecording.page.name': '71f4e5a7',
+  'notRecording.page.consent': 'a5172edf',
+  'notRecording.page.nameAndConsent': '9e72340b',
+  'notRecording.page.micBlocked': '1252bd0c',
   'hint.allAnswered': '19b75ef1',
   'hint.answerMic': 'ff4de72d',
   'hint.answerVoice': 'c7d2ed3f',
@@ -447,14 +510,16 @@ export const TR_REVIEWED = {
   'hint.squeezeThen': '2988448d',
   'hint.leaveMic': '84ff83d7',
   'hint.leaveSession': '4e9da814',
+  'hint.leaveDerived': '9c7ff664',
+  'hint.leaveDerivedNoMarks': '0f633879',
   'hint.answerSession': '0ceabfb4',
-  'hint.sayName': '05e4e8f5',
   'hint.travel': 'e03a71c5',
   'hint.turn': '441f6dac',
   'hint.back': '322b9983',
   'hint.holdTravel': '753cc135',
   'hint.holdBack': '106e3145',
   'hint.holdTurn': '4800a5cf',
+  'hint.arrowTurn': '348a8a0c',
   'hint.play': '97824d9d',
   'hint.leaveVoice': '014c69c2',
   'hint.leavePinch': '58a80149',
@@ -532,8 +597,8 @@ export const TR_REVIEWED = {
   'html.visitorHelp': 'a696ce99',
 };
 // Keys in TR_REVIEWED whose current string no person has read yet: a model read them (Claude, asked for by
-// Ainsley Sutherland, 2026-12-14; hint.turn, hint.back, hint.play, hint.sayName and status.alwaysListening on 2026-12-15; status.chatUnread.one and .other later on 2026-12-15; status.savedChime written by a model on 2026-12-18 and waiting for a Turkish reader's sign-off; hint.holdTravel, hint.holdBack and hint.holdTurn the same, 2026-12-18). Take a key out of this list when a person who reads Turkish has read it.
-export const TR_MODEL_READ = ['hint.travel', 'hint.holdTravel', 'hint.holdBack', 'hint.holdTurn', 'status.savedWith', 'status.savedChime', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.sayName', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening', 'status.chatUnread.one', 'status.chatUnread.other', 'status.chatReceived', 'status.eraseAskHost', 'chat.laptop', 'chat.transcribing', 'chat.idle', 'html.visitorHelp'];
+// Ainsley Sutherland, 2026-12-14; hint.turn, hint.back, hint.play and status.alwaysListening on 2026-12-15; status.chatUnread.one and .other later on 2026-12-15; status.savedChime written by a model on 2026-12-18 and waiting for a Turkish reader's sign-off; hint.holdTravel, hint.holdBack and hint.holdTurn the same, 2026-12-18; the notRecording.* lines, status.recordingAgain and hint.arrowTurn the same, 2026-12-28; notRecording.page.headsetOff written again by a model, and the two notRecording.page.vr* lines, hint.leaveDerived and hint.leaveDerivedNoMarks written by one, the same, 2026-12-29). Take a key out of this list when a person who reads Turkish has read it.
+export const TR_MODEL_READ = ['hint.travel', 'hint.holdTravel', 'hint.holdBack', 'hint.holdTurn', 'status.savedWith', 'status.savedChime', 'status.savedOnWith', 'hint.leaveSession', 'hint.answerSession', 'hint.turn', 'hint.back', 'hint.play', 'status.alwaysListening', 'status.chatUnread.one', 'status.chatUnread.other', 'status.chatReceived', 'status.eraseAskHost', 'chat.laptop', 'chat.transcribing', 'chat.idle', 'html.visitorHelp', 'notRecording.project', 'notRecording.name', 'notRecording.consent', 'notRecording.nameAndConsent', 'notRecording.controller', 'notRecording.micBlocked', 'notRecording.mic', 'notRecording.starting', 'notRecording.page.project', 'notRecording.page.name', 'notRecording.page.consent', 'notRecording.page.nameAndConsent', 'notRecording.page.micBlocked', 'hint.arrowTurn', 'status.recordingAgain', 'notRecording.paused', 'notRecording.page.headsetOff', 'notRecording.page.framesStopped', 'notRecording.page.vrHeadsetOff', 'notRecording.page.vrFramesStopped', 'hint.leaveDerived', 'hint.leaveDerivedNoMarks'];
 
 
 /** Eight hex digits of FNV-1a over the string's UTF-16 code units: enough to notice an edit, no dependency. */

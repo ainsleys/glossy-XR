@@ -70,7 +70,7 @@ To add a finding, add a row to the table for its area. To remove a finding, dele
 | The card "near: point and pinch to play" appears when the wearer is not aiming at anything. | Not recorded | Low |
 | A note's length includes the listening lead-in and the closing pause. So the "saved" line gives a longer time than the speech took. | Not recorded | Low |
 | Terms such as "gesture" and "with your hand movements" are shown without an explanation. | Not recorded | Low |
-| In the always-recording mode nothing showed where a note would go until a voice began, and a first-time wearer took the target to be the exact centre of the view. A small grey mark now shows the head's aim while the page listens and turns into the red cursor when the voice begins; on a thin object chosen by the cone both sit on the object. Whether the mark is visible enough, or too busy, has not been judged in a worn session. | Emulated headset run, 16 Dec 2026 | Medium |
+| In the always-recording mode nothing showed where a note would go until a voice began, and a first-time wearer took the target to be the exact centre of the view. A small pale ball with a dark edge now shows the head's aim while the page listens, also while no hand is in view, and turns into the red cursor when the voice begins; on a thin object chosen by the cone both sit on the object. Whether the mark is visible enough, or too busy, has not been judged in a worn session. | Emulated headset run, 16 Dec 2026 | Medium |
 
 ## Hints and the panel
 

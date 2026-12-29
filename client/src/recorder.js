@@ -106,7 +106,7 @@ export class VoiceRecorder {
 // The whole of a headset session's microphone, sent to the server in pieces while it runs. It is a second
 // MediaRecorder on the stream the clips use, so clips start and stop without a gap in it. A part is one unbroken
 // recording: a new one starts when the stream changes (the browser took the microphone back and gave another), when
-// `key` changes (another project), after stop() (the headset session ended), and after a piece could not be sent.
+// `key` changes (another project), after stop() (the headset session ended, the recording paused, or something it needs went missing), and after a piece could not be sent.
 // `post(meta, blob)` sends one piece and resolves when the server has it; `key` is merged into `meta`.
 export class SessionAudio {
   constructor(post) { this.post = post; this.rec = null; this.stream = null; this.key = ''; this.part = 0; this.queue = Promise.resolve(); this.sent = 0; this.failed = 0; this.waiting = 0; this.broken = new Set(); this.lostAt = 0; }

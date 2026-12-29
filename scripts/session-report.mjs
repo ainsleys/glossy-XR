@@ -9,7 +9,7 @@
 // --events prints every event of the chosen sessions after the summary, one per line.
 //
 // The frame rate line passes when at least FPS_SHARE of the time in VR ran at FPS_BAR frames a second or more. The page
-// logs its rate about once a second, but only while it draws, and a batch of events that could not be sent is lost. So
+// logs its rate about once a second, but only while it draws, and events that wait too long for the network are lost (log:lost). So
 // time in VR without a reading may have been slow (a freeze), or not (the headset was off, or the log is incomplete):
 // it is shown, and the line says UNSURE when the measured time passes and would not if all of that time had been slow.
 // While the headset sleeps the page's clock stops, so sleep is no part of that time; it is read from the date and shown.
@@ -23,6 +23,8 @@ const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : '–');
 const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
 const median = (xs) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
 const count = (xs, f) => xs.reduce((m, x) => { const k = f(x); m[k] = (m[k] || 0) + 1; return m; }, {});
+/** A session's lines, one of each and in the order of the page's clock. The server may hold a line twice, and a later line before an earlier one, when a send was tried again (docs/SCHEMA.md, "Session log"). */
+const inOrder = (lines) => [...new Map(lines.map((e) => [JSON.stringify([e.t, e.at, e.kind, e.data]), e])).values()].sort((a, b) => a.t - b.t);
 const FPS_BAR = 72, FPS_SHARE = 0.95;                       // 72 frames a second is the bar for a session in a headset
 const GAP_MS = 2000;                                         // readings further apart than this have time without a reading between them
 const ASLEEP_MS = 5000;                                      // the date moved this much more than the page's clock did: the headset slept
@@ -65,7 +67,7 @@ const clips = await get(`/api/projects/${project.id}/annotations`);
 console.log(`\n${project.name} (${project.id}): ${clips.length} clips, ${sessions.length} session${sessions.length === 1 ? '' : 's'}\n`);
 
 for (const s of sessions) {
-  const ev = await get(`/api/projects/${project.id}/events?session=${s.session}&limit=50000`);
+  const stored = await get(`/api/projects/${project.id}/events?session=${s.session}&limit=50000`), ev = inOrder(stored);
   const of = (kind) => ev.filter((e) => e.kind === kind);
   const first = ev[0], last = ev.at(-1);
   const span = first && last ? Date.parse(last.at) - Date.parse(first.at) : 0;
@@ -110,12 +112,12 @@ for (const s of sessions) {
     console.log(`   in VR (${st.length} readings, about one a second): fps median ${median(fps)}, min ${Math.min(...fps)}; hands tracked: left ${pct(L.seen, L.of)} of ${Math.round(L.of / Math.max(1, median(fps) || 1))} s present, right ${pct(R.seen, R.of)}; longest full loss: left ${lossRuns('l')} s, right ${lossRuns('r')} s; mic level max ${Math.max(...lv, 0)}, median ${median(lv)}`);
   }
   if (st.length || xr.length) {
-    const f = frameTime(ev), measured = f.over + f.under, cut = s.events > ev.length;
+    const f = frameTime(ev), measured = f.over + f.under, cut = s.events > stored.length;
     const passes = (slow) => f.over > 0 && f.over >= FPS_SHARE * (f.over + slow);
     const verdict = !measured ? 'UNSURE' : !passes(f.under) ? 'FAIL' : passes(f.under + f.none) && !f.noStart && !f.noEnd && !cut ? 'PASS' : 'UNSURE';
     // the share is cut, not rounded, so a line that fails never reads 95.0%
     const line = [`${measured ? `${(Math.floor((1000 * f.over) / measured) / 10).toFixed(1)}% of ${secs(measured)} at ${FPS_BAR} frames or more, ${secs(f.under)} under` : 'no reading'}: ${verdict} (bar ${100 * FPS_SHARE}%)`,
-      f.none && `${secs(f.none)} without a reading`, f.asleep && `the headset slept for ${secs(f.asleep)}`, f.noStart && 'a start of VR is not in the log', f.noEnd && 'an end of VR is not in the log', cut && `only the first ${ev.length} of ${s.events} events were read`];
+      f.none && `${secs(f.none)} without a reading`, f.asleep && `the headset slept for ${secs(f.asleep)}`, f.noStart && 'a start of VR is not in the log', f.noEnd && 'an end of VR is not in the log', cut && `only the first ${stored.length} of ${s.events} events were read`];
     console.log(`   frame rate: ${line.filter(Boolean).join('; ')}`);
   }
   const plays = of('play:start'), asks = of('question:ask'), errors = of('error');
